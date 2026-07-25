@@ -87,6 +87,14 @@ class EloParams:
                                 # who missed one weekend and one who missed eight
                                 # months are otherwise treated identically, then
                                 # both adjusted at an arbitrary calendar date.
+    home_league_adj: float = 0.0  # Rating points added for competing in the league
+                                # a debater actually competes in, scaled by
+                                # their share of prior rounds there minus a half.
+                                # A regional specialist gets a boost at home and
+                                # a penalty away; a generalist gets nothing.
+                                # Frozen-rating residuals say NYPDL regulars beat
+                                # their rating by 3 points of win probability MORE
+                                # inside NYPDL than outside (t = 3.88, n = 373).
     time_cap: float = 3.0       # ceiling on that multiplier, so a debater
                                 # returning after two years is uncertain, not
                                 # unbounded
@@ -339,6 +347,7 @@ class EloState:
     rating: dict[int, float] = field(default_factory=dict)
     games: dict[int, int] = field(default_factory=dict)
     last_day: dict[int, str] = field(default_factory=dict)
+    league_rounds: dict[tuple[int, str], int] = field(default_factory=dict)
     wins: dict[int, float] = field(default_factory=dict)
     peak: dict[int, float] = field(default_factory=dict)
     last_season: int | None = None
@@ -366,6 +375,16 @@ class EloState:
         if p.time_k and today:
             k *= self.rust_mult(pid, today)
         return k
+
+    def home_bonus(self, pid: int, lg: str | None) -> float:
+        """How much of this debater's career has been in this league."""
+        if not lg or not self.params.home_league_adj:
+            return 0.0
+        n = self.games.get(pid, 0)
+        if n < 5:
+            return 0.0
+        share = self.league_rounds.get((pid, lg), 0) / n
+        return self.params.home_league_adj * (share - 0.5)
 
     def rust_mult(self, pid: int, today: str) -> float:
         """How much less we should trust a rating that has been sitting idle.
@@ -416,12 +435,36 @@ def _logistic(x: float) -> float:
     return z / (1.0 + z)
 
 
+_LEAGUE_PATTERNS = (
+    ("NYPDL", r"nypdl"), ("CFL", r"\bcfl\b|coast forensic"), ("GGSA", r"ggsa"),
+    ("SDIVSL", r"sdivsl"), ("TCFL", r"tcfl"), ("WBFL", r"wbfl"),
+    ("SCDL", r"scdl"), ("OCSL", r"ocsl"), ("YFL", r"\byfl\b"),
+)
+
+
+def load_leagues(conn) -> dict[int, str]:
+    """Which regional league each tournament belongs to, by name.
+
+    The leagues run different rules - NYPDL bars internet research and gives a
+    shorter prep period - and a rating fitted across all of them is beatable
+    inside one. Everything unmatched is the national circuit.
+    """
+    import re as _re
+    out: dict[int, str] = {}
+    for row in conn.execute("SELECT tourn_id, name FROM tournaments"):
+        name = (row["name"] or "").lower()
+        out[row["tourn_id"]] = next(
+            (lab for lab, pat in _LEAGUE_PATTERNS if _re.search(pat, name)), "national")
+    return out
+
+
 def run_elo(
     matches: list[Match],
     params: EloParams,
     record_history: bool = False,
     predict_from: str | None = None,
     schools: dict[int, str] | None = None,
+    leagues: dict[int, str] | None = None,
 ) -> tuple[EloState, list[Pred]]:
     """Play every match in order, updating ratings.
 
@@ -481,8 +524,11 @@ def run_elo(
             register(pid)
         gov_ratings = [effective(p) for p in m.gov]
         opp_ratings = [effective(p) for p in m.opp]
-        r_gov = team_strength(gov_ratings, params.partner_alpha)
-        r_opp = team_strength(opp_ratings, params.partner_alpha)
+        lg = (leagues or {}).get(m.tourn_id)
+        r_gov = team_strength(gov_ratings, params.partner_alpha) + (
+            sum(state.home_bonus(p, lg) for p in m.gov) / max(len(m.gov), 1))
+        r_opp = team_strength(opp_ratings, params.partner_alpha) + (
+            sum(state.home_bonus(p, lg) for p in m.opp) / max(len(m.opp), 1))
         actual = m.gov_score
 
         # The forecast a user would actually get: at prediction time nobody
@@ -544,6 +590,11 @@ def run_elo(
         for pid in m.gov + m.opp:
             state.games[pid] = state.games.get(pid, 0) + 1
             state.last_day[pid] = m.date[:10]
+            if leagues:
+                _lg = leagues.get(m.tourn_id)
+                if _lg:
+                    k = (pid, _lg)
+                    state.league_rounds[k] = state.league_rounds.get(k, 0) + 1
             state.peak[pid] = max(state.peak.get(pid, BASE_RATING), state.rating[pid])
             key = (m.season, pid)
             state.season_games[key] = state.season_games.get(key, 0) + 1

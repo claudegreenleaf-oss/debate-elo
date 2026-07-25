@@ -9,6 +9,7 @@ from .config import REPORTS
 from .ratings import (
     BASE_RATING,
     load_schools,
+    load_leagues,
     EloParams,
     GlickoParams,
     Match,
@@ -39,7 +40,7 @@ def leaderboard(
     throw away evidence. ``division`` and ``season`` filter *who is shown*, not
     which results count.
     """
-    state, _ = run_elo(matches, params, schools=load_schools(conn))
+    state, _ = run_elo(matches, params, schools=load_schools(conn), leagues=load_leagues(conn))
     people = _names(conn)
 
     glicko: dict[int, tuple[float, float]] = {}
@@ -118,7 +119,7 @@ def season_leaderboard(
     # Callers building every season at once can pass a precomputed state
     # rather than replaying the whole history per season.
     if state is None:
-        state, _ = run_elo(matches, params, schools=load_schools(conn))
+        state, _ = run_elo(matches, params, schools=load_schools(conn), leagues=load_leagues(conn))
     people = _names(conn)
 
     end = state.end_of_season.get(season)
@@ -173,7 +174,7 @@ def team_table(
 ) -> list[dict]:
     """Partnership ratings: the mean of the pair's individual ratings, plus the
     pair's own record. Rated as a unit only where the pair actually debated."""
-    state, _ = run_elo(matches, params, schools=load_schools(conn))
+    state, _ = run_elo(matches, params, schools=load_schools(conn), leagues=load_leagues(conn))
     people = _names(conn)
 
     rec: dict[tuple, dict] = defaultdict(lambda: {"rounds": 0, "wins": 0.0, "seasons": set()})
@@ -222,7 +223,7 @@ def profile(
 ) -> dict:
     """Full record for one debater, with rating trajectory."""
     state, _ = run_elo(matches, params, record_history=True,
-                       schools=load_schools(conn))
+                       schools=load_schools(conn), leagues=load_leagues(conn))
     people = _names(conn)
     person = people.get(person_id)
 

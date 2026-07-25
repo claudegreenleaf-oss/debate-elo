@@ -21,7 +21,8 @@ import sqlite3
 from . import report, speaks
 from .config import REPORTS
 from .ratings import (EloParams, GlickoParams, glicko_rating, load_matches,
-                      load_schools, run_elo, run_glicko)
+                      load_schools,
+    load_leagues, run_elo, run_glicko)
 
 log = logging.getLogger(__name__)
 
@@ -286,7 +287,7 @@ def publish(conn: sqlite3.Connection, params: EloParams) -> dict:
     if not matches:
         raise SystemExit("No matches to publish - run `build` first.")
 
-    state, _ = run_elo(matches, params, schools=load_schools(conn))
+    state, _ = run_elo(matches, params, schools=load_schools(conn), leagues=load_leagues(conn))
     players, _ = run_glicko(matches, GlickoParams(side_adv=params.side_adv))
     glicko = {pid: glicko_rating(g) for pid, g in players.items()}
 
