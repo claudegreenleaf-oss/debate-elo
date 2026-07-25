@@ -103,39 +103,99 @@ function nameCell(d) {
 
 /* ---------------- season filtering ---------------- */
 const activeIn = (d, s) => s === 'all' || (d.first_season <= +s && d.last_season >= +s);
-const seasonRankOf = (pid, s) => s === 'all' ? null : seasonRanks.find(r => r.person_id === pid && r.season === +s);
+// 12,569 debaters against 18,565 season rows is 233 million comparisons if this
+// is a linear scan, and it ran on every keystroke of the head-to-head picker.
+const SEASON_RANK = new Map(seasonRanks.map(r => [r.person_id + ':' + r.season, r]));
+const seasonRankOf = (pid, s) => s === 'all' ? null : SEASON_RANK.get(pid + ':' + +s) || null;
 function debaterView(d) {
   if (SEASON === 'all') return d;
   const sr = seasonRankOf(d.person_id, SEASON);
   return sr ? { ...d, elo: sr.elo, rounds: sr.rounds, win_pct: sr.win_pct, rank: sr.rank, _season: true } : null;
 }
+const DEBATERS_BY_SEASON = new Map();
 function currentDebaters() {
   if (SEASON === 'all') return debaters;
-  return debaters.map(debaterView).filter(Boolean).sort((a, b) => b.elo - a.elo);
+  let v = DEBATERS_BY_SEASON.get(SEASON);
+  if (!v) DEBATERS_BY_SEASON.set(SEASON, v =
+    debaters.map(debaterView).filter(Boolean).sort((a, b) => b.elo - a.elo));
+  return v;
 }
 
-/* ---------------- fuzzy search ---------------- */
-function fuzzy(q, s) {
-  q = q.toLowerCase(); s = String(s || '').toLowerCase();
-  if (!q) return 0;
-  const i = s.indexOf(q);
-  if (i === 0) return 1000 - s.length;
-  if (i > 0) return 700 - i - s.length * 0.1;
+/* ---------------- fuzzy search ----------------
+   The same names get lower-cased thousands of times a second while someone
+   types, and the allocation — not the comparison — was the cost. Memoise it.
+*/
+const LOWER = new Map();
+function lc(s) {
+  s = String(s ?? '');
+  let v = LOWER.get(s);
+  if (v === undefined) { v = s.toLowerCase(); LOWER.set(s, v); }
+  return v;
+}
+// Contiguous hit: at the start of the string beats mid-string, and shorter
+// strings beat longer ones so "Sam Lee" outranks "Samantha Leeman-Whitmore".
+const hitScore = (i, len) => i === 0 ? 1000 - len : 700 - i - len * 0.1;
+// Subsequence: "jsmth" -> "John Smith". Adjacent letters count for more.
+function seqScore(q, s) {
   let qi = 0, score = 0, last = -1;
   for (let si = 0; si < s.length && qi < q.length; si++) {
     if (s[si] === q[qi]) { score += last === si - 1 ? 6 : 2; last = si; qi++; }
   }
   return qi === q.length ? 200 + score - s.length * 0.1 : -1;
 }
-// Search index. Lower-casing and splitting 12,500 names on every keystroke was
-// the whole cost; doing it once here makes typing instant.
-const SEARCH = [];
-function indexEntity(kind, o, name, extra, bonus) {
-  const n = short(name || '');
-  const low = n.toLowerCase();
-  SEARCH.push({ kind, o, low, parts: low.split(/\s+/).filter(Boolean),
-                extra: (extra || '').toLowerCase(), bonus: bonus || 0 });
+function fuzzy(q, s) {
+  q = lc(q); s = lc(s);
+  if (!q) return 0;
+  const i = s.indexOf(q);
+  return i >= 0 ? hitScore(i, s.length) : seqScore(q, s);
 }
+// Table filter boxes re-read the same columns on every keystroke, and rows are
+// ordered by the sort header rather than by match quality, so all a filter
+// needs is a cached lower-cased haystack and a yes/no. The subsequence pass
+// only runs when plain substring matching found nothing.
+const HAYSTACK = new WeakMap();
+function haystack(x, fields) {
+  let v = HAYSTACK.get(x);
+  if (!v) HAYSTACK.set(x, v = fields.map(f => lc(x[f])));
+  return v;
+}
+function filterRows(rows, q, fields) {
+  const ql = lc(q);
+  const hit = rows.filter(x => haystack(x, fields).some(s => s.includes(ql)));
+  return hit.length ? hit : rows.filter(x => haystack(x, fields).some(s => seqScore(ql, s) > 0));
+}
+
+/* ---------------- search index ----------------
+   Scoring all 32,000 entities on every keystroke took ~15 ms in node and
+   several times that in a browser, so typing lagged behind the keys. Two
+   structures remove the scan:
+
+   BIGRAMS  bigram -> entry ids. An entity can only contain the query as a
+            substring if it contains every one of the query's bigrams, so the
+            rarest of them is a sound candidate list — usually a few hundred
+            entries rather than 32,000.
+   MASK     the set of characters each entity uses, packed into 28 bits. A
+            subsequence match needs every query character present, so one
+            bitwise AND rejects nearly everything before the fallback scan.
+
+   Substring matching is exact through the bigram list; the subsequence tier
+   only runs when substring matching hasn't already filled the result list.
+*/
+const SEARCH = [];
+let BIGRAMS = null, MASK = null, SEEN = null, BONUS = null, GEN = 0;
+
+function indexEntity(kind, o, name, extra, bonus) {
+  const low = lc(short(name || ''));
+  SEARCH.push({ kind, o, low, parts: low.split(/\s+/).filter(Boolean),
+                extra: lc(extra || ''), bonus: bonus || 0 });
+}
+function charBit(code) {
+  if (code >= 97 && code <= 122) return 1 << (code - 97);
+  if (code >= 48 && code <= 57) return 1 << 26;
+  return 1 << 27;
+}
+function maskOf(s) { let m = 0; for (let i = 0; i < s.length; i++) m |= charBit(s.charCodeAt(i)); return m; }
+
 function buildIndex() {
   if (SEARCH.length) return;
   for (const d of debaters) indexEntity('debater', d, d.name, (d.school_c || d.school || '') + ' ' + (d.region || ''), 300 + (d.name_certain ? 40 : 0));
@@ -143,29 +203,109 @@ function buildIndex() {
   for (const s0 of schools) indexEntity('school', s0, s0.school, s0.region, 80);
   for (const t of tourns) indexEntity('tournament', t, t.name, t.state, 40);
   for (const j of judges) indexEntity('judge', j, j.name, '', 0);
+
+  const n = SEARCH.length;
+  BIGRAMS = new Map(); MASK = new Int32Array(n);
+  SEEN = new Int32Array(n); BONUS = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const e = SEARCH[i];
+    // Name and extra joined by a NUL, which no query can contain: walking one
+    // string means the "already the last id pushed" test is enough to keep a
+    // posting list free of duplicates.
+    const s = e.low + '\u0000' + e.extra;
+    for (let j = 0; j + 1 < s.length; j++) {
+      // Numeric keys: building a million two-character strings here cost three
+      // times as much as packing the pair into one integer.
+      const k = s.charCodeAt(j) * 65536 + s.charCodeAt(j + 1);
+      const a = BIGRAMS.get(k);
+      if (!a) BIGRAMS.set(k, [i]);
+      else if (a[a.length - 1] !== i) a.push(i);
+    }
+    MASK[i] = maskOf(e.low) | maskOf(e.extra);
+    BONUS[i] = e.bonus + (e.kind === 'debater' && e.o.rank ? 60 - Math.min(e.o.rank, 60) : 0);
+  }
 }
-function scoreLow(q, low, parts) {
-  let best = fuzzy(q, low);
-  for (const p of parts) best = Math.max(best, fuzzy(q, p) - 4);
+function shortlist(q) {
+  let best = null;
+  for (let i = 0; i + 1 < q.length; i++) {
+    const a = BIGRAMS.get(q.charCodeAt(i) * 65536 + q.charCodeAt(i + 1));
+    if (!a) return null;                       // a pair nobody has — no substring match
+    if (!best || a.length < best.length) best = a;
+  }
   return best;
 }
-function nameScore(q, full) {
-  const n = short(full).toLowerCase();
-  return scoreLow(q.toLowerCase(), n, n.split(/\s+/).filter(Boolean));
+function subScore(e, q) {
+  let s = -1;
+  const i = e.low.indexOf(q);
+  if (i >= 0) {
+    s = hitScore(i, e.low.length);
+    for (const p of e.parts) {                 // a surname prefix outranks a mid-name hit
+      const j = p.indexOf(q);
+      if (j >= 0) { const v = hitScore(j, p.length) - 4; if (v > s) s = v; }
+    }
+  }
+  if (s <= 0 && e.extra) {                     // school and region, well below the name
+    const j = e.extra.indexOf(q);
+    if (j >= 0) s = hitScore(j, e.extra.length) - 260;
+  }
+  return s;
 }
-function searchAll(q, limit = 40) {
+function seqOnly(e, q) {
+  let s = seqScore(q, e.low);
+  if (s > 0) for (const p of e.parts) { const v = seqScore(q, p) - 4; if (v > s) s = v; }
+  if (s <= 0 && e.extra) { const v = seqScore(q, e.extra); if (v > 0) s = v - 260; }
+  return s;
+}
+function nameScore(q, full) {
+  const n = lc(short(full));
+  const ql = lc(q);
+  const i = n.indexOf(ql);
+  let s = i >= 0 ? hitScore(i, n.length) : seqScore(ql, n);
+  for (const p of n.split(/\s+/)) {
+    if (!p) continue;
+    const j = p.indexOf(ql);
+    const v = (j >= 0 ? hitScore(j, p.length) : seqScore(ql, p)) - 4;
+    if (v > s) s = v;
+  }
+  return s;
+}
+function searchAll(q, limit = 40, kind = null) {
   if (!q || q.length < 2) return [];
   buildIndex();
-  const ql = q.toLowerCase();
-  const out = [];
-  for (const e of SEARCH) {
-    // Cheap reject first: if neither the name nor the extra field contains any
-    // of the query's characters in order, skip the scoring entirely.
-    let s = scoreLow(ql, e.low, e.parts);
-    if (s <= 0 && e.extra) s = fuzzy(ql, e.extra) - 260;
-    if (s <= 0) continue;
-    const rank = e.kind === 'debater' && e.o.rank ? 60 - Math.min(e.o.rank, 60) : 0;
-    out.push({ kind: e.kind, o: e.o, score: s + e.bonus + rank });
+  const ql = lc(q), out = [], g = ++GEN;
+  // Only `limit` rows are ever shown, so a query like "an" — 20,000 matches —
+  // has no business allocating and sorting 20,000 objects. Once the list runs
+  // well past the limit it is trimmed, and the score it was trimmed at then
+  // rejects everything below it for the price of one comparison.
+  const CAP = Math.max(limit * 8, 64);
+  let floor = -Infinity;
+  const add = (e, score) => {
+    if (score <= floor) return;
+    out.push({ kind: e.kind, o: e.o, score });
+    if (out.length >= CAP) {
+      out.sort((a, b) => b.score - a.score);
+      out.length = limit;
+      floor = out[limit - 1].score;
+    }
+  };
+  const cand = shortlist(ql);
+  if (cand) for (let k = 0; k < cand.length; k++) {
+    const i = cand[k], e = SEARCH[i];
+    if (kind && e.kind !== kind) continue;
+    const s = subScore(e, ql);
+    // Only a scoring entry is marked: a candidate the bigram list offered but
+    // that has no substring match must still be free to match as a subsequence.
+    if (s > 0) { SEEN[i] = g; add(e, s + BONUS[i]); }
+  }
+  if (out.length < limit) {                    // subsequence tier — can't be indexed
+    const qm = maskOf(ql);
+    for (let i = 0; i < SEARCH.length; i++) {
+      if (SEEN[i] === g || (MASK[i] & qm) !== qm) continue;
+      const e = SEARCH[i];
+      if (kind && e.kind !== kind) continue;
+      const s = seqOnly(e, ql);
+      if (s > 0) add(e, s + BONUS[i]);
+    }
   }
   out.sort((a, b) => b.score - a.score);
   return out.slice(0, limit);

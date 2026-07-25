@@ -18,7 +18,11 @@ data = json.loads(BUNDLE.read_text())
 css = (HERE / "style.css").read_text()
 js = "\n".join((HERE / f).read_text() for f in ("app.js", "app2.js", "app3.js"))
 
-BODY = """<title>NPDL Parliamentary Debate</title>
+# The hosted copy gets a <head> from the publisher, but a file opened directly
+# or served by http.server declares nothing — and Chrome then falls back to
+# windows-1252, turning every en-dash, ± and · in the page into mojibake.
+BODY = """<meta charset="utf-8">
+<title>NPDL Parliamentary Debate</title>
 <style>__CSS__</style>
 <div class="wrap">
 <header class="top">

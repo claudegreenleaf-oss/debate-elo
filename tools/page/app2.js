@@ -14,7 +14,7 @@ function table(host, get, cols, opts = {}) {
   if (opts.ranges) readFilters = filterBar(el.querySelector('.controls'), opts.ranges, () => draw());
   function draw() {
     let r = get();
-    if (q) r = r.filter(x => (opts.searchIn || ['name']).some(f => fuzzy(q, x[f]) > 0));
+    if (q) r = filterRows(r, q, opts.searchIn || ['name']);
     const fs = readFilters();
     if (fs.length) r = r.filter(x => passesFilters(x, fs));
     r = [...r].sort((a, b) => {
@@ -32,7 +32,15 @@ function table(host, get, cols, opts = {}) {
     });
     cnt.textContent = `${r.length.toLocaleString()} rows${r.length > 250 ? ' — showing first 250' : ''}`;
   }
-  inp.addEventListener('input', () => { q = inp.value.trim(); draw(); });
+  // Sorting the whole table and writing 250 rows of HTML costs more than the
+  // filter does, so a fast typist gets one redraw per frame rather than one per
+  // key. Only the last keystroke's state is ever drawn.
+  let pending = 0;
+  const redraw = () => {
+    if (pending) return;
+    pending = requestAnimationFrame(() => { pending = 0; draw(); });
+  };
+  inp.addEventListener('input', () => { q = inp.value.trim(); redraw(); });
   el.querySelectorAll('th').forEach(th => th.onclick = () => {
     const k = th.dataset.k; if (k === sortKey) desc = !desc; else { sortKey = k; desc = true; } draw();
   });
@@ -148,13 +156,17 @@ function autocomplete(inp, ac, pick) {
   inp.addEventListener('input', () => {
     const q = inp.value.trim();
     if (q.length < 2) { ac.classList.remove('on'); return; }
-    cur = currentDebaters().map(d => ({ d, s: nameScore(q, d.name) + (d.name_certain ? 40 : 0) }))
-      .filter(x => x.s > 0).sort((a, b) => b.s - a.s).slice(0, 30).map(x => x.d);
+    // Same index as the front search, restricted to people, then re-read
+    // through the season lens so a season view offers only that season's field.
+    cur = searchAll(q, 30, 'debater').map(r => debaterView(r.o)).filter(Boolean);
     ac.innerHTML = cur.map((d, i) => `<div data-i="${i}">${badge(d.title)}<b>${esc(short(d.name))}</b>
       <span class="m">${esc(d.school_c || d.school || '')} · ${d.elo} · ${d.rounds}r</span></div>`).join('')
       || '<div class="m">no match</div>';
     ac.classList.add('on'); idx = -1;
-    [...ac.children].forEach(c => c.onclick = () => { if (c.dataset.i !== undefined) { pick(cur[+c.dataset.i]); ac.classList.remove('on'); inp.value = ''; } });
+  });
+  ac.addEventListener('click', e => {
+    const c = e.target.closest('[data-i]');
+    if (c) { pick(cur[+c.dataset.i]); ac.classList.remove('on'); inp.value = ''; }
   });
   inp.addEventListener('keydown', e => {
     const items = [...ac.children].filter(c => c.dataset.i !== undefined);
@@ -426,10 +438,14 @@ function buildSearch() {
     cur = searchAll(inp.value.trim()); idx = -1;
     res.innerHTML = cur.map((r, i) =>
       `<button class="res" data-i="${i}" style="--i:${Math.min(i, 18)}">${resultRow(r)}</button>`).join('');
-    res.querySelectorAll('.res').forEach(b => b.onclick = () => openResult(cur[+b.dataset.i]));
   };
-  let timer = null;
-  inp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 90); });
+  // One delegated handler instead of re-binding forty of them per keystroke.
+  res.addEventListener('click', e => {
+    const b = e.target.closest('.res');
+    if (b) openResult(cur[+b.dataset.i]);
+  });
+  // The index answers in about a millisecond, so there is nothing to debounce.
+  inp.addEventListener('input', run);
   inp.addEventListener('keydown', e => {
     if (e.key === 'Enter') { e.preventDefault(); if (cur.length) openResult(cur[idx < 0 ? 0 : idx]); return; }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -485,3 +501,6 @@ const savedTheme = store.get('theme', null);
 if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
 
 slots('gov'); slots('opp'); predict(); buildSearch(); built.add('search'); built.add('h2h');
+// Build the search index once the first frame is on screen, so the first
+// keystroke never pays for it.
+(window.requestIdleCallback || (f => setTimeout(f, 0)))(buildIndex);
