@@ -326,17 +326,19 @@ function netForces(nodes, edges, k) {
     const f = dist < want ? (want - dist) / dist * 0.5 : NET_REP / d2;
     n.vx += ax * f; n.vy += ay * f; n.vz += az * f;
   });
-  // Spring pull is divided by the square root of the degree. Without that a
-  // debater with forty opponents feels forty times the force of a debater with
-  // one, and at this graph's mean degree of 42 the whole model detonates —
+  // Spring pull is divided by the square root of a debater's total meetings.
+  // Without that a debater with forty opponents feels forty times the force of a
+  // debater with one, and at this graph's mean degree of 42 the model detonates —
   // radius went from 400 to 7e10 inside twenty iterations. Dividing by the
   // degree itself is stable too but flattens the clustering (edge/all 0.38 ->
   // 0.45), so the square root is the one that keeps the shape.
-  for (const [a, b] of edges) {
+  for (const [a, b, w] of edges) {
     const n = nodes[a], m = nodes[b];
     const dx = m.x - n.x, dy = m.y - n.y, dz = m.z - n.z;
     const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-    const f = (dist - NET_REST) / dist * 0.15;
+    // Two levers, because one is not enough: a rematch pulls harder (force
+    // scales with w) and also wants to sit closer (the rest length shrinks).
+    const f = (dist - NET_REST / Math.sqrt(w)) / dist * 0.15 * w;
     const fn = f * n.inv, fm = f * m.inv;
     n.vx += dx * fn; n.vy += dy * fn; n.vz += dz * fn;
     m.vx -= dx * fm; m.vy -= dy * fm; m.vz -= dz * fm;
@@ -403,9 +405,12 @@ function layoutNet() {
   const nodes = pool.map(d => ({
     id: d.person_id, d, r: Math.max(2, Math.sqrt(d.rounds) * 0.62),
     x: (Math.random() - 0.5) * spread, y: (Math.random() - 0.5) * spread,
-    z: (Math.random() - 0.5) * spread, vx: 0, vy: 0, vz: 0, deg: 1, inv: 1,
+    z: (Math.random() - 0.5) * spread, vx: 0, vy: 0, vz: 0, deg: 1, inv: 1,   // deg = total meetings
   }));
-  const seen = new Set(), edges = [];
+  // Each meeting is counted, not just each pair: two debaters who have hit each
+  // other five times pull five times as hard, so repeat opponents end up close.
+  // Every round is recorded from both debaters' histories, hence the halving.
+  const met = new Map();
   for (const d of pool) {
     for (const row of (D.history[d.person_id] || [])) {
       if (SEASON !== 'all' && !(tourns[row[0]] && tourns[row[0]].season === +SEASON)) continue;
@@ -414,12 +419,13 @@ function layoutNet() {
         const b = idx.get(o);
         if (b === undefined || a === b) continue;
         const k = a < b ? a * 1e6 + b : b * 1e6 + a;
-        if (seen.has(k)) continue;
-        seen.add(k); edges.push([a, b]);
+        met.set(k, (met.get(k) || 0) + 1);
       }
     }
   }
-  for (const [a, b] of edges) { nodes[a].deg++; nodes[b].deg++; }
+  const edges = [];
+  for (const [k, n] of met) edges.push([Math.floor(k / 1e6), k % 1e6, Math.max(1, Math.round(n / 2))]);
+  for (const [a, b, w] of edges) { nodes[a].deg += w; nodes[b].deg += w; }
   for (const n of nodes) n.inv = 1 / Math.sqrt(n.deg);
   NET.nodes = nodes; NET.edges = edges;
   NET.bucket = new Uint8Array(nodes.length);
@@ -585,13 +591,21 @@ function drawNet() {
   // thousand grey spheres.
   const focusEdges = () => {
     if (!NET.focusEdges || !NET.focusEdges.length) return;
-    ctx.strokeStyle = accent; ctx.globalAlpha = 0.8; ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    for (const e of NET.focusEdges) {
-      const a = edges[e][0], b = edges[e][1];
-      ctx.moveTo(px[a], py[a]); ctx.lineTo(px[b], py[b]);
+    ctx.strokeStyle = accent; ctx.globalAlpha = 0.8;
+    // Two passes so a rematch reads as a heavier line; width cannot vary inside
+    // one path.
+    for (const [repeat, width] of [[false, 1.3], [true, 2.6]]) {
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      let any = false;
+      for (const e of NET.focusEdges) {
+        if ((edges[e][2] > 1) !== repeat) continue;
+        const a = edges[e][0], b = edges[e][1];
+        ctx.moveTo(px[a], py[a]); ctx.lineTo(px[b], py[b]); any = true;
+      }
+      if (any) ctx.stroke();
     }
-    ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.globalAlpha = 1;
   };
 
   ctx.strokeStyle = surface; ctx.lineWidth = 0.8;

@@ -96,3 +96,28 @@
   pair in every setting. It looks like a ball because at mean degree 42 it is
   one. Packing tighter smears even that (edge/all 0.38 -> 0.71), so the layout
   sits at the knee: ~6% of the volume filled.
+
+## ROUND 4
+- [x] Network edges weighted by how many times a pair actually met: the spring
+      pulls w times as hard and its rest length shrinks by sqrt(w), so repeat
+      opponents sit closer. A rematch also draws as a heavier line when someone
+      is highlighted.
+
+### What the weighting actually does (measured, and worth knowing)
+Raw aggregate distance is NOT monotonic in meeting count — 1x 47.6, 2x 42.7,
+3x 44.3, 4+x 48.3. That is Simpson's paradox, not a broken model. Pairs that
+met once average 86 opponents each; pairs that met 4+ times average 207. Repeat
+opponents are overwhelmingly the busiest debaters, and a debater pulled by 400
+ties sits near the centroid of all of them, far from any one.
+
+Within bands of opponent count the effect is clean and large:
+
+    opponents   1x     2x     3x     4+x
+    0-20       44.8   33.8   26.8    -
+    20-50      45.7   34.0   28.6   24.7
+    50-120     49.5   42.0   37.3   31.4
+    120+       55.8   51.7   52.9   50.8
+
+The top band is flat: someone with 120+ distinct opponents cannot be dragged
+next to any of them without tearing them away from the other 119. That is a
+property of the graph, not a tuning failure.
