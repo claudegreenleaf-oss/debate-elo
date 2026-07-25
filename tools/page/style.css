@@ -312,6 +312,11 @@ dialog::backdrop { background: color-mix(in srgb, var(--ink) 55%, transparent); 
 .net-legend .key { display: inline-flex; align-items: center; gap: 4px; }
 .net-legend .key i { width: 8px; height: 8px; border-radius: 50%; display: block; }
 #net-tip { max-width: 220px; }
+.controls.scrub { gap: 10px; align-items: center; }
+.controls.scrub[hidden] { display: none; }
+.controls.scrub input[type=range] { flex: 1 1 240px; accent-color: var(--accent); }
+.scrub-lab { font-family: var(--mono); font-size: 11px; color: var(--muted);
+  min-width: 74px; text-align: right; }
 .net-hint { position: absolute; right: 12px; top: 10px; font-family: var(--mono);
   font-size: 10px; color: var(--muted); pointer-events: none; }
 #net { cursor: grab; touch-action: none; }

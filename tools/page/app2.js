@@ -235,7 +235,11 @@ const NET = {
   spin: false, moving: false, raf: 0, idle: 0,
   mark: null, focusIdx: -1, focusEdges: null, baseInfo: '', rec: null,
   mode: store.get('netmode', 'elo'), slots: 24, half: 0, cats: [], lo: 0, hi: 1,
+  scrub: -1, vis: null, play: 0,
 };
+// D.seasons ships newest first, which would run the scrubber backwards and make
+// "already on the circuit" mean "turns up later". Bits are chronological.
+const NET_SEASONS = [...D.seasons].sort((a, b) => a - b);
 
 /* What colour means is a control, not a constant. The same cloud reads very
    differently by win rate, by the strength of the opposition someone has
@@ -360,6 +364,12 @@ function buildNetwork() {
       <button class="icon" id="net-spin" aria-pressed="false">&#9673; spin</button>
       <button class="icon" id="net-fit">fit</button>
     </div>
+    <div class="controls scrub" id="net-scrub-bar">
+      <button class="icon" id="net-play" aria-label="play seasons">&#9654;</button>
+      <input type="range" id="net-scrub" min="0" max="${NET_SEASONS.length}" value="0" step="1"
+        aria-label="season">
+      <span class="scrub-lab" id="net-scrub-lab">all time</span>
+    </div>
     <div id="net-wrap"><canvas id="net"></canvas>
       <div class="net-legend" id="net-legend"></div>
       <div class="tip" id="net-tip" hidden></div>
@@ -370,6 +380,9 @@ function buildNetwork() {
   q.addEventListener('input', () => { if (!q.value.trim()) netFocus(null); });
   q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value = ''; netFocus(null); } });
   document.getElementById('net-min').onchange = () => { NET.built = ''; layoutNet(); };
+  const sc = document.getElementById('net-scrub');
+  sc.oninput = () => netScrub(+sc.value - 1);
+  document.getElementById('net-play').onclick = playNet;
   document.getElementById('net-colour').onchange = e => {
     NET.mode = e.target.value; store.set('netmode', NET.mode);
     netBuckets(); netLegend(); drawNet();
@@ -492,26 +505,36 @@ function layoutNet() {
   const nodes = pool.map(d => ({
     id: d.person_id, d, r: Math.max(2, Math.sqrt(d.rounds) * 0.62),
     x: (Math.random() - 0.5) * spread, y: (Math.random() - 0.5) * spread,
-    z: (Math.random() - 0.5) * spread, vx: 0, vy: 0, vz: 0, deg: 1, inv: 1,   // deg = total meetings
+    z: (Math.random() - 0.5) * spread, vx: 0, vy: 0, vz: 0, deg: 1, inv: 1, sb: 0,   // deg = total meetings
   }));
   // Each meeting is counted, not just each pair: two debaters who have hit each
   // other five times pull five times as hard, so repeat opponents end up close.
   // Every round is recorded from both debaters' histories, hence the halving.
+  // Which seasons a pair met in, and a debater debated in, as bit sets. That is
+  // what lets the scrubber replay the circuit's growth without ever relaying it
+  // out: positions stay put and only presence changes, so consecutive frames
+  // are actually comparable.
+  const sBit = new Map(NET_SEASONS.map((y, i) => [y, 1 << i]));
   const met = new Map();
   for (const d of pool) {
     for (const row of (D.history[d.person_id] || [])) {
-      if (SEASON !== 'all' && !(tourns[row[0]] && tourns[row[0]].season === +SEASON)) continue;
+      const t = tourns[row[0]];
+      if (SEASON !== 'all' && !(t && t.season === +SEASON)) continue;
       const a = idx.get(d.person_id);
+      const bit = t ? (sBit.get(t.season) || 0) : 0;
+      nodes[a].sb |= bit;
       for (const o of row[5]) {
         const b = idx.get(o);
         if (b === undefined || a === b) continue;
         const k = a < b ? a * 1e6 + b : b * 1e6 + a;
-        met.set(k, (met.get(k) || 0) + 1);
+        const e = met.get(k);
+        if (e) { e[0]++; e[1] |= bit; } else met.set(k, [1, bit]);
       }
     }
   }
   const edges = [];
-  for (const [k, n] of met) edges.push([Math.floor(k / 1e6), k % 1e6, Math.max(1, Math.round(n / 2))]);
+  for (const [k, e] of met)
+    edges.push([Math.floor(k / 1e6), k % 1e6, Math.max(1, Math.round(e[0] / 2)), e[1]]);
   for (const [a, b, w] of edges) { nodes[a].deg += w; nodes[b].deg += w; }
   for (const n of nodes) n.inv = 1 / Math.sqrt(n.deg);
   NET.nodes = nodes; NET.edges = edges;
@@ -548,6 +571,9 @@ function layoutNet() {
       NET.spin = nodes.length <= 4000;
       const btn = document.getElementById('net-spin');
       if (btn) btn.setAttribute('aria-pressed', String(NET.spin));
+      const bar = document.getElementById('net-scrub-bar');
+      if (bar) bar.hidden = SEASON !== 'all';     // a season view has one frame
+      NET.scrub = -1; NET.vis = null;
       netBuckets(); netLegend(); fitNet(); netFocus(NET.focus); spinNet();
       return;
     }
@@ -709,7 +735,9 @@ function drawNet() {
     ctx.globalAlpha = mark ? 0.05 : (skip > 1 ? 0.22 : 0.14);
     ctx.lineWidth = 0.7;
     ctx.beginPath();
+    const sbit = NET.scrub >= 0 ? 1 << NET.scrub : 0;
     for (let i = 0; i < edges.length; i += skip) {
+      if (sbit && !(edges[i][3] & sbit)) continue;
       const a = edges[i][0], b = edges[i][1];
       ctx.moveTo(px[a], py[a]); ctx.lineTo(px[b], py[b]);
     }
@@ -749,14 +777,17 @@ function drawNet() {
   };
 
   ctx.strokeStyle = surface; ctx.lineWidth = 0.8;
+  const vis = NET.vis;
   const spheres = only => {
     let cur = -1;
     for (let k = 0; k < N; k++) {
       const i = order[k];
       if (only !== null && (mark[i] > 0) !== only) continue;
+      if (vis && !vis[i]) continue;              // has not appeared on the circuit yet
       const r = pr[i], x = px[i], y = py[i];
       if (r < 0.3 || x < -r || x > W + r || y < -r || y > H + r) continue;
-      const ci = (mark && !mark[i] ? NET.half : 0) + pf[i] * NET.slots + NET.bucket[i];
+      const grey = (mark && !mark[i]) || (vis && vis[i] === 1);
+      const ci = (grey ? NET.half : 0) + pf[i] * NET.slots + NET.bucket[i];
       if (ci !== cur) { ctx.fillStyle = table[ci]; cur = ci; }
       if (r < 1.5) { ctx.fillRect(x - r, y - r, r + r, r + r); continue; }
       ctx.beginPath(); ctx.arc(x, y, r, 0, 6.284); ctx.fill();
@@ -818,6 +849,55 @@ function spinNet() {
 function settleNet() {
   clearTimeout(NET.idle);
   NET.idle = setTimeout(() => { NET.moving = false; drawNet(); }, 180);
+}
+
+/* Scrubbing does not re-run the layout. Every debater keeps the position their
+   whole career earned them, and the slider only changes who is present: in
+   colour if they debated that season, grey if they have already appeared but
+   are away, absent before their first round. Relaying out per season would put
+   the same person somewhere different in every frame, which reads as noise
+   rather than growth. */
+function netScrub(sIdx) {
+  NET.scrub = sIdx;
+  const lab = document.getElementById('net-scrub-lab');
+  const y = NET_SEASONS[sIdx];
+  if (lab) lab.textContent = sIdx < 0 ? 'all time' : `${y}\u2013${String(y + 1).slice(2)}`;
+  if (sIdx < 0) { NET.vis = null; drawNet(); netScrubInfo(); return; }
+  const bit = 1 << sIdx, past = bit - 1;
+  const vis = new Uint8Array(NET.nodes.length);
+  for (let i = 0; i < NET.nodes.length; i++) {
+    const sb = NET.nodes[i].sb;
+    vis[i] = (sb & bit) ? 2 : (sb & past) ? 1 : 0;
+  }
+  NET.vis = vis;
+  drawNet(); netScrubInfo();
+}
+function netScrubInfo() {
+  const info = document.getElementById('net-info');
+  if (!info || NET.focusIdx >= 0) return;
+  if (NET.scrub < 0) { info.textContent = NET.baseInfo; return; }
+  let on = 0, seen = 0;
+  for (const v of NET.vis) { if (v === 2) on++; if (v) seen++; }
+  const y = NET_SEASONS[NET.scrub], bit = 1 << NET.scrub;
+  let e = 0;
+  for (const g of NET.edges) if (g[3] & bit) e++;
+  info.textContent = `${y}\u2013${String(y + 1).slice(2)}: ${on.toLocaleString()} debating, `
+    + `${e.toLocaleString()} pairings that season, ${seen.toLocaleString()} on the circuit by then`;
+}
+function playNet() {
+  const btn = document.getElementById('net-play'), sc = document.getElementById('net-scrub');
+  if (NET.play) {
+    clearInterval(NET.play); NET.play = 0;
+    if (btn) btn.innerHTML = '&#9654;';
+    return;
+  }
+  if (btn) btn.innerHTML = '&#9646;&#9646;';
+  if (NET.scrub < 0) { sc.value = 1; netScrub(0); }
+  NET.play = setInterval(() => {
+    const next = NET.scrub + 1;
+    if (next >= NET_SEASONS.length) { sc.value = 1; netScrub(0); }
+    else { sc.value = next + 1; netScrub(next); }
+  }, 1100);
 }
 
 // Front-most sphere under the pointer: the draw order already runs far to near,
