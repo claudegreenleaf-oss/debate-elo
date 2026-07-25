@@ -937,7 +937,8 @@ function buildSearch() {
 /* ---------------- chrome ---------------- */
 const TABS = [['search', 'Search'], ['debaters', 'Debaters'], ['h2h', 'Head to head'],
   ['teams', 'Partnerships'], ['schools', 'Schools'], ['tournaments', 'Tournaments'],
-  ['judges', 'Judges'], ['network', 'Network']];
+  ['judges', 'Judges'], ['network', 'Network'], ['circuits', 'Circuits'],
+  ['rivalries', 'Rivalries'], ['eras', 'Eras']];
 const nav = document.getElementById('tabs');
 nav.innerHTML = TABS.map(([k, t], i) => `<button data-k="${k}" aria-selected="${i === 0}">${t}</button>`).join('');
 const built = new Set();
@@ -947,7 +948,8 @@ function showTab(k) {
   if (!built.has(k)) {
     built.add(k);
     ({ debaters: buildDebaters, teams: buildTeams, schools: buildSchools,
-       tournaments: buildTourns, judges: buildJudges, network: buildNetwork }[k] || (() => {}))();
+       tournaments: buildTourns, judges: buildJudges, network: buildNetwork,
+       circuits: buildCircuits, rivalries: buildRivalries, eras: buildEras }[k] || (() => {}))();
   }
   if (k === 'network') layoutNet();
 }

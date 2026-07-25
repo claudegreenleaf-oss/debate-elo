@@ -15,8 +15,10 @@ BUNDLE = Path(sys.argv[1])
 OUT = Path(sys.argv[2])
 
 data = json.loads(BUNDLE.read_text())
-css = (HERE / "style.css").read_text()
-js = "\n".join((HERE / f).read_text() for f in ("app.js", "app2.js", "app3.js"))
+css = "\n".join((HERE / f).read_text()
+                for f in ("style.css", "page4.css", "page5.css", "page6.css"))
+js = "\n".join((HERE / f).read_text()
+               for f in ("app.js", "app2.js", "app3.js", "app4.js", "app5.js", "app6.js"))
 
 # The hosted copy gets a <head> from the publisher, but a file opened directly
 # or served by http.server declares nothing — and Chrome then falls back to
@@ -58,6 +60,9 @@ BODY = """<meta charset="utf-8">
 <section class="panel" id="p-tournaments"></section>
 <section class="panel" id="p-judges"></section>
 <section class="panel" id="p-network"></section>
+<section class="panel" id="p-circuits"></section>
+<section class="panel" id="p-rivalries"></section>
+<section class="panel" id="p-eras"></section>
 </div>
 
 <dialog id="dl">
