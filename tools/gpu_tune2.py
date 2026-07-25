@@ -103,7 +103,16 @@ class Engine:
         self.segments = list(zip(bounds[:-1], bounds[1:]))
 
     def reset(self, P):
-        self.p = {n: P[:, i].contiguous() for i, n in enumerate(NAMES)}
+        # COPY into fixed buffers; never rebind. A CUDA graph captures the
+        # ADDRESSES of the tensors it reads, so rebinding self.p to fresh
+        # tensors left every replay reading the parameters that happened to be
+        # bound at capture time. Every sweep silently re-scored one identical
+        # configuration, which is why the search reported nonsense while the
+        # single-config verify was fine - verify captures after reset.
+        if self.p is None:
+            self.p = {n: torch.empty(self.C, device=self.dev) for n in NAMES}
+        for i, n in enumerate(NAMES):
+            self.p[n].copy_(P[:, i])
         self.r.fill_(BASE_RATING); self.games.zero_()
         self.ll.zero_(); self.hit.zero_(); self.cnt.zero_()
 
@@ -175,7 +184,7 @@ class Engine:
         """
         self.reset(P)
         u = self.unroll
-        carry = self.p["season_carry"].unsqueeze(1)
+        carry = self.p["season_carry"].unsqueeze(1)   # stable buffer
         for seg_i, (lo, hi) in enumerate(self.segments):
             if seg_i:
                 mean = self.r.mean(dim=1, keepdim=True)
@@ -190,6 +199,54 @@ class Engine:
                 self._step(0, k >= self.collect_from)
         torch.cuda.synchronize()
         return self.ll / max(self.n - self.collect_from, 1), self.hit / self.cnt.clamp(min=1)
+
+
+def verify(args) -> int:
+    """Score one known configuration on both engines and insist they agree.
+
+    Without this the search is fast at something that is not the rating system.
+    The CPU engine implements parameters the GPU one does not, so those are held
+    at their disabling defaults on both sides - otherwise the two are not being
+    asked the same question.
+    """
+    from npdl_elo.ratings import load_schools, run_elo
+
+    dev = torch.device(f"cuda:{args.gpu}")
+    torch.cuda.set_device(dev)
+    conn = db.connect(str(DATA / "npdl.sqlite"))
+    matches = load_matches(conn)
+    saved = EloParams(**json.loads((DATA / "elo_params.json").read_text()))
+    # Only what the GPU engine models; everything else at its default, which
+    # switches that feature off.
+    shared = EloParams(**{k: getattr(saved, k) for k in NAMES})
+    print("verifying with:", {k: round(getattr(shared, k), 4) for k in NAMES})
+
+    _, preds = run_elo(matches, shared, schools=load_schools(conn))
+    cut = int(len(preds) * 0.85)
+    tail = preds[cut:]
+    ll = -sum(math.log(max(min(p.expected, 1 - 1e-6), 1e-6)) * p.actual
+              + math.log(max(min(1 - p.expected, 1 - 1e-6), 1e-6)) * (1 - p.actual)
+              for p in tail) / len(tail)
+    dec = [p for p in tail if abs(p.actual - 0.5) > 0.24]
+    acc = sum((p.expected > 0.5) == (p.actual > 0.5) for p in dec) / len(dec)
+    print(f"  CPU engine : log loss {ll:.6f}  acc {100 * acc:.2f}%  n={len(tail):,}")
+
+    packed = [x.to(dev) if torch.is_tensor(x) else x for x in pack(matches)]
+    n = packed[0].shape[0]
+    eng = Engine(packed, 1, dev, args.unroll, int(n * 0.85))
+    P = torch.tensor([[getattr(shared, k) for k in NAMES]], device=dev)
+    eng.reset(P)
+    eng.capture()
+    g_ll, g_acc = eng.sweep(P)
+    print(f"  GPU engine : log loss {g_ll.item():.6f}  acc {100 * g_acc.item():.2f}%  n={n - int(n * 0.85):,}")
+
+    d = abs(g_ll.item() - ll)
+    print(f"  difference : {d:.6f} log loss, {abs(g_acc.item() - acc) * 100:.2f}pp accuracy")
+    if d > 0.002:
+        print("  MISMATCH - the GPU engine is not the rating system. Do not search with it.")
+        return 1
+    print("  agree")
+    return 0
 
 
 def run_one(args) -> int:
@@ -258,8 +315,11 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--all-gpus", action="store_true")
     ap.add_argument("--label", type=int, default=None)
+    ap.add_argument("--verify", action="store_true")
     args = ap.parse_args()
 
+    if args.verify:
+        return verify(args)
     if not args.all_gpus:
         return run_one(args)
 
