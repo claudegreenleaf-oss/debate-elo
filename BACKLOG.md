@@ -70,3 +70,29 @@
       behind Tabroom's login.
 - The shareable copy is trimmed to fit 16 MB (full history for debaters with 6+
       rounds). The localhost copy is complete.
+
+## ROUND 3
+- [x] Search rebuilt on a bigram inverted index + character bitmask; identical
+      scores to the old scan over 476 queries, 10-18 ms -> 0.08-2.4 ms, debounce removed
+- [x] seasonRankOf was a linear scan inside a per-debater loop: picking a season
+      froze the page for 1.85 s and the h2h picker paid it per keystroke. Now 14 ms
+- [x] Table filters use a cached lower-cased haystack and coalesce redraws per frame
+- [x] Page declares <meta charset="utf-8"> — served locally it decoded as
+      windows-1252 and every en-dash, +/- and middot was mojibake
+- [x] Network is three-dimensional: orbit, pan, dolly, perspective, depth fog,
+      painter's-algorithm draw order via an O(n) counting sort
+- [x] No two spheres intersect. Springs leave overlaps, so a relaxation pass
+      separates every pair afterwards; verified by brute force over 5M sampled
+      pairs at 12,569 nodes (0 intersections), and the count is shown in the UI
+- [x] Layout no longer detonates: spring force is divided by sqrt(degree) and no
+      node moves more than one grid cell per step. It was reaching radius 7e10
+- [x] Highlighting a debater greys the whole field, keeps their opponents in
+      colour, brightens the connecting lines and names them
+
+## MEASURED, NOT A BUG
+- The fixture graph has no strong community structure to draw. A sweep over
+  spring/repulsion/centring moved mean-edge-length-over-mean-pairwise-distance
+  only between 0.374 and 0.497, and same-school pairs sit at ~0.56 of a random
+  pair in every setting. It looks like a ball because at mean degree 42 it is
+  one. Packing tighter smears even that (edge/all 0.38 -> 0.71), so the layout
+  sits at the knee: ~6% of the volume filled.

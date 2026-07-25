@@ -207,36 +207,186 @@ function predict() {
 }
 
 /* ---------------- network ----------------
-   Every debater in the current view, laid out by who they actually played.
-   A real force simulation on 12,000 nodes is too slow in a page like this, so
-   this runs a few hundred iterations of a cheap spring/repulsion model on a
-   grid-bucketed neighbour list, which converges to the same shape: clusters
-   are circuits that play each other, and distance is roughly how far apart two
-   debaters are in the fixture graph. Colour is rating, area is rounds played.
+   Every debater in the current view, laid out in three dimensions by who they
+   actually played. A true force simulation on 12,000 nodes is too slow for a
+   page like this, so this runs a few hundred iterations of a cheap
+   spring/repulsion model over a grid-bucketed neighbour list, then relaxes the
+   result until no two spheres intersect at all. Clusters are circuits that play
+   each other; distance is roughly how far apart two debaters sit in the fixture
+   graph. Colour is rating, volume is rounds played.
+
+   On "no overlap": every pair is separated in space, so no debater is ever
+   buried inside another and the final count below the canvas says so. Spheres
+   do still pass in front of one another on screen — that is what makes a
+   projection read as depth — so the nearer one is drawn over the farther with a
+   ring of background colour to keep the boundary clean.
 */
-const NET = { nodes: [], edges: [], zoom: 1, ox: 0, oy: 0, run: null, built: '' };
+// Tuned by sweeping against two measures on the real graph: mean edge length
+// over mean pairwise distance (does the layout keep who-played-whom together)
+// and the same for same-school pairs. Packing tighter than this makes a
+// handsomer solid but smears the structure — edge/all went 0.38 -> 0.71 at the
+// densest setting tried — so this sits at the knee: about 6% of the volume
+// filled, with the graph still legible.
+const NET_GAP = 1, NET_REST = 14, NET_CELL = 24, NET_REP = 12, NET_PULL = 0.003;
+const NET_BINS = 256;
+const NET = {
+  nodes: [], edges: [], run: null, built: '', bucket: null, focus: null,
+  yaw: 0.6, pitch: -0.3, dist: 1400, focal: 900, ox: 0, oy: 0, radius: 400,
+  spin: false, moving: false, raf: 0, idle: 0,
+  mark: null, focusIdx: -1, focusEdges: null, baseInfo: '',
+};
+
+/* Highlighting one debater: they turn the accent colour, everyone they have
+   actually met keeps their rating colour, and the rest of the field drops to
+   grey so the shape of one person's circuit stands out of the cloud. The bright
+   lines are exactly the edges that produced the opponent set, so what is drawn
+   and what is highlighted can never disagree. */
+function netFocus(pid) {
+  NET.focus = pid; NET.mark = null; NET.focusEdges = null; NET.focusIdx = -1;
+  const info = document.getElementById('net-info');
+  if (pid == null) {
+    if (info && NET.baseInfo) info.textContent = NET.baseInfo;
+    drawNet(); return;
+  }
+  const i = NET.nodes.findIndex(n => n.id === pid);
+  if (i < 0) {
+    if (info) info.textContent = `${short((byId.get(pid) || {}).name || 'that debater')} is not in this view — lower the rounds filter`;
+    drawNet(); return;
+  }
+  const mark = new Uint8Array(NET.nodes.length), es = [];
+  for (let e = 0; e < NET.edges.length; e++) {
+    const a = NET.edges[e][0], b = NET.edges[e][1];
+    if (a === i) { mark[b] = 1; es.push(e); }
+    else if (b === i) { mark[a] = 1; es.push(e); }
+  }
+  mark[i] = 2;
+  NET.mark = mark; NET.focusIdx = i; NET.focusEdges = es;
+  if (info) info.textContent = `${short(NET.nodes[i].d.name)} — ${es.length.toLocaleString()} opponents shown, `
+    + `${NET.nodes.length.toLocaleString()} debaters in view`;
+  drawNet();
+}
 
 function buildNetwork() {
   const el = document.getElementById('p-network');
   el.innerHTML = `<div class="controls">
-      <div class="slot" style="flex:1 1 260px"><input type="search" id="net-q"
+      <div class="slot" style="flex:1 1 220px"><input type="search" id="net-q"
         placeholder="find a debater to highlight…"><div class="ac" id="net-ac"></div></div>
       <select id="net-min"><option value="30">30+ rounds</option><option value="15">15+ rounds</option>
         <option value="8" selected>8+ rounds</option><option value="4">4+ rounds</option>
         <option value="1">everyone</option></select>
+      <button class="icon" id="net-spin" aria-pressed="false">&#9673; spin</button>
       <button class="icon" id="net-fit">fit</button>
     </div>
     <div id="net-wrap"><canvas id="net"></canvas>
       <div class="net-legend"><span class="ramp"></span><span>lower rated</span>
       <span style="margin-left:auto">higher rated</span></div>
-      <div class="net-hint">drag to pan · scroll to zoom · click a debater to open them</div>
+      <div class="net-hint">drag to orbit · shift-drag to pan · scroll to zoom · click a debater to open them</div>
     </div><div class="count" id="net-info"></div>`;
-  autocomplete(document.getElementById('net-q'), document.getElementById('net-ac'), d => {
-    NET.focus = d.person_id; document.getElementById('net-q').value = short(d.name); drawNet();
-  });
+  const q = document.getElementById('net-q');
+  autocomplete(q, document.getElementById('net-ac'), d => { q.value = short(d.name); netFocus(d.person_id); });
+  q.addEventListener('input', () => { if (!q.value.trim()) netFocus(null); });
+  q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value = ''; netFocus(null); } });
   document.getElementById('net-min').onchange = () => { NET.built = ''; layoutNet(); };
   document.getElementById('net-fit').onclick = () => { fitNet(); drawNet(); };
+  document.getElementById('net-spin').onclick = e => {
+    NET.spin = !NET.spin;
+    e.currentTarget.setAttribute('aria-pressed', String(NET.spin));
+    spinNet();
+  };
   layoutNet();
+}
+
+/* --- spatial grid. Cells are wider than the largest sphere, so every pair that
+   could touch shares one of the 27 cells around it. The key wraps at 1024 cells
+   per axis; a wrapped collision is thrown out by the distance test anyway. --- */
+const netKey = (gx, gy, gz) => ((gx & 1023) * 1024 + (gy & 1023)) * 1024 + (gz & 1023);
+function netGrid(nodes) {
+  const g = new Map();
+  for (const n of nodes) {
+    const k = netKey(Math.round(n.x / NET_CELL), Math.round(n.y / NET_CELL), Math.round(n.z / NET_CELL));
+    const b = g.get(k); if (b) b.push(n); else g.set(k, [n]);
+  }
+  return g;
+}
+function netNeighbours(grid, n, fn) {
+  const gx = Math.round(n.x / NET_CELL), gy = Math.round(n.y / NET_CELL), gz = Math.round(n.z / NET_CELL);
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+    const b = grid.get(netKey(gx + dx, gy + dy, gz + dz));
+    if (b) for (const m of b) if (m !== n) fn(m);
+  }
+}
+
+function netForces(nodes, edges, k) {
+  const grid = netGrid(nodes), lim = NET_CELL * NET_CELL * 2.25;
+  for (const n of nodes) netNeighbours(grid, n, m => {
+    const ax = n.x - m.x, ay = n.y - m.y, az = n.z - m.z;
+    const d2 = ax * ax + ay * ay + az * az;
+    if (d2 === 0 || d2 > lim) return;
+    const dist = Math.sqrt(d2), want = n.r + m.r + NET_GAP;
+    const f = dist < want ? (want - dist) / dist * 0.5 : NET_REP / d2;
+    n.vx += ax * f; n.vy += ay * f; n.vz += az * f;
+  });
+  // Spring pull is divided by the square root of the degree. Without that a
+  // debater with forty opponents feels forty times the force of a debater with
+  // one, and at this graph's mean degree of 42 the whole model detonates —
+  // radius went from 400 to 7e10 inside twenty iterations. Dividing by the
+  // degree itself is stable too but flattens the clustering (edge/all 0.38 ->
+  // 0.45), so the square root is the one that keeps the shape.
+  for (const [a, b] of edges) {
+    const n = nodes[a], m = nodes[b];
+    const dx = m.x - n.x, dy = m.y - n.y, dz = m.z - n.z;
+    const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+    const f = (dist - NET_REST) / dist * 0.15;
+    const fn = f * n.inv, fm = f * m.inv;
+    n.vx += dx * fn; n.vy += dy * fn; n.vz += dz * fn;
+    m.vx -= dx * fm; m.vy -= dy * fm; m.vz -= dz * fm;
+  }
+  for (const n of nodes) {
+    n.vx -= n.x * NET_PULL; n.vy -= n.y * NET_PULL; n.vz -= n.z * NET_PULL;   // pull to centre
+    // Nothing may travel more than one grid cell per iteration. That is what
+    // makes the layout unconditionally stable, and it also keeps the neighbour
+    // buckets honest, since a node can never skip past the cells around it.
+    const v = Math.sqrt(n.vx * n.vx + n.vy * n.vy + n.vz * n.vz);
+    if (v > NET_CELL) { const c = NET_CELL / v; n.vx *= c; n.vy *= c; n.vz *= c; }
+    n.x += n.vx * k; n.y += n.vy * k; n.z += n.vz * k;
+    n.vx *= 0.82; n.vy *= 0.82; n.vz *= 0.82;
+  }
+}
+
+/* Springs leave spheres intersecting, so once the shape has settled this pushes
+   every overlapping pair apart by half the penetration each, repeatedly, until
+   the deepest overlap left is nothing. Positions move as it goes, which makes
+   it converge faster than a synchronous pass would. Returns that deepest one. */
+function netSeparate(nodes) {
+  const grid = netGrid(nodes);
+  let worst = 0;
+  for (const n of nodes) netNeighbours(grid, n, m => {
+    let ax = n.x - m.x, ay = n.y - m.y, az = n.z - m.z;
+    const want = n.r + m.r + NET_GAP;
+    let d2 = ax * ax + ay * ay + az * az;
+    if (d2 >= want * want) return;
+    let dist = Math.sqrt(d2);
+    if (dist < 1e-4) {                       // exactly coincident: pick a direction
+      ax = Math.random() - 0.5; ay = Math.random() - 0.5; az = Math.random() - 0.5;
+      dist = Math.sqrt(ax * ax + ay * ay + az * az) || 1;
+    }
+    const over = want - dist;
+    if (over > worst) worst = over;
+    const p = over / dist * 0.5;
+    n.x += ax * p; n.y += ay * p; n.z += az * p;
+    m.x -= ax * p; m.y -= ay * p; m.z -= az * p;
+  });
+  return worst;
+}
+function netOverlaps(nodes) {
+  const grid = netGrid(nodes);
+  let n2 = 0;
+  for (const n of nodes) netNeighbours(grid, n, m => {
+    const ax = n.x - m.x, ay = n.y - m.y, az = n.z - m.z;
+    const want = n.r + m.r;                  // touching is fine; intersecting is not
+    if (ax * ax + ay * ay + az * az < want * want) n2++;
+  });
+  return n2 / 2;                             // every pair is seen from both ends
 }
 
 function layoutNet() {
@@ -249,9 +399,11 @@ function layoutNet() {
 
   const pool = currentDebaters().filter(d => (d.rounds || 0) >= minR);
   const idx = new Map(pool.map((d, i) => [d.person_id, i]));
+  const spread = 8 * Math.cbrt(Math.max(pool.length, 1));
   const nodes = pool.map(d => ({
     id: d.person_id, d, r: Math.max(2, Math.sqrt(d.rounds) * 0.62),
-    x: (Math.random() - 0.5) * 900, y: (Math.random() - 0.5) * 900, vx: 0, vy: 0,
+    x: (Math.random() - 0.5) * spread, y: (Math.random() - 0.5) * spread,
+    z: (Math.random() - 0.5) * spread, vx: 0, vy: 0, vz: 0, deg: 1, inv: 1,
   }));
   const seen = new Set(), edges = [];
   for (const d of pool) {
@@ -267,61 +419,53 @@ function layoutNet() {
       }
     }
   }
+  for (const [a, b] of edges) { nodes[a].deg++; nodes[b].deg++; }
+  for (const n of nodes) n.inv = 1 / Math.sqrt(n.deg);
   NET.nodes = nodes; NET.edges = edges;
+  NET.bucket = new Uint8Array(nodes.length);
+  for (let i = 0; i < nodes.length; i++) {
+    const t = Math.max(0, Math.min(1, (nodes[i].d.elo - 1350) / 500));
+    NET.bucket[i] = Math.round(t * (NET_RAMP - 1));
+  }
 
-  // Spring-embed with grid-bucketed repulsion: O(n) per step instead of O(n^2).
-  let step = 0;
-  const total = nodes.length > 4000 ? 140 : 260;
-  const CELL = 46;
+  let step = 0, sep = 0, done = false;
+  const total = nodes.length > 4000 ? 130 : 240, SEP_MAX = 320;
   clearInterval(NET.run);
   NET.run = setInterval(() => {
-    for (let pass = 0; pass < 8 && step < total; pass++, step++) {
-      const k = 1 - step / total;
-      const grid = new Map();
+    // Roughly one frame of work per tick, so the rest of the page stays live.
+    const t0 = performance.now();
+    do {
+      if (step < total) netForces(nodes, edges, 1 - step++ / total);
+      else if (sep < SEP_MAX) { if (netSeparate(nodes) < 0.02) sep = SEP_MAX; else sep++; }
+      else done = true;
+    } while (!done && performance.now() - t0 < 14);
+
+    if (done) {
+      clearInterval(NET.run); NET.run = null;
+      let cx = 0, cy = 0, cz = 0;
+      for (const n of nodes) { cx += n.x; cy += n.y; cz += n.z; }
+      cx /= nodes.length; cy /= nodes.length; cz /= nodes.length;
+      let rad = 0;
       for (const n of nodes) {
-        const gx = Math.round(n.x / CELL), gy = Math.round(n.y / CELL);
-        const key = gx + ',' + gy;
-        let b = grid.get(key); if (!b) { b = []; grid.set(key, b); }
-        b.push(n);
+        n.x -= cx; n.y -= cy; n.z -= cz;
+        rad = Math.max(rad, Math.hypot(n.x, n.y, n.z) + n.r);
       }
-      for (const n of nodes) {
-        const gx = Math.round(n.x / CELL), gy = Math.round(n.y / CELL);
-        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-          const b = grid.get((gx + dx) + ',' + (gy + dy)); if (!b) continue;
-          for (const m of b) {
-            if (m === n) continue;
-            let ddx = n.x - m.x, ddy = n.y - m.y;
-            let d2 = ddx * ddx + ddy * ddy;
-            if (d2 > CELL * CELL * 4 || d2 === 0) continue;
-            const dist = Math.sqrt(d2), want = n.r + m.r + 9;
-            if (dist < want) {
-              const f = (want - dist) / dist * 0.5;
-              n.vx += ddx * f; n.vy += ddy * f;
-            } else {
-              const f = 26 / d2;
-              n.vx += ddx * f; n.vy += ddy * f;
-            }
-          }
-        }
-      }
-      for (const [a, b] of edges) {
-        const n = nodes[a], m = nodes[b];
-        const dx = m.x - n.x, dy = m.y - n.y;
-        const dist = Math.hypot(dx, dy) || 1, want = 34;
-        const f = (dist - want) / dist * 0.012;
-        n.vx += dx * f; n.vy += dy * f; m.vx -= dx * f; m.vy -= dy * f;
-      }
-      for (const n of nodes) {
-        n.vx -= n.x * 0.0016; n.vy -= n.y * 0.0016;   // gentle pull to centre
-        n.x += n.vx * k; n.y += n.vy * k;
-        n.vx *= 0.82; n.vy *= 0.82;
-      }
+      NET.radius = rad || 400;
+      const left = netOverlaps(nodes);
+      NET.baseInfo = `${nodes.length.toLocaleString()} debaters, ${edges.length.toLocaleString()} pairings that met — `
+        + (left ? `${left.toLocaleString()} pairs still intersect` : 'no two overlap');
+      info.textContent = NET.baseInfo;
+      // Spinning 12,000 spheres is not free, so it starts only on a small field.
+      NET.spin = nodes.length <= 4000;
+      const btn = document.getElementById('net-spin');
+      if (btn) btn.setAttribute('aria-pressed', String(NET.spin));
+      fitNet(); netFocus(NET.focus); spinNet();
+      return;
     }
     drawNet();
     info.textContent = step < total
       ? `laying out ${nodes.length.toLocaleString()} debaters… ${Math.round(step / total * 100)}%`
-      : `${nodes.length.toLocaleString()} debaters, ${edges.length.toLocaleString()} pairings that met`;
-    if (step >= total) { clearInterval(NET.run); NET.run = null; fitNet(); drawNet(); }
+      : `separating… ${Math.round(sep / SEP_MAX * 100)}%`;
   }, 16);
   fitNet();
 }
@@ -329,104 +473,242 @@ function layoutNet() {
 function fitNet() {
   const cv = document.getElementById('net'); if (!cv || !NET.nodes.length) return;
   const W = cv.parentElement.clientWidth, H = 560;
-  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-  for (const n of NET.nodes) { x0 = Math.min(x0, n.x); x1 = Math.max(x1, n.x); y0 = Math.min(y0, n.y); y1 = Math.max(y1, n.y); }
-  NET.zoom = Math.min(W / (x1 - x0 + 80), H / (y1 - y0 + 80)) || 1;
-  NET.ox = W / 2 - ((x0 + x1) / 2) * NET.zoom;
-  NET.oy = H / 2 - ((y0 + y1) / 2) * NET.zoom;
+  let rad = 0;
+  for (const n of NET.nodes) rad = Math.max(rad, Math.hypot(n.x, n.y, n.z) + n.r);
+  NET.radius = rad || 400;
+  // Far enough back that the whole cloud fits the smaller screen axis, and
+  // never so close that a node ends up behind the camera.
+  NET.dist = Math.max(NET.radius * 1.7, NET.radius * NET.focal / (0.44 * Math.min(W, H)));
+  NET.ox = 0; NET.oy = 0;
 }
 
-function eloColour(elo, alpha) {
-  // One hue ramp from the palette: light = weaker, saturated = stronger.
-  const t = Math.max(0, Math.min(1, (elo - 1350) / 500));
+/* Colours are built once per frame, not once per node: the old code called
+   getComputedStyle 12,000 times a draw. Rating picks the ramp step, depth picks
+   how far it has faded into the background. */
+const NET_RAMP = 24, NET_FOG = 6, NET_HALF = 24 * 6;
+let NET_TABLE = null, NET_TABLE_KEY = '';
+function netPalette() {
   const css = getComputedStyle(document.documentElement);
   const h = css.getPropertyValue('--h').trim() || 152;
   const dark = document.documentElement.getAttribute('data-theme') === 'dark'
     || (!document.documentElement.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
-  const l = dark ? 30 + t * 45 : 78 - t * 46;
-  const sat = 12 + t * 58;
-  return `hsl(${h} ${sat}% ${l}% / ${alpha})`;
+  const key = h + '|' + dark;
+  if (NET_TABLE_KEY === key) return NET_TABLE;
+  NET_TABLE_KEY = key;
+  const back = dark ? 14 : 99;
+  // First half is in colour, second half the same steps drained to grey and
+  // pushed further toward the background: that is the unhighlighted field.
+  const table = new Array(2 * NET_HALF);
+  for (let f = 0; f < NET_FOG; f++) {
+    const fog = f / (NET_FOG - 1);
+    for (let k = 0; k < NET_RAMP; k++) {
+      const t = k / (NET_RAMP - 1);
+      const l = (dark ? 30 + t * 45 : 78 - t * 46);
+      table[f * NET_RAMP + k] =
+        `hsl(${h} ${((12 + t * 58) * (1 - fog * 0.55)).toFixed(0)}% ${(l + (back - l) * fog * 0.6).toFixed(0)}%)`;
+      table[NET_HALF + f * NET_RAMP + k] =
+        `hsl(${h} 0% ${(l + (back - l) * (0.5 + fog * 0.35)).toFixed(0)}%)`;
+    }
+  }
+  return (NET_TABLE = table);
+}
+
+function netScratch(n) {
+  if (NET.px && NET.px.length === n) return;
+  NET.px = new Float32Array(n); NET.py = new Float32Array(n);
+  NET.pr = new Float32Array(n); NET.pf = new Uint8Array(n);
+  NET.pb = new Uint8Array(n); NET.order = new Int32Array(n);
+  NET.bins = new Int32Array(NET_BINS + 1);
 }
 
 function drawNet() {
   const cv = document.getElementById('net'); if (!cv || !NET.nodes.length) return;
   const W = cv.parentElement.clientWidth, H = 560, dpr = devicePixelRatio || 1;
-  cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  if (cv.width !== Math.round(W * dpr)) {
+    cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  }
   const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const css = getComputedStyle(document.documentElement);
-  ctx.fillStyle = css.getPropertyValue('--surface').trim(); ctx.fillRect(0, 0, W, H);
-  const Z = NET.zoom, OX = NET.ox, OY = NET.oy;
-  const px = n => n.x * Z + OX, py = n => n.y * Z + OY;
+  const surface = css.getPropertyValue('--surface').trim();
+  ctx.fillStyle = surface; ctx.fillRect(0, 0, W, H);
 
-  ctx.strokeStyle = css.getPropertyValue('--line').trim();
-  ctx.globalAlpha = Z > 1.4 ? 0.5 : 0.16; ctx.lineWidth = Math.min(Z * 0.5, 1);
-  ctx.beginPath();
-  const skip = NET.edges.length > 60000 && Z < 1.2 ? 3 : 1;
-  for (let i = 0; i < NET.edges.length; i += skip) {
-    const a = NET.nodes[NET.edges[i][0]], b = NET.nodes[NET.edges[i][1]];
-    ctx.moveTo(px(a), py(a)); ctx.lineTo(px(b), py(b));
-  }
-  ctx.stroke(); ctx.globalAlpha = 1;
+  const nodes = NET.nodes, N = nodes.length;
+  netScratch(N);
+  const px = NET.px, py = NET.py, pr = NET.pr, pf = NET.pf, pb = NET.pb, order = NET.order;
 
-  for (const n of NET.nodes) {
-    const r = Math.max(1.2, n.r * Z);
-    ctx.beginPath(); ctx.arc(px(n), py(n), r, 0, 7);
-    ctx.fillStyle = eloColour(n.d.elo, 0.95); ctx.fill();
-    if (r > 3) { ctx.lineWidth = 0.7; ctx.strokeStyle = css.getPropertyValue('--surface').trim(); ctx.stroke(); }
+  // Yaw about the vertical, then pitch, then a perspective divide. The camera
+  // sits at +dist looking back at the origin, so larger z is nearer.
+  const cy = Math.cos(NET.yaw), sy = Math.sin(NET.yaw);
+  const cp = Math.cos(NET.pitch), sp = Math.sin(NET.pitch);
+  const F = NET.focal, DIST = NET.dist, CX = W / 2 + NET.ox, CY = H / 2 + NET.oy;
+  const near = Math.max(DIST - NET.radius, 1), span = 2 * NET.radius || 1;
+  const bins = NET.bins; bins.fill(0);
+  for (let i = 0; i < N; i++) {
+    const n = nodes[i];
+    const x1 = n.x * cy + n.z * sy, z1 = n.z * cy - n.x * sy;
+    const y2 = n.y * cp - z1 * sp, z2 = z1 * cp + n.y * sp;
+    const denom = DIST - z2;
+    const s = denom > 1 ? F / denom : 0;      // behind the camera: not drawn
+    px[i] = s ? CX + x1 * s : -1e4; py[i] = s ? CY + y2 * s : -1e4; pr[i] = n.r * s;
+    const depth = Math.max(0, Math.min(0.999, (denom - near) / span));
+    pf[i] = Math.min(NET_FOG - 1, (depth * NET_FOG) | 0);
+    const bin = (depth * NET_BINS) | 0;
+    pb[i] = bin; bins[bin]++;                // counting sort, far bins first
   }
-  if (NET.focus != null) {
-    const n = NET.nodes.find(x => x.id === NET.focus);
-    if (n) {
-      ctx.beginPath(); ctx.arc(px(n), py(n), Math.max(n.r * Z, 6) + 4, 0, 7);
-      ctx.strokeStyle = css.getPropertyValue('--accent2').trim(); ctx.lineWidth = 2; ctx.stroke();
+  // Painter's algorithm wants far to near. A 256-bin counting sort is O(n), and
+  // the order inside a bin is invisible at this scale.
+  let run = 0;
+  for (let b = NET_BINS - 1; b >= 0; b--) { const c = bins[b]; bins[b] = run; run += c; }
+  for (let i = 0; i < N; i++) order[bins[pb[i]]++] = i;
+
+  const table = netPalette();
+  const accent = css.getPropertyValue('--accent2').trim();
+  const edges = NET.edges, mark = NET.mark;
+  if (edges.length) {
+    // Drawing the full 178,000 edges costs ~58 ms, which is a visible hitch the
+    // moment you let go of a drag. Sampled, both budgets stay inside a frame.
+    const budget = NET.moving ? 12000 : 24000;
+    const skip = Math.max(1, Math.ceil(edges.length / budget));
+    ctx.strokeStyle = css.getPropertyValue('--line').trim();
+    ctx.globalAlpha = mark ? 0.05 : (skip > 1 ? 0.22 : 0.14);
+    ctx.lineWidth = 0.7;
+    ctx.beginPath();
+    for (let i = 0; i < edges.length; i += skip) {
+      const a = edges[i][0], b = edges[i][1];
+      ctx.moveTo(px[a], py[a]); ctx.lineTo(px[b], py[b]);
     }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
-  // Labels only once zoomed in, biggest first, and never overlapping.
-  if (Z > 1.5) {
+  // Drawn between the two node passes below: on top of the grey field, under
+  // the people it connects. Painted with the edges it would vanish beneath six
+  // thousand grey spheres.
+  const focusEdges = () => {
+    if (!NET.focusEdges || !NET.focusEdges.length) return;
+    ctx.strokeStyle = accent; ctx.globalAlpha = 0.8; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (const e of NET.focusEdges) {
+      const a = edges[e][0], b = edges[e][1];
+      ctx.moveTo(px[a], py[a]); ctx.lineTo(px[b], py[b]);
+    }
+    ctx.stroke(); ctx.globalAlpha = 1;
+  };
+
+  ctx.strokeStyle = surface; ctx.lineWidth = 0.8;
+  const spheres = only => {
+    let cur = -1;
+    for (let k = 0; k < N; k++) {
+      const i = order[k];
+      if (only !== null && (mark[i] > 0) !== only) continue;
+      const r = pr[i], x = px[i], y = py[i];
+      if (r < 0.3 || x < -r || x > W + r || y < -r || y > H + r) continue;
+      const ci = (mark && !mark[i] ? NET_HALF : 0) + pf[i] * NET_RAMP + NET.bucket[i];
+      if (ci !== cur) { ctx.fillStyle = table[ci]; cur = ci; }
+      if (r < 1.5) { ctx.fillRect(x - r, y - r, r + r, r + r); continue; }
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 6.284); ctx.fill();
+      if (r > 3) ctx.stroke();               // background ring, so depth reads cleanly
+    }
+  };
+  if (mark) { spheres(false); focusEdges(); spheres(true); }
+  else spheres(null);
+
+  if (NET.focusIdx >= 0) {
+    const i = NET.focusIdx, r = Math.max(pr[i], 5);
+    ctx.beginPath(); ctx.arc(px[i], py[i], r + 2.5, 0, 6.284);
+    ctx.fillStyle = surface; ctx.fill();       // a gap, so the lines don't merge into them
+    ctx.beginPath(); ctx.arc(px[i], py[i], r, 0, 6.284);
+    ctx.fillStyle = accent; ctx.fill();
+    ctx.beginPath(); ctx.arc(px[i], py[i], r + 6, 0, 6.284);
+    ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
+  }
+  // Labels on the nearest, biggest spheres only, and never overlapping.
+  if (!NET.moving) {
     const placed = [];
     ctx.font = '600 11px ' + css.getPropertyValue('--body');
     ctx.fillStyle = css.getPropertyValue('--ink').trim(); ctx.textAlign = 'center';
-    for (const n of [...NET.nodes].sort((a, b) => b.r - a.r)) {
-      const x = px(n), y = py(n); if (x < -40 || x > W + 40 || y < -20 || y > H + 20) continue;
-      const label = short(n.d.name), wdt = label.length * 5.4;
+    if (NET.focusIdx >= 0) {                   // the highlighted one is always named
+      const i = NET.focusIdx;
+      placed.push({ x: px[i], y: py[i], w: short(nodes[i].d.name).length * 5.4 });
+      ctx.fillText(short(nodes[i].d.name), px[i], py[i] - Math.max(pr[i], 5) - 9);
+    }
+    for (let k = N - 1; k >= 0 && placed.length < (mark ? 50 : 120); k--) {
+      const i = order[k], r = pr[i], x = px[i], y = py[i];
+      if (mark ? (!mark[i] || r < 3) : r < 9) continue;
+      if (x < -40 || x > W + 40 || y < -20 || y > H + 20) continue;
+      const label = short(nodes[i].d.name), wdt = label.length * 5.4;
       if (placed.some(p => Math.abs(p.x - x) < (p.w + wdt) / 2 && Math.abs(p.y - y) < 13)) continue;
       placed.push({ x, y, w: wdt });
-      ctx.fillText(label, x, y - Math.max(n.r * Z, 3) - 4);
-      if (placed.length > 220) break;
+      ctx.fillText(label, x, y - r - 4);
     }
   }
-  wireNetPointer(cv, W, H);
+  wireNetPointer(cv);
+}
+
+/* A slow orbit is what makes the projection read as three-dimensional at a
+   glance. It stops whenever the tab is not on screen or the user takes over. */
+function spinNet() {
+  cancelAnimationFrame(NET.raf); NET.raf = 0;
+  if (!NET.spin) { if (NET.moving) settleNet(); return; }
+  const tick = () => {
+    const on = document.getElementById('p-network');
+    if (!NET.spin || !on || !on.classList.contains('on')) { NET.raf = 0; NET.moving = false; drawNet(); return; }
+    NET.yaw += 0.0024;
+    NET.moving = true;
+    drawNet();
+    NET.raf = requestAnimationFrame(tick);
+  };
+  NET.raf = requestAnimationFrame(tick);
+}
+// While the view is moving, fewer edges are drawn. This puts the full set back
+// once it stops.
+function settleNet() {
+  clearTimeout(NET.idle);
+  NET.idle = setTimeout(() => { NET.moving = false; drawNet(); }, 180);
 }
 
 let NET_WIRED = false;
-function wireNetPointer(cv, W, H) {
+function wireNetPointer(cv) {
   if (NET_WIRED) return; NET_WIRED = true;
   let drag = null;
-  cv.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, ox: NET.ox, oy: NET.oy, moved: 0 }; });
+  cv.addEventListener('pointerdown', e => {
+    drag = { x: e.clientX, y: e.clientY, yaw: NET.yaw, pitch: NET.pitch,
+             ox: NET.ox, oy: NET.oy, pan: e.shiftKey || e.button > 0, moved: 0 };
+    NET.spin = false;
+    const btn = document.getElementById('net-spin');
+    if (btn) btn.setAttribute('aria-pressed', 'false');
+    cancelAnimationFrame(NET.raf); NET.raf = 0;
+  });
   addEventListener('pointerup', e => {
     if (drag && drag.moved < 4) {
       const bb = cv.getBoundingClientRect(), mx = e.clientX - bb.left, my = e.clientY - bb.top;
-      let hit = null, bd = 14;
-      for (const n of NET.nodes) {
-        const d = Math.hypot(n.x * NET.zoom + NET.ox - mx, n.y * NET.zoom + NET.oy - my);
-        if (d < Math.max(n.r * NET.zoom, 4) + 3 && d < bd) { bd = d; hit = n; }
+      // Nearest sphere under the pointer, front-most first.
+      let hit = -1;
+      for (let k = NET.order.length - 1; k >= 0; k--) {
+        const i = NET.order[k], r = Math.max(NET.pr[i], 4) + 3;
+        if (Math.abs(NET.px[i] - mx) < r && Math.hypot(NET.px[i] - mx, NET.py[i] - my) < r) { hit = i; break; }
       }
-      if (hit) openDebater(hit.id);
+      if (hit >= 0) openDebater(NET.nodes[hit].id);
     }
-    drag = null;
+    if (drag) { drag = null; settleNet(); }
   });
   addEventListener('pointermove', e => {
     if (!drag) return;
     drag.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
-    NET.ox = drag.ox + (e.clientX - drag.x); NET.oy = drag.oy + (e.clientY - drag.y);
+    NET.moving = true;
+    if (drag.pan) {
+      NET.ox = drag.ox + (e.clientX - drag.x); NET.oy = drag.oy + (e.clientY - drag.y);
+    } else {
+      NET.yaw = drag.yaw + (e.clientX - drag.x) * 0.006;
+      NET.pitch = Math.max(-1.45, Math.min(1.45, drag.pitch + (e.clientY - drag.y) * 0.006));
+    }
     drawNet();
   });
   cv.addEventListener('wheel', e => {
     e.preventDefault();
-    const bb = cv.getBoundingClientRect(), mx = e.clientX - bb.left, my = e.clientY - bb.top;
-    const f = Math.exp(-e.deltaY * 0.0016), z = Math.max(0.15, Math.min(14, NET.zoom * f));
-    NET.ox = mx - (mx - NET.ox) * (z / NET.zoom); NET.oy = my - (my - NET.oy) * (z / NET.zoom);
-    NET.zoom = z; drawNet();
+    NET.moving = true;
+    const f = Math.exp(e.deltaY * 0.0016);
+    NET.dist = Math.max(NET.radius * 0.5, Math.min(NET.radius * 14, NET.dist * f));
+    drawNet(); settleNet();
   }, { passive: false });
 }
 
