@@ -1,0 +1,19 @@
+# Cached Tabroom responses and the derived database - all reproducible from
+# `python -m npdl_elo build`, and large.
+data/cache/
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/*.log
+data/*.out
+reports/*.csv
+reports/*.json
+
+__pycache__/
+*.pyc
+.pytest_cache/
+run_build.py
+
+# stray scratch dumps from exploring Google Sheets exports
+sv.html
+*.tmp.html

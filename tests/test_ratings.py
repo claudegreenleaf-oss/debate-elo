@@ -1,0 +1,483 @@
+"""Elo / Glicko mechanics."""
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from npdl_elo.ratings import (
+    BASE_RATING,
+    EloParams,
+    GlickoParams,
+    Match,
+    _motion_offset,
+    expected,
+    glicko_rating,
+    credit_weights,
+    team_strength,
+    run_elo,
+    run_glicko,
+)
+
+
+def mk(mid, gov, opp, score, season=2024, date="2024-10-01", n_ballots=1, is_elim=0):
+    return Match(
+        match_id=mid, tourn_id=1, event_id=1, round_id=mid, season=season, date=date,
+        division="open", is_elim=is_elim, n_ballots=n_ballots, field_size=32,
+        margin_z=None, judge_exp=30.0, judge_exp_parli=15.0, gov_score=score,
+        gov=tuple(gov), opp=tuple(opp), sort_key=f"{date}|{mid:05d}",
+    )
+
+
+def test_expected_is_even_for_equal_ratings():
+    assert expected(1500, 1500, 0.0) == pytest.approx(0.5)
+
+
+def test_expected_matches_elo_definition():
+    # 400 points of advantage is the classic 10:1 odds.
+    assert expected(1900, 1500, 0.0) == pytest.approx(10 / 11)
+
+
+def test_side_advantage_shifts_expectation():
+    assert expected(1500, 1500, 100.0) > 0.5
+    assert expected(1500, 1500, -100.0) < 0.5
+
+
+def test_winner_gains_loser_loses():
+    params = EloParams(k_init=32, k_final=32, k_tau=1)
+    state, _ = run_elo([mk(1, [1, 2], [3, 4], 1.0)], params)
+    assert state.get(1) > BASE_RATING and state.get(2) > BASE_RATING
+    assert state.get(3) < BASE_RATING and state.get(4) < BASE_RATING
+
+
+def test_updates_are_zero_sum():
+    params = EloParams(k_init=32, k_final=32, k_tau=1)
+    state, _ = run_elo([mk(1, [1, 2], [3, 4], 1.0)], params)
+    total = sum(state.get(p) - BASE_RATING for p in (1, 2, 3, 4))
+    assert total == pytest.approx(0.0)
+
+
+def test_both_partners_move_together():
+    params = EloParams(k_init=32, k_final=32, k_tau=1)
+    state, _ = run_elo([mk(1, [1, 2], [3, 4], 1.0)], params)
+    assert state.get(1) == pytest.approx(state.get(2))
+
+
+def test_split_decision_moves_less_than_sweep():
+    params = EloParams(k_init=32, k_final=32, k_tau=1)
+    sweep, _ = run_elo([mk(1, [1, 2], [3, 4], 1.0, n_ballots=3)], params)
+    split, _ = run_elo([mk(1, [1, 2], [3, 4], 2 / 3, n_ballots=3)], params)
+    assert split.get(1) - BASE_RATING < sweep.get(1) - BASE_RATING
+    assert split.get(1) > BASE_RATING
+
+
+def test_draw_leaves_equal_opponents_unchanged():
+    params = EloParams(k_init=32, k_final=32, k_tau=1)
+    state, _ = run_elo([mk(1, [1, 2], [3, 4], 0.5, n_ballots=2)], params)
+    assert state.get(1) == pytest.approx(BASE_RATING)
+
+
+def test_k_decays_with_experience():
+    params = EloParams(k_init=40, k_final=10, k_tau=5)
+    state, _ = run_elo([], params)
+    state.games[7] = 0
+    first = state.k_for(7)
+    state.games[7] = 100
+    assert first > state.k_for(7)
+    assert state.k_for(7) == pytest.approx(10, abs=0.5)
+
+
+def test_beating_a_stronger_opponent_gains_more():
+    params = EloParams(k_init=32, k_final=32, k_tau=1)
+    # Give 3/4 a big rating first, then have 1/2 beat them.
+    matches = [mk(i, [3, 4], [5, 6], 1.0, date="2024-10-01") for i in range(1, 12)]
+    matches.append(mk(99, [1, 2], [3, 4], 1.0, date="2024-10-02"))
+    strong, _ = run_elo(matches, params)
+    weak, _ = run_elo([mk(99, [1, 2], [3, 4], 1.0)], params)
+    assert strong.get(1) > weak.get(1)
+
+
+def test_season_carry_regresses_toward_mean():
+    params = EloParams(k_init=64, k_final=64, k_tau=1, season_carry=0.5)
+    matches = [
+        mk(1, [1, 2], [3, 4], 1.0, season=2023, date="2023-10-01"),
+        mk(2, [5, 6], [7, 8], 1.0, season=2024, date="2024-10-01"),
+    ]
+    state, _ = run_elo(matches, params)
+    # Player 1 was pulled halfway back to 1500 at the season boundary.
+    solo, _ = run_elo(matches[:1], params)
+    gain_before = solo.get(1) - BASE_RATING
+    assert state.get(1) - BASE_RATING == pytest.approx(gain_before * 0.5)
+
+
+def test_season_carry_of_one_preserves_ratings():
+    params = EloParams(k_init=64, k_final=64, k_tau=1, season_carry=1.0)
+    matches = [
+        mk(1, [1, 2], [3, 4], 1.0, season=2023, date="2023-10-01"),
+        mk(2, [5, 6], [7, 8], 1.0, season=2024, date="2024-10-01"),
+    ]
+    state, _ = run_elo(matches, params)
+    solo, _ = run_elo(matches[:1], params)
+    assert state.get(1) == pytest.approx(solo.get(1))
+
+
+def test_predictions_are_made_before_updating():
+    """The forecast for a round must not know that round's result."""
+    params = EloParams(k_init=32, k_final=32, k_tau=1)
+    _, preds = run_elo([mk(1, [1, 2], [3, 4], 1.0)], params)
+    assert len(preds) == 1
+    assert preds[0].expected == pytest.approx(0.5)  # nobody had a rating yet
+    assert preds[0].min_games == 0
+
+
+def test_predict_from_filters_by_date():
+    params = EloParams()
+    matches = [
+        mk(1, [1, 2], [3, 4], 1.0, date="2023-10-01"),
+        mk(2, [1, 2], [3, 4], 1.0, date="2025-10-01"),
+    ]
+    _, preds = run_elo(matches, params, predict_from="2025-01-01")
+    assert [p.match.match_id for p in preds] == [2]
+
+
+def test_min_games_tracks_least_experienced_debater():
+    params = EloParams()
+    matches = [
+        mk(1, [1, 2], [3, 4], 1.0),
+        mk(2, [1, 2], [5, 6], 1.0),   # 5 and 6 are new -> min_games 0
+        mk(3, [1, 2], [3, 4], 1.0),   # 3 and 4 have one round each
+    ]
+    _, preds = run_elo(matches, params)
+    assert [p.min_games for p in preds] == [0, 0, 1]
+
+
+def test_elim_weight_scales_update():
+    heavy = EloParams(k_init=32, k_final=32, k_tau=1, elim_weight=2.0)
+    plain = EloParams(k_init=32, k_final=32, k_tau=1, elim_weight=1.0)
+    h, _ = run_elo([mk(1, [1, 2], [3, 4], 1.0, is_elim=1)], heavy)
+    p, _ = run_elo([mk(1, [1, 2], [3, 4], 1.0, is_elim=1)], plain)
+    assert h.get(1) - BASE_RATING == pytest.approx(2 * (p.get(1) - BASE_RATING))
+
+
+def test_panel_exp_weights_larger_panels():
+    params = EloParams(k_init=32, k_final=32, k_tau=1, panel_exp=0.5)
+    one, _ = run_elo([mk(1, [1, 2], [3, 4], 1.0, n_ballots=1)], params)
+    three, _ = run_elo([mk(1, [1, 2], [3, 4], 1.0, n_ballots=3)], params)
+    assert three.get(1) > one.get(1)
+
+
+def test_maverick_single_debater_entry_supported():
+    params = EloParams(k_init=32, k_final=32, k_tau=1)
+    state, _ = run_elo([mk(1, [1], [3, 4], 1.0)], params)
+    assert state.get(1) > BASE_RATING
+
+
+# --- Glicko-2 ----------------------------------------------------------------
+
+def test_glicko_rd_shrinks_with_games():
+    params = GlickoParams()
+    matches = [
+        Match(i, tourn_id=i, event_id=1, round_id=i, season=2024, date="2024-10-01",
+              division="open", is_elim=0, n_ballots=1, field_size=32, margin_z=None, judge_exp=30.0, judge_exp_parli=15.0,
+              gov_score=1.0,
+              gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
+        for i in range(1, 15)
+    ]
+    players, _ = run_glicko(matches, params)
+    _, rd = glicko_rating(players[1])
+    assert rd < params.rd_init
+
+
+def test_glicko_winner_outranks_loser():
+    params = GlickoParams()
+    matches = [
+        Match(i, tourn_id=i, event_id=1, round_id=i, season=2024, date="2024-10-01",
+              division="open", is_elim=0, n_ballots=1, field_size=32, margin_z=None, judge_exp=30.0, judge_exp_parli=15.0,
+              gov_score=1.0,
+              gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
+        for i in range(1, 6)
+    ]
+    players, _ = run_glicko(matches, params)
+    assert glicko_rating(players[1])[0] > glicko_rating(players[3])[0]
+
+
+def test_glicko_predictions_are_probabilities():
+    params = GlickoParams()
+    matches = [
+        Match(i, tourn_id=i, event_id=1, round_id=i, season=2024, date="2024-10-01",
+              division="open", is_elim=0, n_ballots=1, field_size=32, margin_z=None, judge_exp=30.0, judge_exp_parli=15.0,
+              gov_score=1.0,
+              gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
+        for i in range(1, 6)
+    ]
+    _, preds = run_glicko(matches, params)
+    assert all(0.0 < p.expected < 1.0 for p in preds)
+    assert all(math.isfinite(p.expected) for p in preds)
+
+
+# --- unequal partners --------------------------------------------------------
+
+def test_flat_mean_is_alpha_one_half():
+    assert team_strength([1400.0, 1600.0], 0.5) == pytest.approx(1500.0)
+
+
+def test_stronger_partner_carries_when_alpha_high():
+    """A varsity-novice team is expected to beat the plain average of the pair."""
+    flat = team_strength([1200.0, 1800.0], 0.5)
+    carried = team_strength([1200.0, 1800.0], 0.8)
+    assert carried > flat
+    assert carried == pytest.approx(0.8 * 1800 + 0.2 * 1200)
+
+
+def test_team_strength_ignores_partner_order():
+    assert team_strength([1200.0, 1800.0], 0.8) == team_strength([1800.0, 1200.0], 0.8)
+
+
+def test_maverick_strength_is_own_rating():
+    assert team_strength([1600.0], 0.8) == 1600.0
+
+
+def test_credit_damping_is_off_by_default():
+    assert credit_weights([1200.0, 1800.0], 0.0) == [1.0, 1.0]
+
+
+def test_stronger_partner_is_shielded_not_the_weaker():
+    """The debater carrying a much weaker partner takes less of the result."""
+    weak, strong = credit_weights([1200.0, 1800.0], 1.0)
+    assert strong < weak
+    assert weak == pytest.approx(1.0)
+
+
+def test_damping_grows_with_the_rating_gap():
+    small = credit_weights([1700.0, 1800.0], 1.0)[1]
+    large = credit_weights([1200.0, 1800.0], 1.0)[1]
+    assert large < small
+
+
+def test_equal_partners_are_not_damped():
+    assert credit_weights([1500.0, 1500.0], 2.0) == [1.0, 1.0]
+
+
+def test_varsity_loses_less_rating_when_carrying_a_novice():
+    """The headline requirement: no hammering for drawing a random novice."""
+    shielded = EloParams(k_init=32, k_final=32, k_tau=1, mismatch_damp=2.0)
+    plain = EloParams(k_init=32, k_final=32, k_tau=1, mismatch_damp=0.0)
+    # Player 1 builds a strong rating, then loses paired with newcomer 2.
+    setup = [mk(i, [1, 9], [3, 4], 1.0, date="2024-10-01") for i in range(1, 9)]
+    loss = mk(50, [1, 2], [5, 6], 0.0, date="2024-10-02")
+    a, _ = run_elo(setup + [loss], shielded)
+    b, _ = run_elo(setup + [loss], plain)
+    before, _ = run_elo(setup, shielded)
+    assert a.get(1) > b.get(1)                 # shielded from the worst of it
+    assert a.get(1) < before.get(1)            # but still penalised somewhat
+
+
+def test_shielding_is_symmetric_across_wins_and_losses():
+    """Damping only losses would let strong debaters farm weak partners."""
+    params = EloParams(k_init=32, k_final=32, k_tau=1, mismatch_damp=2.0)
+    setup = [mk(i, [1, 9], [3, 4], 1.0, date="2024-10-01") for i in range(1, 9)]
+    base, _ = run_elo(setup, params)
+    win, _ = run_elo(setup + [mk(50, [1, 2], [5, 6], 1.0, date="2024-10-02")], params)
+    loss, _ = run_elo(setup + [mk(50, [1, 2], [5, 6], 0.0, date="2024-10-02")], params)
+    gain = win.get(1) - base.get(1)
+    drop = base.get(1) - loss.get(1)
+    assert gain > 0 and drop > 0
+    # Both sides are damped by the same factor, so neither dominates.
+    plain = EloParams(k_init=32, k_final=32, k_tau=1)
+    pw, _ = run_elo(setup + [mk(50, [1, 2], [5, 6], 1.0, date="2024-10-02")], plain)
+    pl, _ = run_elo(setup + [mk(50, [1, 2], [5, 6], 0.0, date="2024-10-02")], plain)
+    pbase, _ = run_elo(setup, plain)
+    assert gain / (pw.get(1) - pbase.get(1)) == pytest.approx(
+        drop / (pbase.get(1) - pl.get(1)), rel=1e-6)
+
+
+def test_novice_still_absorbs_the_learning():
+    params = EloParams(k_init=48, k_final=12, k_tau=6, mismatch_damp=2.0)
+    setup = [mk(i, [1, 9], [3, 4], 1.0, date="2024-10-01") for i in range(1, 20)]
+    state, _ = run_elo(setup + [mk(50, [1, 2], [5, 6], 0.0, date="2024-10-02")], params)
+    moved_novice = abs(state.get(2) - BASE_RATING)
+    before, _ = run_elo(setup, params)
+    moved_varsity = abs(state.get(1) - before.get(1))
+    assert moved_novice > moved_varsity
+
+
+def test_maverick_update_is_not_inflated():
+    """Team-size normalisation must not double a solo debater's K."""
+    params = EloParams(k_init=32, k_final=32, k_tau=1)
+    solo, _ = run_elo([mk(1, [1], [3, 4], 1.0)], params)
+    assert solo.get(1) - BASE_RATING == pytest.approx(16.0)  # 32 * (1 - 0.5)
+
+
+# --- topic / motion imbalance ------------------------------------------------
+
+def test_motion_offset_is_zero_when_disabled():
+    assert _motion_offset(0.9, 10, 0.5, 0.0) == 0.0
+
+
+def test_motion_offset_signs_with_the_lean():
+    assert _motion_offset(0.8, 20, 0.5, 2.0) > 0    # motion favoured government
+    assert _motion_offset(0.2, 20, 0.5, 2.0) < 0
+    assert _motion_offset(0.5, 20, 0.5, 2.0) == pytest.approx(0.0)
+
+
+def test_motion_offset_shrinks_toward_prior_on_thin_evidence():
+    heavy = _motion_offset(0.9, 2, 0.5, 20.0)
+    light = _motion_offset(0.9, 2, 0.5, 1.0)
+    assert abs(heavy) < abs(light)
+
+
+def test_lopsided_motion_earns_less_credit():
+    """Winning a round where almost everyone won on gov should count for less."""
+    plain = EloParams(k_init=32, k_final=32, k_tau=1, motion_shrink=0.0)
+    corrected = EloParams(k_init=32, k_final=32, k_tau=1, motion_shrink=1.0)
+    # One round, eight rooms, government swept seven of them.
+    matches = [mk(i, [i, i + 100], [i + 200, i + 300], 1.0) for i in range(1, 8)]
+    matches.append(mk(8, [8, 108], [208, 308], 1.0))
+    for m in matches:
+        m.round_id = 77
+    a, _ = run_elo(matches, plain)
+    b, _ = run_elo(matches, corrected)
+    assert b.get(1) - BASE_RATING < a.get(1) - BASE_RATING
+    assert b.get(1) > BASE_RATING
+
+
+def test_motion_correction_does_not_change_reported_forecast():
+    """The scored prediction must stay ignorant of how the motion broke."""
+    plain = EloParams(motion_shrink=0.0)
+    corrected = EloParams(motion_shrink=5.0)
+    matches = [mk(i, [i, i + 100], [i + 200, i + 300], 1.0) for i in range(1, 6)]
+    for m in matches:
+        m.round_id = 5
+    _, pa = run_elo(matches, plain)
+    _, pb = run_elo(matches, corrected)
+    assert [p.expected for p in pa] == [pytest.approx(p.expected) for p in pb]
+
+
+def test_motion_correction_is_leave_one_out():
+    """A single-room round has no other evidence, so no correction applies."""
+    params = EloParams(k_init=32, k_final=32, k_tau=1, motion_shrink=5.0)
+    plain = EloParams(k_init=32, k_final=32, k_tau=1, motion_shrink=0.0)
+    one = [mk(1, [1, 2], [3, 4], 1.0)]
+    a, _ = run_elo(one, params)
+    b, _ = run_elo(one, plain)
+    assert a.get(1) == pytest.approx(b.get(1))
+
+
+# --- per-season snapshots ----------------------------------------------------
+
+def test_season_snapshot_freezes_end_of_season_rating():
+    """A debater's 2023 standing is their rating when 2023 ended."""
+    params = EloParams(k_init=32, k_final=32, k_tau=1, season_carry=1.0)
+    matches = [
+        mk(1, [1, 2], [3, 4], 1.0, season=2023, date="2023-10-01"),
+        mk(2, [1, 2], [3, 4], 0.0, season=2024, date="2024-10-01"),
+    ]
+    state, _ = run_elo(matches, params)
+    # Won in 2023, lost it back in 2024 - the 2023 snapshot must keep the gain.
+    assert state.end_of_season[2023][1] > BASE_RATING
+    assert state.end_of_season[2024][1] < state.end_of_season[2023][1]
+
+
+def test_final_season_is_snapshotted():
+    params = EloParams()
+    state, _ = run_elo([mk(1, [1, 2], [3, 4], 1.0, season=2025)], params)
+    assert 2025 in state.end_of_season
+
+
+def test_start_of_season_is_recorded_after_regression():
+    params = EloParams(k_init=64, k_final=64, k_tau=1, season_carry=0.5)
+    matches = [
+        mk(1, [1, 2], [3, 4], 1.0, season=2023, date="2023-10-01"),
+        mk(2, [5, 6], [7, 8], 1.0, season=2024, date="2024-10-01"),
+    ]
+    state, _ = run_elo(matches, params)
+    ended = state.end_of_season[2023][1]
+    began = state.start_of_season[2024][1]
+    assert began == pytest.approx(BASE_RATING + (ended - BASE_RATING) * 0.5)
+
+
+def test_season_record_counts_only_that_season():
+    params = EloParams()
+    matches = [
+        mk(1, [1, 2], [3, 4], 1.0, season=2023, date="2023-10-01"),
+        mk(2, [1, 2], [3, 4], 1.0, season=2024, date="2024-10-01"),
+        mk(3, [1, 2], [3, 4], 0.0, season=2024, date="2024-10-02"),
+    ]
+    state, _ = run_elo(matches, params)
+    assert state.season_games[(2023, 1)] == 1
+    assert state.season_games[(2024, 1)] == 2
+    assert state.season_wins[(2023, 1)] == pytest.approx(1.0)
+    assert state.season_wins[(2024, 1)] == pytest.approx(1.0)
+
+
+def test_every_season_gets_its_own_snapshot():
+    params = EloParams()
+    matches = [mk(i, [1, 2], [3, 4], 1.0, season=2020 + i, date=f"{2020+i}-10-01")
+               for i in range(1, 5)]
+    state, _ = run_elo(matches, params)
+    assert sorted(state.end_of_season) == [2021, 2022, 2023, 2024]
+
+
+# --- hierarchical prior and speaker-point margin ------------------------------
+
+def test_school_prior_pulls_a_newcomer_toward_their_programme():
+    """A debater with no record is predicted as their school, not as average."""
+    pooled = EloParams(k_init=32, k_final=32, k_tau=1, prior_kappa=10.0)
+    schools = {p: "Strong" for p in (1, 2, 3, 4, 5, 6)}
+    # 1-4 establish a strong school; 5 & 6 are brand new members of it.
+    setup = [mk(i, [1, 2], [7, 8], 1.0, date="2024-10-01") for i in range(1, 12)]
+    setup += [mk(20 + i, [3, 4], [7, 8], 1.0, date="2024-10-02") for i in range(1, 12)]
+    newbie = mk(99, [5, 6], [7, 8], 1.0, date="2024-10-03")
+    _, preds = run_elo(setup + [newbie], pooled, schools=schools)
+    _, flat = run_elo(setup + [newbie], EloParams(k_init=32, k_final=32, k_tau=1),
+                      schools=schools)
+    # The newcomers inherit their programme's standing, so they are expected to
+    # win by more than a blank-slate model would say.
+    assert preds[-1].expected > flat[-1].expected
+
+
+def test_school_prior_fades_with_experience():
+    params = EloParams(k_init=32, k_final=32, k_tau=1, prior_kappa=5.0)
+    schools = {p: "S" for p in (1, 2, 3, 4)}
+    many = [mk(i, [1, 2], [3, 4], 0.0, date=f"2024-10-{i:02d}") for i in range(1, 26)]
+    state, _ = run_elo(many, params, schools=schools)
+    # After 25 rounds their own record dominates any programme-level pull.
+    assert state.get(1) < BASE_RATING
+
+
+def test_prior_kappa_zero_is_a_no_op():
+    schools = {1: "A", 2: "A", 3: "B", 4: "B"}
+    ms = [mk(i, [1, 2], [3, 4], 1.0, date=f"2024-10-{i:02d}") for i in range(1, 8)]
+    a, _ = run_elo(ms, EloParams(prior_kappa=0.0), schools=schools)
+    b, _ = run_elo(ms, EloParams(prior_kappa=0.0))
+    assert a.rating == b.rating
+
+
+def test_speaker_margin_shifts_the_update():
+    """Winning while being outspoken should count for less than a clean win."""
+    params = EloParams(k_init=32, k_final=32, k_tau=1, margin_weight=0.5)
+    good = mk(1, [1, 2], [3, 4], 1.0)
+    good.margin_z = 2.0          # won the ballot and the speaks
+    poor = mk(1, [1, 2], [3, 4], 1.0)
+    poor.margin_z = -2.0         # won the ballot but was outspoken
+    a, _ = run_elo([good], params)
+    b, _ = run_elo([poor], params)
+    assert a.get(1) > b.get(1)
+
+
+def test_margin_does_not_alter_the_scored_forecast():
+    """The margin informs the update, never the prediction being graded."""
+    m1 = mk(1, [1, 2], [3, 4], 1.0); m1.margin_z = 3.0
+    m2 = mk(1, [1, 2], [3, 4], 1.0); m2.margin_z = -3.0
+    _, pa = run_elo([m1], EloParams(margin_weight=0.5))
+    _, pb = run_elo([m2], EloParams(margin_weight=0.5))
+    assert pa[0].expected == pytest.approx(pb[0].expected)
+    assert pa[0].actual == pb[0].actual == 1.0
+
+
+def test_missing_margin_falls_back_to_the_ballot():
+    m = mk(1, [1, 2], [3, 4], 1.0)
+    assert m.margin_z is None
+    a, _ = run_elo([m], EloParams(k_init=32, k_final=32, k_tau=1, margin_weight=0.5))
+    b, _ = run_elo([m], EloParams(k_init=32, k_final=32, k_tau=1, margin_weight=0.0))
+    assert a.get(1) == pytest.approx(b.get(1))

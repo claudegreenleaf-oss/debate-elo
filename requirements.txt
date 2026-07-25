@@ -1,0 +1,4 @@
+requests>=2.31
+pytest>=7.4
+scikit-learn>=1.3   # prediction engine only; ratings need no ML stack
+numpy>=1.24

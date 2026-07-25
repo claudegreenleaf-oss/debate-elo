@@ -1,0 +1,687 @@
+"""Rating engines for parliamentary debate.
+
+Design notes
+------------
+
+*Individuals, not teams.* Parli partnerships rotate constantly - within a
+season, sometimes within a tournament - so a rating attached to a partnership
+decays into noise. Each debater carries their own rating and partnership
+ratings are a derived view (see team_table).
+
+*Unequal partners.* Expectation and blame are handled separately, because they
+pull in opposite directions.
+
+For the *expectation*, a team is not simply the average of its two debaters: a
+strong debater lifts a weak partner further than the mean implies, so team
+strength is ``alpha * stronger + (1 - alpha) * weaker`` with alpha fitted from
+the data.
+
+For *blame*, a round played alongside a much weaker partner is weak evidence
+about the stronger debater - the result is largely decided by the weak link.
+A varsity debater drawn with a random novice should not be hammered for it, so
+their update is damped in proportion to the rating gap. The damping is
+symmetric across wins and losses; shielding only the losses would let strong
+debaters farm weak partners for free rating. Per-debater K decay does most of
+this work anyway: the novice with four rounds behind them moves on a far larger
+K than their partner with eighty, so the learning lands where the uncertainty
+is.
+
+*Rounds, not ballots.* A 3-judge panel is one debate, not three. The ballot
+split is used as a fractional score (3-0 -> 1.0, 2-1 -> 0.667), which keeps the
+information that a 2-1 was close without triple-counting the round. Panel size
+separately scales the update size, because a 3-0 and a 1-0 produce the same
+score of 1.0 but are not equally strong evidence.
+
+*Side advantage and topic imbalance.* Government and opposition do not win
+equally often, so the expected score carries a fitted side term. Beyond that,
+individual motions lean: every section of a round argues the same motion, so
+that round's aggregate result estimates its lean, shrunk toward the global side
+rate by how few rooms back it up. The correction is applied when *crediting* a
+result - winning on a broken topic should earn less - and computed
+leave-one-out so a match never helps explain away its own outcome. It is
+deliberately not applied to the forecasts the evaluator scores, since at
+prediction time nobody knows yet how a motion will break.
+
+*Seasons.* Debaters graduate and improve over a summer, so ratings are pulled
+part-way back to the mean at each season boundary; how far is a tuned
+parameter.
+"""
+from __future__ import annotations
+
+import math
+import sqlite3
+from dataclasses import dataclass, field, replace
+
+BASE_RATING = 1500.0
+SCALE = 400.0
+
+
+@dataclass(frozen=True)
+class EloParams:
+    k_init: float = 40.0        # K for a brand-new debater
+    k_final: float = 16.0       # K once established
+    k_tau: float = 20.0         # rounds over which K decays from init to final
+    side_adv: float = 0.0       # rating-point advantage of government
+    panel_exp: float = 0.0      # K scales with n_ballots ** panel_exp
+    season_carry: float = 0.80  # fraction of rating-above-mean kept across seasons
+    elim_weight: float = 1.0    # K multiplier for elimination rounds
+    partner_alpha: float = 0.5  # weight on the STRONGER partner (0.5 = flat mean)
+    mismatch_damp: float = 0.0  # damps the update for a debater carrying a much
+                                # weaker partner (0 disables)
+    motion_shrink: float = 0.0  # pseudo-rounds of shrinkage for per-motion side bias
+                                # (0 disables the correction entirely)
+    field_exp: float = 0.0      # K scales with (field size / 32) ** field_exp.
+                                # The NSD/DebateDrills rankings weight rounds by
+                                # tournament prestige; this is the testable
+                                # version of that idea - 0 leaves it off.
+    prior_kappa: float = 0.0    # Hierarchical shrinkage toward a debater's
+                                # school mean, in pseudo-rounds. A debater with
+                                # n rounds is predicted at
+                                #   (n*own + kappa*school) / (n + kappa)
+                                # so a newcomer is rated as their programme and
+                                # an established debater purely on their record.
+                                # 0 disables the pooling entirely.
+    judge_parli_weight: float = 1.0  # How much a judge's *parli* rounds count
+                                # toward their experience relative to their
+                                # rounds in other formats. 1.0 treats a policy
+                                # round as worth the same as a parli round;
+                                # above 1.0 says format-specific experience is
+                                # what actually makes a judge reliable here.
+    judge_exp_weight: float = 0.0  # K scales with the panel's experience, as
+                                # (panel rounds judged / median) ** this. A
+                                # first-time parent judge is a noisier read on
+                                # who was actually better than a judge with
+                                # three hundred rounds behind them. 0 = off.
+    margin_ramp: float = 0.0    # Rounds over which the speaker-point margin
+                                # fades in. Measured per experience band, the
+                                # margin is worth nothing for a debater's first
+                                # rounds and most for someone around 10-24 in:
+                                # early on their speaker points say more about
+                                # the judge's scale than about them. 0 applies
+                                # the margin from the very first round.
+    margin_weight: float = 0.0  # Blend the ballot result with the speaker-point
+                                # margin. TrueSkill 2 gains much of its edge from
+                                # in-game performance stats; speaker points are
+                                # the debate analogue, carrying information the
+                                # win/loss bit throws away. 0 uses ballots only.
+
+
+@dataclass
+class Pred:
+    """One out-of-sample prediction: the model had not seen this match yet."""
+    expected: float     # P(government wins), model's belief before the round
+    actual: float       # observed government ballot share
+    match: "Match"
+    min_games: int      # rounds of prior experience of the *least* seen debater
+
+
+@dataclass
+class Match:
+    """A contested debate, flattened for fast repeated passes."""
+    match_id: int
+    tourn_id: int
+    event_id: int
+    round_id: int
+    season: int
+    date: str
+    division: str
+    is_elim: int
+    n_ballots: int
+    field_size: int
+    margin_z: float | None
+    judge_exp: float          # prior rounds judged, all formats
+    judge_exp_parli: float    # of which were parliamentary
+    gov_score: float
+    gov: tuple[int, ...]
+    opp: tuple[int, ...]
+    sort_key: str
+
+
+def load_matches(conn: sqlite3.Connection, divisions: tuple[str, ...] | None = None) -> list[Match]:
+    """Every contested match, chronological, with both team rosters attached."""
+    roster: dict[int, list[int]] = {}
+    for row in conn.execute("SELECT entry_id, person_id FROM entry_debaters"):
+        roster.setdefault(row["entry_id"], []).append(row["person_id"])
+
+    sql = """
+        SELECT m.match_id, m.tourn_id, m.event_id, m.round_id, m.n_ballots,
+               m.gov_score, m.gov_entry, m.opp_entry, m.sort_key,
+               t.season, t.start AS date, e.division, r.is_elim,
+               (SELECT COUNT(*) FROM entries en WHERE en.event_id = m.event_id)
+                   AS field_size,
+               m.gov_points, m.opp_points
+        FROM matches m
+        JOIN tournaments t USING (tourn_id)
+        JOIN events e USING (event_id)
+        JOIN rounds r USING (round_id)
+        ORDER BY m.sort_key, m.match_id
+    """
+    # Speaker-point margins are only comparable within an event, so they are
+    # standardised per event before being used as a signal.
+    spread: dict[int, list[float]] = {}
+    for row in conn.execute(
+        "SELECT event_id, gov_points, opp_points FROM matches"
+        " WHERE gov_points IS NOT NULL AND opp_points IS NOT NULL"
+    ):
+        spread.setdefault(row["event_id"], []).append(
+            row["gov_points"] - row["opp_points"])
+    scale: dict[int, float] = {}
+    for eid, diffs in spread.items():
+        if len(diffs) < 8:
+            continue
+        mean = sum(diffs) / len(diffs)
+        var = sum((x - mean) ** 2 for x in diffs) / len(diffs)
+        if var > 0:
+            scale[eid] = var ** 0.5
+
+    # Judge experience *before* each round. Walking the ballots in the same
+    # chronological order as the matches keeps this leak-free: a round only ever
+    # sees how much its judges had done beforehand.
+    panel: dict[int, list[int]] = {}
+    for row in conn.execute(
+        "SELECT b.match_id, b.judge_id FROM ballots b WHERE b.judge_id IS NOT NULL"
+    ):
+        panel.setdefault(row["match_id"], []).append(row["judge_id"])
+
+    out: list[Match] = []
+    for row in conn.execute(sql):
+        if divisions and row["division"] not in divisions:
+            continue
+        gov = tuple(sorted(roster.get(row["gov_entry"], ())))
+        opp = tuple(sorted(roster.get(row["opp_entry"], ())))
+        # An entry with no identified debaters (bye-only entries) cannot be rated.
+        if not gov or not opp:
+            continue
+        if set(gov) & set(opp):
+            continue  # data glitch: same person on both sides
+        out.append(
+            Match(
+                match_id=row["match_id"], tourn_id=row["tourn_id"],
+                event_id=row["event_id"], round_id=row["round_id"],
+                season=row["season"] or 0,
+                date=row["date"] or "", division=row["division"] or "open",
+                is_elim=row["is_elim"] or 0, n_ballots=row["n_ballots"],
+                field_size=row["field_size"] or 0,
+                margin_z=_margin_z(row, scale), judge_exp=0.0, judge_exp_parli=0.0,
+                gov_score=row["gov_score"], gov=gov, opp=opp,
+                sort_key=row["sort_key"],
+            )
+        )
+    # A judge's experience is their whole Tabroom workload up to that date -
+    # every event at every tournament in the cache, not only their parli
+    # rounds - so a judge with three hundred policy rounds is not mistaken for
+    # a first-timer. Only strictly earlier tournaments count, so nothing leaks.
+    activity: dict[str, list[tuple[int, int]]] = {}
+    try:
+        for row in conn.execute(
+            "SELECT judge_id, date, ballots, parli FROM judge_activity ORDER BY date"
+        ):
+            activity.setdefault(row["date"] or "", []).append(
+                (row["judge_id"], row["ballots"], row["parli"]))
+    except sqlite3.OperationalError:
+        activity = {}
+
+    cum: dict[int, int] = {}
+    cum_parli: dict[int, int] = {}
+    applied: set[str] = set()
+    dates = sorted(activity)
+    for m in out:
+        today = m.date[:10]
+        for d in dates:
+            if d < today and d not in applied:
+                for jid, n, npar in activity[d]:
+                    cum[jid] = cum.get(jid, 0) + n
+                    cum_parli[jid] = cum_parli.get(jid, 0) + (npar or 0)
+                applied.add(d)
+        judges = set(panel.get(m.match_id, ()))
+        if judges:
+            k = len(judges)
+            m.judge_exp = sum(cum.get(j, 0) for j in judges) / k
+            m.judge_exp_parli = sum(cum_parli.get(j, 0) for j in judges) / k
+    return out
+
+
+def _margin_z(row, scale: dict[int, float]) -> float | None:
+    gp, op = row["gov_points"], row["opp_points"]
+    sd = scale.get(row["event_id"])
+    if gp is None or op is None or not sd:
+        return None
+    return (gp - op) / sd
+
+
+def load_schools(conn: sqlite3.Connection) -> dict[int, str]:
+    """person -> school, for the hierarchical prior."""
+    return {r["person_id"]: r["school"]
+            for r in conn.execute(
+                "SELECT person_id, school FROM debaters WHERE school IS NOT NULL")}
+
+
+def expected(rating_gov: float, rating_opp: float, side_adv: float) -> float:
+    return 1.0 / (1.0 + 10.0 ** ((rating_opp - rating_gov - side_adv) / SCALE))
+
+
+def team_strength(ratings: list[float], alpha: float) -> float:
+    """Blend a partnership's ratings into one team strength.
+
+    ``alpha`` is the weight on the *stronger* partner. At 0.5 this is the flat
+    mean. Above 0.5 it models carrying: a strong debater lifts a weak partner
+    further than the average implies, so the team is expected to beat what the
+    mean would predict.
+
+    This governs the *expectation* only. How the resulting surprise is charged
+    to each partner is a separate question - see ``credit_weights``.
+    """
+    if len(ratings) == 1:
+        return ratings[0]
+    if len(ratings) != 2:
+        return sum(ratings) / len(ratings)
+    hi, lo = max(ratings), min(ratings)
+    return alpha * hi + (1.0 - alpha) * lo
+
+
+def credit_weights(ratings: list[float], damp: float) -> list[float]:
+    """How much of a result should be charged to each partner.
+
+    A round played with a much weaker partner is weak evidence about the
+    stronger debater: the outcome is largely decided by the weak link, not by
+    them. So the stronger partner's update is damped in proportion to the
+    rating gap, and a varsity debater who draws a random novice is neither
+    hammered for the losses nor rewarded much for the wins. Damping both
+    directions matters - protecting them only on losses would inflate ratings.
+
+    The weaker partner is left on a full update, which combined with their
+    larger K (few rounds played) is where most of the learning goes.
+    """
+    if len(ratings) != 2 or damp <= 0:
+        return [1.0] * len(ratings)
+    return [
+        1.0 / (1.0 + damp * max(0.0, r - other) / SCALE)
+        for r, other in ((ratings[0], ratings[1]), (ratings[1], ratings[0]))
+    ]
+
+
+def _motion_offset(
+    loo_gov_rate: float, n: float, prior_rate: float, shrink: float
+) -> float:
+    """Rating-point side bias implied by how a specific motion actually broke.
+
+    Every section in a round debates the same motion, so the round's aggregate
+    government win rate estimates that motion's lean. It is shrunk toward the
+    circuit-wide side rate in proportion to how few sections back it up, so a
+    four-room round does not get treated as strong evidence of a broken topic.
+    """
+    if shrink <= 0 or n <= 0:
+        return 0.0
+    rate = (n * loo_gov_rate + shrink * prior_rate) / (n + shrink)
+    rate = min(max(rate, 0.02), 0.98)
+    return SCALE * math.log10(rate / (1.0 - rate))
+
+
+@dataclass
+class EloState:
+    params: EloParams
+    rating: dict[int, float] = field(default_factory=dict)
+    games: dict[int, int] = field(default_factory=dict)
+    wins: dict[int, float] = field(default_factory=dict)
+    peak: dict[int, float] = field(default_factory=dict)
+    last_season: int | None = None
+    history: list[tuple] = field(default_factory=list)
+
+    # Per-season views. ``end_of_season`` freezes every rating as it stood when
+    # a season finished, which is what a season ranking actually means - a
+    # debater's 2021 standing is not their rating today. ``start_of_season``
+    # holds the same figures on arrival, so a season's progress is the
+    # difference. ``season_games`` / ``season_wins`` are that season's record
+    # alone.
+    end_of_season: dict[int, dict[int, float]] = field(default_factory=dict)
+    start_of_season: dict[int, dict[int, float]] = field(default_factory=dict)
+    season_games: dict[tuple[int, int], int] = field(default_factory=dict)
+    season_wins: dict[tuple[int, int], float] = field(default_factory=dict)
+    season_peak: dict[tuple[int, int], float] = field(default_factory=dict)
+
+    def get(self, pid: int) -> float:
+        return self.rating.get(pid, BASE_RATING)
+
+    def k_for(self, pid: int) -> float:
+        p = self.params
+        n = self.games.get(pid, 0)
+        return p.k_final + (p.k_init - p.k_final) * math.exp(-n / max(p.k_tau, 1e-9))
+
+    def _roll_season(self, season: int) -> None:
+        if self.last_season is None:
+            self.last_season = season
+            self.start_of_season[season] = dict(self.rating)
+            return
+        if season == self.last_season:
+            return
+        # Freeze the finished season before any between-season regression, so
+        # the snapshot is what debaters actually earned that year.
+        self.end_of_season[self.last_season] = dict(self.rating)
+        carry = self.params.season_carry
+        gap = max(1, season - self.last_season)
+        for pid, r in self.rating.items():
+            self.rating[pid] = BASE_RATING + (r - BASE_RATING) * (carry**gap)
+        self.last_season = season
+        self.start_of_season[season] = dict(self.rating)
+
+    def finish(self) -> None:
+        """Close the final season so it has a snapshot like every other."""
+        if self.last_season is not None:
+            self.end_of_season[self.last_season] = dict(self.rating)
+
+
+def _logistic(x: float) -> float:
+    if x >= 0:
+        return 1.0 / (1.0 + math.exp(-x))
+    z = math.exp(x)
+    return z / (1.0 + z)
+
+
+def run_elo(
+    matches: list[Match],
+    params: EloParams,
+    record_history: bool = False,
+    predict_from: str | None = None,
+    schools: dict[int, str] | None = None,
+) -> tuple[EloState, list[Pred]]:
+    """Play every match in order, updating ratings.
+
+    Returns the final state and the predictions made *before* each update - i.e.
+    genuine out-of-sample forecasts, since the model has never seen the match it
+    is predicting.
+    """
+    state = EloState(params)
+    preds: list[Pred] = []
+    schools = schools or {}
+
+    # Running school means, maintained incrementally, for the hierarchical
+    # prior. A debater with few rounds is predicted largely as their programme;
+    # the pull fades as their own record accumulates.
+    sch_sum: dict[str, float] = {}
+    sch_n: dict[str, int] = {}
+    MIN_SCHOOL = 3
+
+    def prior_for(pid: int) -> float:
+        s = schools.get(pid)
+        if s and sch_n.get(s, 0) >= MIN_SCHOOL:
+            return sch_sum[s] / sch_n[s]
+        return BASE_RATING
+
+    def effective(pid: int) -> float:
+        r = state.get(pid)
+        if params.prior_kappa <= 0:
+            return r
+        n = state.games.get(pid, 0)
+        return (n * r + params.prior_kappa * prior_for(pid)) / (n + params.prior_kappa)
+
+    def register(pid: int) -> None:
+        s = schools.get(pid)
+        if s and pid not in state.rating:
+            sch_sum[s] = sch_sum.get(s, 0.0) + BASE_RATING
+            sch_n[s] = sch_n.get(s, 0) + 1
+
+    def bump(pid: int, delta: float) -> None:
+        s = schools.get(pid)
+        if s and s in sch_sum:
+            sch_sum[s] += delta
+
+    # Per-round motion statistics. Every section of a round argues the same
+    # motion, so the round's aggregate result measures that motion's side lean.
+    round_sum: dict[int, float] = {}
+    round_n: dict[int, int] = {}
+    if params.motion_shrink > 0:
+        for m in matches:
+            round_sum[m.round_id] = round_sum.get(m.round_id, 0.0) + m.gov_score
+            round_n[m.round_id] = round_n.get(m.round_id, 0) + 1
+    prior_rate = expected(0.0, 0.0, params.side_adv)
+
+    for m in matches:
+        state._roll_season(m.season)
+
+        for pid in m.gov + m.opp:
+            register(pid)
+        gov_ratings = [effective(p) for p in m.gov]
+        opp_ratings = [effective(p) for p in m.opp]
+        r_gov = team_strength(gov_ratings, params.partner_alpha)
+        r_opp = team_strength(opp_ratings, params.partner_alpha)
+        actual = m.gov_score
+
+        # The forecast a user would actually get: at prediction time nobody
+        # knows how the motion will break, so it uses the global side term only.
+        exp_gov = expected(r_gov, r_opp, params.side_adv)
+        if predict_from is None or m.date >= predict_from:
+            seen = min(state.games.get(p, 0) for p in m.gov + m.opp)
+            preds.append(Pred(exp_gov, actual, m, seen))
+
+        # For crediting the result, subtract the motion's lean so that winning
+        # on a broken topic earns less than winning on a balanced one. Computed
+        # leave-one-out, so a match never helps explain away its own result.
+        exp_update = exp_gov
+        if params.motion_shrink > 0:
+            n = round_n.get(m.round_id, 0) - 1
+            if n > 0:
+                loo = (round_sum[m.round_id] - m.gov_score) / n
+                offset = _motion_offset(loo, n, prior_rate, params.motion_shrink)
+                exp_update = expected(r_gov, r_opp, offset)
+
+        # Speaker points say *how* a round was won. Blending the margin into
+        # the update target keeps that information, while the forecast scored
+        # above stays a pure prediction of the ballot.
+        target = actual
+        if params.margin_weight and m.margin_z is not None:
+            mw = params.margin_weight
+            if params.margin_ramp > 0:
+                seen_min = min(state.games.get(p, 0) for p in m.gov + m.opp)
+                mw *= seen_min / (seen_min + params.margin_ramp)
+            target = (1.0 - mw) * actual + mw * _logistic(m.margin_z)
+
+        weight = (m.n_ballots ** params.panel_exp) if params.panel_exp else 1.0
+        if m.is_elim:
+            weight *= params.elim_weight
+        if params.judge_exp_weight:
+            # Parli rounds can be worth more than rounds in other formats.
+            other = max(m.judge_exp - m.judge_exp_parli, 0.0)
+            eff = other + params.judge_parli_weight * m.judge_exp_parli
+            # +2 keeps a first-time judge from zeroing the round out entirely.
+            weight *= ((eff + 2.0) / 12.0) ** params.judge_exp_weight
+        if params.field_exp and m.field_size:
+            # A round in a 90-team open field is stronger evidence than one in a
+            # six-team local. 32 entries is roughly the median parli field.
+            weight *= (max(m.field_size, 2) / 32.0) ** params.field_exp
+        delta = target - exp_update
+
+        # Each debater moves on their own K, so the newcomer (large K) absorbs
+        # most of the learning while the established partner (small K) barely
+        # shifts. Mismatch damping further shields whoever is carrying.
+        for pid, cw in zip(m.gov, credit_weights(gov_ratings, params.mismatch_damp)):
+            d = state.k_for(pid) * weight * cw * delta
+            state.rating[pid] = state.get(pid) + d
+            bump(pid, d)
+        for pid, cw in zip(m.opp, credit_weights(opp_ratings, params.mismatch_damp)):
+            d = -state.k_for(pid) * weight * cw * delta
+            state.rating[pid] = state.get(pid) + d
+            bump(pid, d)
+
+        for pid in m.gov + m.opp:
+            state.games[pid] = state.games.get(pid, 0) + 1
+            state.peak[pid] = max(state.peak.get(pid, BASE_RATING), state.rating[pid])
+            key = (m.season, pid)
+            state.season_games[key] = state.season_games.get(key, 0) + 1
+            state.season_peak[key] = max(
+                state.season_peak.get(key, BASE_RATING), state.rating[pid]
+            )
+        for pid in m.gov:
+            state.wins[pid] = state.wins.get(pid, 0.0) + actual
+            state.season_wins[(m.season, pid)] = (
+                state.season_wins.get((m.season, pid), 0.0) + actual
+            )
+        for pid in m.opp:
+            state.wins[pid] = state.wins.get(pid, 0.0) + (1.0 - actual)
+            state.season_wins[(m.season, pid)] = (
+                state.season_wins.get((m.season, pid), 0.0) + (1.0 - actual)
+            )
+
+        if record_history:
+            state.history.append(
+                (m.date, m.match_id, m.gov, m.opp, exp_gov, actual,
+                 [state.rating[p] for p in m.gov + m.opp])
+            )
+
+    state.finish()
+    return state, preds
+
+
+# --- Glicko-2 ---------------------------------------------------------------
+# Elo assumes every rating is equally trustworthy. In debate most competitors
+# have very few rounds, so Glicko-2's explicit rating deviation is a natural fit
+# and gives a principled confidence interval alongside the number.
+
+GLICKO_SCALE = 173.7178
+
+
+@dataclass(frozen=True)
+class GlickoParams:
+    tau: float = 0.5            # volatility constraint
+    rd_init: float = 350.0
+    vol_init: float = 0.06
+    side_adv: float = 0.0
+    season_rd_bump: float = 50.0
+
+
+@dataclass
+class _G:
+    mu: float
+    phi: float
+    sigma: float
+
+
+def _g(phi: float) -> float:
+    return 1.0 / math.sqrt(1.0 + 3.0 * phi * phi / (math.pi**2))
+
+
+def _e(mu: float, mu_j: float, phi_j: float) -> float:
+    return 1.0 / (1.0 + math.exp(-_g(phi_j) * (mu - mu_j)))
+
+
+def run_glicko(
+    matches: list[Match],
+    params: GlickoParams,
+    predict_from: str | None = None,
+) -> tuple[dict[int, _G], list[Pred]]:
+    """Glicko-2 over rating periods, one period per tournament.
+
+    Grouping by tournament is the natural period: results inside a tournament
+    are simultaneous evidence about the same version of a debater.
+    """
+    players: dict[int, _G] = {}
+    preds: list[Pred] = []
+    seen_count: dict[int, int] = {}
+
+    def get(pid: int) -> _G:
+        if pid not in players:
+            players[pid] = _G(0.0, params.rd_init / GLICKO_SCALE, params.vol_init)
+        return players[pid]
+
+    periods: list[tuple[int, int, list[Match]]] = []
+    for m in matches:
+        if periods and periods[-1][0] == m.tourn_id:
+            periods[-1][2].append(m)
+        else:
+            periods.append((m.tourn_id, m.season, [m]))
+
+    last_season: int | None = None
+    for _tid, season, group in periods:
+        if last_season is not None and season != last_season:
+            bump = params.season_rd_bump / GLICKO_SCALE
+            for pid, p in players.items():
+                players[pid] = _G(p.mu, min(math.sqrt(p.phi**2 + bump**2),
+                                            params.rd_init / GLICKO_SCALE), p.sigma)
+        last_season = season
+
+        # Snapshot: everyone in this tournament is rated as they were on arrival.
+        snap = {pid: get(pid) for m in group for pid in m.gov + m.opp}
+        outcomes: dict[int, list[tuple[_G, float]]] = {}
+
+        side = params.side_adv / GLICKO_SCALE
+        for m in group:
+            g_mu = sum(snap[p].mu for p in m.gov) / len(m.gov)
+            g_phi = math.sqrt(sum(snap[p].phi ** 2 for p in m.gov)) / len(m.gov)
+            o_mu = sum(snap[p].mu for p in m.opp) / len(m.opp)
+            o_phi = math.sqrt(sum(snap[p].phi ** 2 for p in m.opp)) / len(m.opp)
+
+            if predict_from is None or m.date >= predict_from:
+                seen = min(seen_count.get(p, 0) for p in m.gov + m.opp)
+                preds.append(Pred(_e(g_mu + side, o_mu, o_phi), m.gov_score, m, seen))
+            for pid in m.gov + m.opp:
+                seen_count[pid] = seen_count.get(pid, 0) + 1
+
+            for pid in m.gov:
+                outcomes.setdefault(pid, []).append((_G(o_mu - side, o_phi, 0.0), m.gov_score))
+            for pid in m.opp:
+                outcomes.setdefault(pid, []).append((_G(g_mu + side, g_phi, 0.0), 1.0 - m.gov_score))
+
+        for pid, results in outcomes.items():
+            players[pid] = _update(snap[pid], results, params.tau)
+
+    return players, preds
+
+
+def _update(p: _G, results: list[tuple[_G, float]], tau: float) -> _G:
+    if not results:
+        phi = math.sqrt(p.phi**2 + p.sigma**2)
+        return _G(p.mu, phi, p.sigma)
+
+    v_inv = 0.0
+    delta_sum = 0.0
+    for opp, score in results:
+        gj = _g(opp.phi)
+        ej = _e(p.mu, opp.mu, opp.phi)
+        v_inv += gj * gj * ej * (1 - ej)
+        delta_sum += gj * (score - ej)
+    if v_inv <= 0:
+        return p
+    v = 1.0 / v_inv
+    delta = v * delta_sum
+
+    a = math.log(p.sigma**2)
+
+    def f(x: float) -> float:
+        ex = math.exp(x)
+        num = ex * (delta**2 - p.phi**2 - v - ex)
+        den = 2.0 * (p.phi**2 + v + ex) ** 2
+        return num / den - (x - a) / (tau**2)
+
+    A = a
+    if delta**2 > p.phi**2 + v:
+        B = math.log(delta**2 - p.phi**2 - v)
+    else:
+        k = 1
+        while f(a - k * tau) < 0 and k < 100:
+            k += 1
+        B = a - k * tau
+    fa, fb = f(A), f(B)
+    for _ in range(100):
+        if abs(B - A) <= 1e-6:
+            break
+        C = A + (A - B) * fa / (fb - fa)
+        fc = f(C)
+        if fc * fb <= 0:
+            A, fa = B, fb
+        else:
+            fa /= 2.0
+        B, fb = C, fc
+    sigma = math.exp(A / 2.0)
+
+    phi_star = math.sqrt(p.phi**2 + sigma**2)
+    phi = 1.0 / math.sqrt(1.0 / phi_star**2 + 1.0 / v)
+    mu = p.mu + phi**2 * delta_sum
+    return _G(mu, phi, sigma)
+
+
+def glicko_rating(p: _G) -> tuple[float, float]:
+    """(rating, rating deviation) on the familiar 1500-point scale."""
+    return BASE_RATING + GLICKO_SCALE * p.mu, GLICKO_SCALE * p.phi
+
+
+def with_params(base: EloParams, **kw) -> EloParams:
+    return replace(base, **kw)
