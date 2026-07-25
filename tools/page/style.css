@@ -305,11 +305,13 @@ dialog::backdrop { background: color-mix(in srgb, var(--ink) 55%, transparent); 
 .net-legend { position: absolute; left: 12px; right: 12px; bottom: 10px; display: flex;
   gap: 8px; align-items: center; font-family: var(--mono); font-size: 10px; color: var(--muted);
   pointer-events: none; }
-.net-legend .ramp { display: block; width: 90px; height: 7px; border-radius: 4px;
-  background: linear-gradient(90deg,
-    hsl(var(--h) 12% 78%), hsl(var(--h) 40% 56%), hsl(var(--h) 70% 32%)); }
-:root[data-theme="dark"] .net-legend .ramp { background: linear-gradient(90deg,
-    hsl(var(--h) 12% 30%), hsl(var(--h) 40% 52%), hsl(var(--h) 70% 75%)); }
+.net-legend { flex-wrap: wrap; row-gap: 4px; }
+/* The ramp is filled in from the same table the canvas draws with, so the key
+   can never drift from what is on screen. */
+.net-legend .ramp { display: block; width: 90px; height: 7px; border-radius: 4px; }
+.net-legend .key { display: inline-flex; align-items: center; gap: 4px; }
+.net-legend .key i { width: 8px; height: 8px; border-radius: 50%; display: block; }
+#net-tip { max-width: 220px; }
 .net-hint { position: absolute; right: 12px; top: 10px; font-family: var(--mono);
   font-size: 10px; color: var(--muted); pointer-events: none; }
 #net { cursor: grab; touch-action: none; }

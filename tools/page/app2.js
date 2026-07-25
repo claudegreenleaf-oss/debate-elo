@@ -233,8 +233,76 @@ const NET = {
   nodes: [], edges: [], run: null, built: '', bucket: null, focus: null,
   yaw: 0.6, pitch: -0.3, dist: 1400, focal: 900, ox: 0, oy: 0, radius: 400,
   spin: false, moving: false, raf: 0, idle: 0,
-  mark: null, focusIdx: -1, focusEdges: null, baseInfo: '',
+  mark: null, focusIdx: -1, focusEdges: null, baseInfo: '', rec: null,
+  mode: store.get('netmode', 'elo'), slots: 24, half: 0, cats: [], lo: 0, hi: 1,
 };
+
+/* What colour means is a control, not a constant. The same cloud reads very
+   differently by win rate, by the strength of the opposition someone has
+   actually faced, or by region — and unlike rating, region says something the
+   layout alone cannot. */
+const NET_MODES = [['elo', 'rating', 'ramp'], ['win', 'win rate', 'ramp'],
+  ['sos', 'opposition faced', 'ramp'], ['form', 'recent form', 'diverging'],
+  ['era', 'last season', 'ramp'], ['region', 'region', 'categorical']];
+const NET_FIELD = { elo: 'elo', win: 'win_pct', sos: 'sos', form: 'form', era: 'last_season' };
+const NET_FMT = { elo: v => Math.round(v), win: v => Math.round(v) + '%', sos: v => Math.round(v),
+                  form: v => (v > 0 ? '+' : '') + Math.round(v), era: v => Math.round(v) };
+const netMode = () => NET_MODES.find(m => m[0] === NET.mode) || NET_MODES[0];
+
+/* Region is categorical, so it gets fixed hues rather than steps off the site's
+   palette — colour has to follow the entity, and the shuffle button must not
+   repaint what a colour means. Both sets are checked for colour-vision
+   separation against their own surface; the legend names every one as well. */
+const NET_CATS_LIGHT = ['#C26A00', '#0F7BBF', '#0F7D5E', '#7A4FBF', '#B03030', '#A8138A', '#5B6E00', '#2B4F8F'];
+const NET_CATS_DARK  = ['#CE7F22', '#4098D6', '#1AA075', '#9573E0', '#D65A5A', '#CC3DB4', '#7A9418', '#6284DC'];
+
+function netDark() {
+  const r = document.documentElement;
+  return r.getAttribute('data-theme') === 'dark'
+    || (!r.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
+}
+function hsl2rgb(h, s, l) {
+  s /= 100; l /= 100;
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = l - c / 2;
+  let r, g, b;
+  if (h < 60) [r, g, b] = [c, x, 0]; else if (h < 120) [r, g, b] = [x, c, 0];
+  else if (h < 180) [r, g, b] = [0, c, x]; else if (h < 240) [r, g, b] = [0, x, c];
+  else if (h < 300) [r, g, b] = [x, 0, c]; else [r, g, b] = [c, 0, x];
+  return [(r + m) * 255, (g + m) * 255, (b + m) * 255];
+}
+const hex2rgb = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const rgbCss = c => `rgb(${c[0] | 0} ${c[1] | 0} ${c[2] | 0})`;
+const mixRgb = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+
+// Which colour slot each debater falls in, and what the ends of the scale are.
+function netBuckets() {
+  const nodes = NET.nodes, n = nodes.length;
+  NET.bucket = new Uint8Array(n);
+  if (NET.mode === 'region') {
+    const freq = new Map();
+    for (const x of nodes) { const r = x.d.region || ''; if (r) freq.set(r, (freq.get(r) || 0) + 1); }
+    NET.cats = [...freq.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(e => e[0]);
+    const slot = new Map(NET.cats.map((r, i) => [r, i]));
+    NET.slots = 10;                       // eight named, then elsewhere and unlisted
+    for (let i = 0; i < n; i++) {
+      const r = nodes[i].d.region || '';
+      NET.bucket[i] = slot.has(r) ? slot.get(r) : (r ? 8 : 9);
+    }
+    return;
+  }
+  const f = NET_FIELD[NET.mode] || 'elo';
+  const vals = nodes.map(x => x.d[f]).filter(v => v != null).sort((a, b) => a - b);
+  // Clipped to the 5th–95th percentile so one outlier cannot flatten the ramp.
+  let lo = vals[Math.floor(vals.length * 0.05)] ?? 0, hi = vals[Math.floor(vals.length * 0.95)] ?? 1;
+  if (NET.mode === 'form') { const m = Math.max(Math.abs(lo), Math.abs(hi)) || 1; lo = -m; hi = m; }
+  if (!(hi > lo)) hi = lo + 1;
+  NET.lo = lo; NET.hi = hi; NET.slots = NET_RAMP;
+  for (let i = 0; i < n; i++) {
+    const v = nodes[i].d[f];
+    const t = v == null ? 0.5 : Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+    NET.bucket[i] = Math.round(t * (NET_RAMP - 1));
+  }
+}
 
 /* Highlighting one debater: they turn the accent colour, everyone they have
    actually met keeps their rating colour, and the rest of the field drops to
@@ -242,7 +310,7 @@ const NET = {
    lines are exactly the edges that produced the opponent set, so what is drawn
    and what is highlighted can never disagree. */
 function netFocus(pid) {
-  NET.focus = pid; NET.mark = null; NET.focusEdges = null; NET.focusIdx = -1;
+  NET.focus = pid; NET.mark = null; NET.focusEdges = null; NET.focusIdx = -1; NET.rec = null;
   const info = document.getElementById('net-info');
   if (pid == null) {
     if (info && NET.baseInfo) info.textContent = NET.baseInfo;
@@ -253,17 +321,30 @@ function netFocus(pid) {
     if (info) info.textContent = `${short((byId.get(pid) || {}).name || 'that debater')} is not in this view — lower the rounds filter`;
     drawNet(); return;
   }
-  const mark = new Uint8Array(NET.nodes.length), es = [];
+  const mark = new Uint8Array(NET.nodes.length), es = [], rec = new Map();
   for (let e = 0; e < NET.edges.length; e++) {
     const a = NET.edges[e][0], b = NET.edges[e][1];
-    if (a === i) { mark[b] = 1; es.push(e); }
-    else if (b === i) { mark[a] = 1; es.push(e); }
+    const o = a === i ? b : b === i ? a : -1;
+    if (o < 0) continue;
+    mark[o] = 1; es.push(e);
+    rec.set(o, netRecord(pid, NET.nodes[o].id));
   }
   mark[i] = 2;
-  NET.mark = mark; NET.focusIdx = i; NET.focusEdges = es;
+  NET.mark = mark; NET.focusIdx = i; NET.focusEdges = es; NET.rec = rec;
+  let w = 0, l = 0;
+  for (const r of rec.values()) if (r) { w += r.w; l += r.l; }
   if (info) info.textContent = `${short(NET.nodes[i].d.name)} — ${es.length.toLocaleString()} opponents shown, `
-    + `${NET.nodes.length.toLocaleString()} debaters in view`;
-  drawNet();
+    + `${w}–${l} against them, ${NET.nodes.length.toLocaleString()} debaters in view`;
+  netLegend(); drawNet();
+}
+
+// Record from `a`'s point of view. h2h keys on the lower person id, so which
+// end of the stored win count belongs to whom depends on the ids.
+function netRecord(a, b) {
+  const e = h2h.get(Math.min(a, b) + '|' + Math.max(a, b));
+  if (!e) return null;
+  const w = a < b ? e[1] : e[0] - e[1];
+  return { n: e[0], w, l: e[0] - w };
 }
 
 function buildNetwork() {
@@ -274,12 +355,14 @@ function buildNetwork() {
       <select id="net-min"><option value="30">30+ rounds</option><option value="15">15+ rounds</option>
         <option value="8" selected>8+ rounds</option><option value="4">4+ rounds</option>
         <option value="1">everyone</option></select>
+      <select id="net-colour" aria-label="colour by">${NET_MODES.map(m =>
+        `<option value="${m[0]}"${m[0] === NET.mode ? ' selected' : ''}>colour: ${m[1]}</option>`).join('')}</select>
       <button class="icon" id="net-spin" aria-pressed="false">&#9673; spin</button>
       <button class="icon" id="net-fit">fit</button>
     </div>
     <div id="net-wrap"><canvas id="net"></canvas>
-      <div class="net-legend"><span class="ramp"></span><span>lower rated</span>
-      <span style="margin-left:auto">higher rated</span></div>
+      <div class="net-legend" id="net-legend"></div>
+      <div class="tip" id="net-tip" hidden></div>
       <div class="net-hint">drag to orbit · shift-drag to pan · scroll to zoom · click a debater to open them</div>
     </div><div class="count" id="net-info"></div>`;
   const q = document.getElementById('net-q');
@@ -287,6 +370,10 @@ function buildNetwork() {
   q.addEventListener('input', () => { if (!q.value.trim()) netFocus(null); });
   q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value = ''; netFocus(null); } });
   document.getElementById('net-min').onchange = () => { NET.built = ''; layoutNet(); };
+  document.getElementById('net-colour').onchange = e => {
+    NET.mode = e.target.value; store.set('netmode', NET.mode);
+    netBuckets(); netLegend(); drawNet();
+  };
   document.getElementById('net-fit').onclick = () => { fitNet(); drawNet(); };
   document.getElementById('net-spin').onclick = e => {
     NET.spin = !NET.spin;
@@ -428,11 +515,7 @@ function layoutNet() {
   for (const [a, b, w] of edges) { nodes[a].deg += w; nodes[b].deg += w; }
   for (const n of nodes) n.inv = 1 / Math.sqrt(n.deg);
   NET.nodes = nodes; NET.edges = edges;
-  NET.bucket = new Uint8Array(nodes.length);
-  for (let i = 0; i < nodes.length; i++) {
-    const t = Math.max(0, Math.min(1, (nodes[i].d.elo - 1350) / 500));
-    NET.bucket[i] = Math.round(t * (NET_RAMP - 1));
-  }
+  netBuckets();
 
   let step = 0, sep = 0, done = false;
   const total = nodes.length > 4000 ? 130 : 240, SEP_MAX = 320;
@@ -465,7 +548,7 @@ function layoutNet() {
       NET.spin = nodes.length <= 4000;
       const btn = document.getElementById('net-spin');
       if (btn) btn.setAttribute('aria-pressed', String(NET.spin));
-      fitNet(); netFocus(NET.focus); spinNet();
+      netBuckets(); netLegend(); fitNet(); netFocus(NET.focus); spinNet();
       return;
     }
     drawNet();
@@ -491,32 +574,79 @@ function fitNet() {
 /* Colours are built once per frame, not once per node: the old code called
    getComputedStyle 12,000 times a draw. Rating picks the ramp step, depth picks
    how far it has faded into the background. */
-const NET_RAMP = 24, NET_FOG = 6, NET_HALF = 24 * 6;
+/* Depth used to shift colour by a sixth of the way to the background, which
+   made a sphere visibly change colour as you orbited past it — colour was
+   reporting camera angle, not data. It is now a slight wash across sixteen
+   steps, so depth still reads while the colour stays the debater's. */
+const NET_RAMP = 24, NET_FOG = 16, NET_FOG_STRENGTH = 0.3;
 let NET_TABLE = null, NET_TABLE_KEY = '';
+function netBaseRgb(slot, h, alt, dark) {
+  if (NET.mode === 'region') {
+    const cats = dark ? NET_CATS_DARK : NET_CATS_LIGHT;
+    if (slot < cats.length) return hex2rgb(cats[slot]);
+    return dark ? (slot === 8 ? [110, 110, 108] : [72, 72, 70])
+                : (slot === 8 ? [150, 150, 147] : [199, 199, 195]);
+  }
+  const t = slot / (NET_RAMP - 1);
+  if (netMode()[2] === 'diverging') {
+    // Two hues with a neutral middle: form is a signed trend, not a magnitude.
+    const d = t * 2 - 1, mag = Math.abs(d);
+    return hsl2rgb(d < 0 ? alt : h, mag * 64, dark ? 40 + mag * 28 : 74 - mag * 34);
+  }
+  return hsl2rgb(h, 12 + t * 58, dark ? 30 + t * 45 : 78 - t * 46);
+}
 function netPalette() {
   const css = getComputedStyle(document.documentElement);
-  const h = css.getPropertyValue('--h').trim() || 152;
-  const dark = document.documentElement.getAttribute('data-theme') === 'dark'
-    || (!document.documentElement.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
-  const key = h + '|' + dark;
+  const h = +(css.getPropertyValue('--h').trim() || 152);
+  const alt = +(css.getPropertyValue('--alt').trim() || 320);
+  const dark = netDark();
+  const key = h + '|' + alt + '|' + dark + '|' + NET.mode + '|' + NET.slots;
+  NET.half = NET_FOG * NET.slots;
   if (NET_TABLE_KEY === key) return NET_TABLE;
   NET_TABLE_KEY = key;
-  const back = dark ? 14 : 99;
-  // First half is in colour, second half the same steps drained to grey and
-  // pushed further toward the background: that is the unhighlighted field.
-  const table = new Array(2 * NET_HALF);
-  for (let f = 0; f < NET_FOG; f++) {
-    const fog = f / (NET_FOG - 1);
-    for (let k = 0; k < NET_RAMP; k++) {
-      const t = k / (NET_RAMP - 1);
-      const l = (dark ? 30 + t * 45 : 78 - t * 46);
-      table[f * NET_RAMP + k] =
-        `hsl(${h} ${((12 + t * 58) * (1 - fog * 0.55)).toFixed(0)}% ${(l + (back - l) * fog * 0.6).toFixed(0)}%)`;
-      table[NET_HALF + f * NET_RAMP + k] =
-        `hsl(${h} 0% ${(l + (back - l) * (0.5 + fog * 0.35)).toFixed(0)}%)`;
+  const back = dark ? [26, 26, 25] : [252, 252, 251];
+  // First half in colour, second half the same steps drained to grey and pushed
+  // toward the background: that is the field when someone is highlighted.
+  const table = new Array(2 * NET.half);
+  for (let k = 0; k < NET.slots; k++) {
+    const base = netBaseRgb(k, h, alt, dark);
+    const y = 0.299 * base[0] + 0.587 * base[1] + 0.114 * base[2];
+    for (let f = 0; f < NET_FOG; f++) {
+      const fog = f / (NET_FOG - 1);
+      table[f * NET.slots + k] = rgbCss(mixRgb(base, back, fog * NET_FOG_STRENGTH));
+      table[NET.half + f * NET.slots + k] = rgbCss(mixRgb([y, y, y], back, 0.5 + fog * 0.35));
     }
   }
   return (NET_TABLE = table);
+}
+// The colour of a slot at full strength, for legend swatches.
+function netSlotCss(slot) { netPalette(); return NET_TABLE[slot]; }
+
+function netLegend() {
+  const el = document.getElementById('net-legend');
+  if (!el || !NET.nodes.length) return;
+  const [, label, kind] = netMode();
+  let html;
+  if (kind === 'categorical') {
+    html = NET.cats.map((r, i) => `<span class="key"><i style="background:${netSlotCss(i)}"></i>${esc(r)}</span>`).join('')
+      + `<span class="key"><i style="background:${netSlotCss(8)}"></i>elsewhere</span>`
+      + `<span class="key"><i style="background:${netSlotCss(9)}"></i>unlisted</span>`;
+  } else {
+    const stops = [0, 0.25, 0.5, 0.75, 1]
+      .map(t => netSlotCss(Math.round(t * (NET_RAMP - 1)))).join(',');
+    const fmt = NET_FMT[NET.mode] || (v => v);
+    html = `<span>${label}</span><span>${fmt(NET.lo)}</span>`
+      + `<span class="ramp" style="background:linear-gradient(90deg,${stops})"></span>`
+      + `<span>${fmt(NET.hi)}</span>`;
+  }
+  if (NET.focusEdges && NET.focusEdges.length) {
+    const css = getComputedStyle(document.documentElement);
+    html += `<span style="margin-left:auto">lines:</span>`
+      + `<span class="key"><i style="background:${css.getPropertyValue('--good').trim()}"></i>won</span>`
+      + `<span class="key"><i style="background:${css.getPropertyValue('--muted').trim()}"></i>split</span>`
+      + `<span class="key"><i style="background:${css.getPropertyValue('--bad').trim()}"></i>lost</span>`;
+  }
+  el.innerHTML = html;
 }
 
 function netScratch(n) {
@@ -589,21 +719,31 @@ function drawNet() {
   // Drawn between the two node passes below: on top of the grey field, under
   // the people it connects. Painted with the edges it would vanish beneath six
   // thousand grey spheres.
+  // Each bright line is coloured by how the highlighted debater fared against
+  // that opponent, and weighted by how often they met. Grouped because neither
+  // stroke colour nor width can vary inside a single path.
   const focusEdges = () => {
     if (!NET.focusEdges || !NET.focusEdges.length) return;
-    ctx.strokeStyle = accent; ctx.globalAlpha = 0.8;
-    // Two passes so a rematch reads as a heavier line; width cannot vary inside
-    // one path.
-    for (const [repeat, width] of [[false, 1.3], [true, 2.6]]) {
-      ctx.lineWidth = width;
-      ctx.beginPath();
-      let any = false;
-      for (const e of NET.focusEdges) {
-        if ((edges[e][2] > 1) !== repeat) continue;
-        const a = edges[e][0], b = edges[e][1];
-        ctx.moveTo(px[a], py[a]); ctx.lineTo(px[b], py[b]); any = true;
+    ctx.globalAlpha = 0.85;
+    const fi = NET.focusIdx;
+    for (const [res, colour] of [[0, css.getPropertyValue('--muted').trim()],
+                                 [-1, css.getPropertyValue('--bad').trim()],
+                                 [1, css.getPropertyValue('--good').trim()]]) {
+      ctx.strokeStyle = colour;
+      for (const [repeat, width] of [[false, 1.3], [true, 2.8]]) {
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        let any = false;
+        for (const e of NET.focusEdges) {
+          if ((edges[e][2] > 1) !== repeat) continue;
+          const a = edges[e][0], b = edges[e][1], o = a === fi ? b : a;
+          const r = NET.rec && NET.rec.get(o);
+          const sign = !r ? 0 : r.w > r.l ? 1 : r.w < r.l ? -1 : 0;
+          if (sign !== res) continue;
+          ctx.moveTo(px[a], py[a]); ctx.lineTo(px[b], py[b]); any = true;
+        }
+        if (any) ctx.stroke();
       }
-      if (any) ctx.stroke();
     }
     ctx.globalAlpha = 1;
   };
@@ -616,7 +756,7 @@ function drawNet() {
       if (only !== null && (mark[i] > 0) !== only) continue;
       const r = pr[i], x = px[i], y = py[i];
       if (r < 0.3 || x < -r || x > W + r || y < -r || y > H + r) continue;
-      const ci = (mark && !mark[i] ? NET_HALF : 0) + pf[i] * NET_RAMP + NET.bucket[i];
+      const ci = (mark && !mark[i] ? NET.half : 0) + pf[i] * NET.slots + NET.bucket[i];
       if (ci !== cur) { ctx.fillStyle = table[ci]; cur = ci; }
       if (r < 1.5) { ctx.fillRect(x - r, y - r, r + r, r + r); continue; }
       ctx.beginPath(); ctx.arc(x, y, r, 0, 6.284); ctx.fill();
@@ -680,6 +820,37 @@ function settleNet() {
   NET.idle = setTimeout(() => { NET.moving = false; drawNet(); }, 180);
 }
 
+// Front-most sphere under the pointer: the draw order already runs far to near,
+// so walking it backwards finds whatever is actually on top.
+function netHit(mx, my) {
+  if (!NET.order) return -1;
+  for (let k = NET.order.length - 1; k >= 0; k--) {
+    const i = NET.order[k], r = Math.max(NET.pr[i], 4) + 3;
+    if (Math.abs(NET.px[i] - mx) < r && Math.hypot(NET.px[i] - mx, NET.py[i] - my) < r) return i;
+  }
+  return -1;
+}
+function netTip(cv, mx, my) {
+  const tip = document.getElementById('net-tip');
+  if (!tip) return;
+  const i = netHit(mx, my);
+  if (i < 0) { tip.hidden = true; return; }
+  const d = NET.nodes[i].d, rec = NET.rec && NET.rec.get(i);
+  const [, label] = netMode();
+  const f = NET_FIELD[NET.mode];
+  const val = NET.mode === 'region' ? (d.region || 'unlisted')
+            : (NET_FMT[NET.mode] || (v => v))(d[f]);
+  tip.innerHTML = `<b>${esc(short(d.name))}</b><br>${esc(d.school_c || d.school || 'no school')}`
+    + `<br>${label}: ${esc(String(val))}`
+    + `<br>${d.elo} · ${d.rounds} rounds · ${d.win_pct}%`
+    + (rec ? `<br>vs ${esc(short(NET.nodes[NET.focusIdx].d.name))}: ${rec.w}–${rec.l}` : '');
+  tip.hidden = false;
+  // Flip to the other side of the pointer near an edge so it never clips out.
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = (mx + 14 + w > cv.clientWidth ? mx - 14 - w : mx + 14) + 'px';
+  tip.style.top = (my + 14 + h > cv.clientHeight ? my - 14 - h : my + 14) + 'px';
+}
+
 let NET_WIRED = false;
 function wireNetPointer(cv) {
   if (NET_WIRED) return; NET_WIRED = true;
@@ -694,19 +865,30 @@ function wireNetPointer(cv) {
   });
   addEventListener('pointerup', e => {
     if (drag && drag.moved < 4) {
-      const bb = cv.getBoundingClientRect(), mx = e.clientX - bb.left, my = e.clientY - bb.top;
-      // Nearest sphere under the pointer, front-most first.
-      let hit = -1;
-      for (let k = NET.order.length - 1; k >= 0; k--) {
-        const i = NET.order[k], r = Math.max(NET.pr[i], 4) + 3;
-        if (Math.abs(NET.px[i] - mx) < r && Math.hypot(NET.px[i] - mx, NET.py[i] - my) < r) { hit = i; break; }
-      }
+      const bb = cv.getBoundingClientRect();
+      const hit = netHit(e.clientX - bb.left, e.clientY - bb.top);
       if (hit >= 0) openDebater(NET.nodes[hit].id);
     }
     if (drag) { drag = null; settleNet(); }
   });
+  let hover = 0;
+  cv.addEventListener('pointerleave', () => {
+    const t = document.getElementById('net-tip'); if (t) t.hidden = true;
+  });
   addEventListener('pointermove', e => {
-    if (!drag) return;
+    if (!drag) {                                  // hover readout, one per frame
+      if (hover) return;
+      hover = requestAnimationFrame(() => {
+        hover = 0;
+        const bb = cv.getBoundingClientRect();
+        const mx = e.clientX - bb.left, my = e.clientY - bb.top;
+        if (mx < 0 || my < 0 || mx > cv.clientWidth || my > cv.clientHeight) {
+          const t = document.getElementById('net-tip'); if (t) t.hidden = true;
+        } else netTip(cv, mx, my);
+      });
+      return;
+    }
+    const t = document.getElementById('net-tip'); if (t) t.hidden = true;
     drag.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
     NET.moving = true;
     if (drag.pan) {
