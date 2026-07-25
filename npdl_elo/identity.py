@@ -216,6 +216,21 @@ def _as_date(s: str | None):
         return None
 
 
+MAX_CAREER_YEARS = 7.0
+
+
+def _career_span(a, b) -> float:
+    """Years from the earlier debater's first round to the later one's last."""
+    if not a or not b:
+        return 0.0
+    dates = [_as_date(x) for x in (a["first_seen"], a["last_seen"],
+                                   b["first_seen"], b["last_seen"])]
+    dates = [d for d in dates if d]
+    if len(dates) < 2:
+        return 0.0
+    return (max(dates) - min(dates)).days / 365.25
+
+
 def merge_duplicate_accounts(
     conn: sqlite3.Connection, max_gap_days: int = 120
 ) -> list[tuple[int, int]]:
@@ -300,15 +315,34 @@ def merge_duplicate_accounts(
     # Only ids that actually debated: the student roster also lists competitors
     # who never appear in a parli result, and merging into one of those would
     # point entry_debaters at a person the debaters table has never heard of.
-    known = {r["person_id"] for r in rows}
-    meta = {r["person_id"]: r for r in rows}
+    # The school-and-surname rule above needs a school; this one does not - it
+    # keys on the full name and on never having shared a tournament. Reusing the
+    # same row set silently excluded every debater whose record carries no
+    # school at all, which was 67 of the 81 groups left after a full pass.
+    rows_named = list(conn.execute(
+        "SELECT d.person_id, d.last_name, d.school, d.first_seen, d.last_seen,"
+        " COUNT(ed.entry_id) AS n"
+        " FROM debaters d JOIN entry_debaters ed USING (person_id)"
+        " GROUP BY d.person_id"))
+    known = {r["person_id"] for r in rows_named}
+    meta = {r["person_id"]: r for r in rows_named}
     by_name: dict[str, list[int]] = defaultdict(list)
     for pid, who in fullname.items():
         if pid in ambiguous or pid not in known or " " not in who:
             continue          # need a real first name to risk this
         by_name[who].append(pid)
+    # A debating career fits inside a school career. Every same-name group in the
+    # data spans at most 6.6 years and 3.0 at the median, so a seven-year window
+    # tells "one person on five accounts" from "two different people a decade
+    # apart" far better than the old cap of four accounts did - that cap threw
+    # out whole groups untested, and the groups it threw out were the worst
+    # cases: debaters who re-register every season under a new ad-hoc chapter.
+    # Austin Gordon was five separate profiles, 221 rounds in four fragments.
+    # There is no cap on how many accounts one person may have had: capping it
+    # only ever threw out the people who had the most, and the span plus the
+    # never-shared-a-tournament test are what actually decide.
     for who, ids in by_name.items():
-        if len(ids) < 2 or len(ids) > 4:
+        if len(ids) < 2:
             continue
         ids = sorted(ids)
         for i, a in enumerate(ids):
@@ -317,6 +351,8 @@ def merge_duplicate_accounts(
                     continue
                 if tourns_of.get(a, set()) & tourns_of.get(b, set()):
                     continue  # both at one tournament: two different people
+                if _career_span(meta.get(a), meta.get(b)) > MAX_CAREER_YEARS:
+                    continue  # too far apart in time to be one school career
                 # No sequential requirement: a debater routinely appears under
                 # both their school and an "Independent" entry in the same
                 # season, so the two records overlap in time while still being

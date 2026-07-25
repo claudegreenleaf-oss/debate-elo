@@ -62,7 +62,7 @@ PARLI_ABBR_RE = re.compile(r"^(n?o?v?parli|par|npda|bp|wsd)", re.I)
 
 # Non-parli debate events that must never be swept in.
 EXCLUDE_NAME_RE = re.compile(
-    r"\b(lincoln|douglas|\bl-?d\b|public\s+forum|\bpf\b|policy|\bcx\b|congress|"
+    r"\b(lincoln|douglas|\bl-?d\b|public\s+forum|\bpu\s*fo\b|\bpf\b|policy|\bcx\b|congress|"
     r"student\s+congress|extemp|oratory|interp|speech|declamation|impromptu|"
     r"big\s*questions|world\s+schools\s+debate\s+academy)",
     re.I,

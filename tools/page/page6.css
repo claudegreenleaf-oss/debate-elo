@@ -1,1 +1,126 @@
-/* styles for p-eras */
+/* p-eras — regions over time, cohorts, partnership networks */
+
+/* Region hues, fixed rather than palette-derived: colour follows the entity, so
+   the shuffle button must not repaint what a region means. Same eight the
+   network tab uses, in the same order, plus a grey for everything else. */
+:root {
+  --rg0:#C26A00; --rg1:#0F7BBF; --rg2:#0F7D5E; --rg3:#7A4FBF;
+  --rg4:#B03030; --rg5:#A8138A; --rg6:#5B6E00; --rg7:#2B4F8F; --rgx:#96968F;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --rg0:#CE7F22; --rg1:#4098D6; --rg2:#1AA075; --rg3:#9573E0;
+  --rg4:#D65A5A; --rg5:#CC3DB4; --rg6:#7A9418; --rg7:#6284DC; --rgx:#6E6E6C;
+} }
+:root[data-theme="dark"] {
+  --rg0:#CE7F22; --rg1:#4098D6; --rg2:#1AA075; --rg3:#9573E0;
+  --rg4:#D65A5A; --rg5:#CC3DB4; --rg6:#7A9418; --rg7:#6284DC; --rgx:#6E6E6C;
+}
+:root[data-theme="light"] {
+  --rg0:#C26A00; --rg1:#0F7BBF; --rg2:#0F7D5E; --rg3:#7A4FBF;
+  --rg4:#B03030; --rg5:#A8138A; --rg6:#5B6E00; --rg7:#2B4F8F; --rgx:#96968F;
+}
+
+.era-sec { margin-bottom: 34px; }
+.era-h { font-family: var(--display); font-size: 17px; font-weight: 600; margin: 0 0 4px;
+  padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.era-h4 { font-family: var(--mono); font-size: 9.5px; letter-spacing: .09em; text-transform: uppercase;
+  color: var(--accent); margin: 22px 0 7px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.era-h4 .sortbar { margin-left: auto; gap: 6px; }
+.era-h4 select { font-size: 11px; padding: 3px 6px; max-width: 230px; }
+.era-note { font-size: 12px; color: var(--muted); margin: 6px 0 10px; max-width: 76ch; }
+.era-note b { color: var(--ink-soft); font-weight: 600; }
+.era-host { padding: 8px 10px; margin-bottom: 4px; overflow: hidden; }
+.era-two { display: grid; grid-template-columns: 360px 1fr; gap: 18px; align-items: start; }
+@media (max-width: 820px) { .era-two { grid-template-columns: 1fr; } }
+
+/* ---- shared chart ink: recessive grid, muted axes ---- */
+.era-grid { stroke: var(--line); stroke-width: 1; }
+.era-grid.zero { stroke: var(--muted); stroke-dasharray: 3 3; }
+.era-ax { fill: var(--muted); font-family: var(--mono); font-size: 9px; }
+.era-ax.on { fill: var(--accent); }
+.era-val { fill: var(--ink-soft); font-family: var(--mono); font-size: 8.5px; }
+.era-top5 { fill: none; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.era-mean { fill: none; stroke: var(--muted); stroke-width: 1; opacity: .75; }
+.era-ref { fill: none; stroke: var(--ink-soft); stroke-width: 1; stroke-dasharray: 3 3; opacity: .45; }
+.era-thin { fill: none; stroke: var(--line); stroke-width: 1; }
+.era-dot { fill: var(--accent); }
+.era-sel { fill: var(--accent); opacity: .1; }
+.era-selline { stroke: var(--accent); stroke-width: 1; opacity: .55; }
+.era-cross line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.era-stack { width: 100%; height: auto; display: block; }
+.era-band { stroke: var(--surface); stroke-width: .6; }
+.era-band:hover { filter: brightness(1.08); }
+.era-blab { fill: var(--ink); font-family: var(--body); font-size: 10px; }
+.era-bnum { fill: var(--muted); font-family: var(--mono); font-size: 9px; }
+.era-clab { font-family: var(--mono); font-size: 9.5px; letter-spacing: .04em; }
+.era-pt { cursor: pointer; }
+.era-pt:hover { stroke: var(--ink); stroke-width: 1.5; }
+
+/* ---- legend ---- */
+.era-key { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin: 0 0 10px;
+  font-family: var(--mono); font-size: 10px; color: var(--muted); }
+.era-key .k { display: inline-flex; align-items: center; gap: 5px; }
+.era-key .sw, .era-sw { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.era-sw { margin-right: 5px; vertical-align: 0; }
+.era-key .ln { width: 16px; height: 0; border-top: 2px solid var(--muted); display: block; flex: none; }
+.era-key .ln.top5 { border-top-color: var(--accent); }
+.era-key .ln.mean { border-top-width: 1px; }
+.era-key .ln.ref { border-top: 1px dashed var(--ink-soft); }
+.era-key .shared { margin-left: auto; }
+
+/* ---- small multiples ---- */
+.ecards { position: relative; display: grid; gap: 8px; margin-bottom: 6px;
+  /* Wide enough that the 300-unit viewBox renders at about 1:1 — below that the
+     9px axis type shrinks with it and stops being readable. */
+  grid-template-columns: repeat(auto-fit, minmax(272px, 1fr)); }
+.ecard { background: var(--surface); border: 1px solid var(--line); border-radius: 3px;
+  padding: 7px 8px 4px; min-width: 0; }
+.ecard svg { width: 100%; height: auto; display: block; }
+.ecard-h { display: flex; align-items: baseline; gap: 5px; flex-wrap: wrap; line-height: 1.3; }
+.ecard-h i { width: 8px; height: 8px; border-radius: 50%; flex: none; align-self: center; }
+.ecard-h b { font-family: var(--body); font-size: 13px; font-weight: 600; }
+.ecard-h span { font-family: var(--mono); font-size: 9px; color: var(--muted); }
+.ecard-x { position: relative; height: 12px; }
+.ecard-x span { position: absolute; transform: translateX(-50%); font-family: var(--mono);
+  font-size: 9px; color: var(--muted); }
+
+/* ---- who overlapped with ---- */
+.era-pick { max-width: 380px; margin-bottom: 12px; }
+.era-ovhead { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 14.5px;
+  font-weight: 600; margin-bottom: 8px; }
+.era-ovhead .muted { font-family: var(--mono); font-size: 11px; font-weight: 400; }
+.gantt-wrap { overflow-x: auto; border: 1px solid var(--line); background: var(--surface); border-radius: 3px; }
+.gantt { min-width: 620px; }
+.grow { display: grid; grid-template-columns: 210px repeat(9, 1fr) 46px 52px; align-items: center;
+  border-bottom: 1px solid var(--line-soft); }
+.grow:last-child { border-bottom: none; }
+.grow:hover { background: var(--accent-soft); }
+.grow.head { font-family: var(--mono); font-size: 9px; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--muted); background: var(--paper); border-bottom: 1px solid var(--line); }
+.grow.head .gc { justify-content: center; padding: 5px 0; height: auto; }
+.grow.self { background: var(--accent-soft); }
+.gn { font-size: 12.5px; padding: 4px 9px; min-width: 0; overflow: hidden; }
+.gn span { cursor: pointer; }
+.gn span:hover { color: var(--accent); }
+.gn em { display: block; font-style: normal; font-family: var(--mono); font-size: 9px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gc { height: 26px; display: flex; align-items: center; }
+.gc.sel { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.gc i { display: block; width: 100%; height: 8px; }
+.gc.on i { background: color-mix(in srgb, var(--accent) 55%, var(--surface)); }
+.grow.self .gc.on i { background: var(--accent); }
+.gv { font-family: var(--mono); font-size: 11px; color: var(--ink-soft); text-align: right;
+  padding-right: 9px; white-space: nowrap; }
+
+/* ---- partnership tables and web ---- */
+.era-lnk { cursor: pointer; }
+.era-lnk:hover { color: var(--accent); }
+.amp { font-style: normal; color: var(--muted); }
+.era-web { width: 100%; height: auto; display: block; }
+.era-link { fill: none; opacity: .85; }
+.era-link.off { opacity: .16; }
+.era-link:hover { opacity: 1; stroke-width: 4; }
+.era-node { fill: var(--raised); stroke: var(--ink-soft); stroke-width: 1; cursor: pointer; }
+.era-node:hover { fill: var(--accent); stroke: var(--accent); }
+.era-nlab { fill: var(--ink-soft); font-family: var(--body); font-size: 9px; pointer-events: none; }
+#era-web .count { margin-top: 4px; }

@@ -31,6 +31,7 @@ from .config import (
     NPDL_CIRCUITS,
     TAB_CIRCUIT,
     classify_event,
+    EXCLUDE_NAME_RE,
     season_of,
 )
 
@@ -159,8 +160,19 @@ def _tournament_is_parli(dump: dict) -> tuple[bool, list[dict]]:
 
     Some parli-only tournaments name their events plainly ("Open", "Novice")
     because the tournament itself is the parli context. When the tournament name
-    says parli/NPDL and no event matches on its own, treat its debate events as
-    parli rather than dropping a whole tournament.
+    says parli/NPDL, its debate events are parli whether or not they say so.
+
+    That fallback used to run only when *nothing* matched, which silently lost
+    the odd event out at a tournament whose other events were named plainly
+    enough: NPDL Nationals lists "Open Parli" and "Middle School Parli", so its
+    "Round Robin" - eight rounds of the strongest debaters in the league - was
+    dropped every time. It now tops up the matched list instead of replacing it.
+
+    Two guards keep this from sweeping in other formats. An event whose own name
+    names a different format is never taken, and neither is anything unlabelled
+    at a tournament whose *name* advertises a second format - "CFL Parli and PF"
+    calls its public forum events "PUFO", which no format pattern would catch.
+    Across 806 cached tournaments this admits exactly one event: the Round Robin.
     """
     events: list[dict] = []
     debate_events: list[dict] = []
@@ -182,16 +194,19 @@ def _tournament_is_parli(dump: dict) -> tuple[bool, list[dict]]:
             if division:
                 events.append(record)
 
-    if events:
-        return True, events
-
     tname = f"{dump.get('name', '')} {dump.get('webname', '')}"
-    if debate_events and re.search(r"parli|parly|parliament|npdl|npda", tname, re.I):
+    parli_context = bool(re.search(r"parli|parly|parliament|npdl|npda", tname, re.I))
+    if parli_context and not EXCLUDE_NAME_RE.search(tname):
+        seen = {rec["event_id"] for rec in events}
         for rec in debate_events:
+            if rec["event_id"] in seen or EXCLUDE_NAME_RE.search(rec["name"] or ""):
+                continue
             rec["division"] = (
                 classify_event(f"parli {rec['name']}", rec["abbr"], "debate") or "open"
             )
-        return True, debate_events
+            events.append(rec)
+    if events:
+        return True, events
     return False, []
 
 

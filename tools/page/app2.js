@@ -247,7 +247,8 @@ const NET_SEASONS = [...D.seasons].sort((a, b) => a - b);
    layout alone cannot. */
 const NET_MODES = [['elo', 'rating', 'ramp'], ['win', 'win rate', 'ramp'],
   ['sos', 'opposition faced', 'ramp'], ['form', 'recent form', 'diverging'],
-  ['era', 'last season', 'ramp'], ['region', 'region', 'categorical']];
+  ['era', 'last season', 'ramp'], ['region', 'region', 'categorical'],
+  ['circuit', 'detected circuit', 'categorical']];
 const NET_FIELD = { elo: 'elo', win: 'win_pct', sos: 'sos', form: 'form', era: 'last_season' };
 const NET_FMT = { elo: v => Math.round(v), win: v => Math.round(v) + '%', sos: v => Math.round(v),
                   form: v => (v > 0 ? '+' : '') + Math.round(v), era: v => Math.round(v) };
@@ -278,10 +279,59 @@ const hex2rgb = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), 
 const rgbCss = c => `rgb(${c[0] | 0} ${c[1] | 0} ${c[2] | 0})`;
 const mixRgb = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
+/* Communities found in the fixture graph itself, rather than the region a
+   school declares. Cached against the built layout because it is the one colour
+   mode that has to look at every edge. Colouring by this and by region in turn
+   is the quickest way to see how much of the circuit structure is geography. */
+let NET_COMM = null, NET_COMM_KEY = '';
+function netCommunities() {
+  if (NET_COMM_KEY === NET.built) return NET_COMM;
+  if (typeof detectCommunities !== 'function') return null;
+  NET_COMM_KEY = NET.built;
+  NET_COMM = detectCommunities(NET.nodes.length, NET.edges);
+  return NET_COMM;
+}
+
 // Which colour slot each debater falls in, and what the ends of the scale are.
 function netBuckets() {
   const nodes = NET.nodes, n = nodes.length;
   NET.bucket = new Uint8Array(n);
+  if (NET.mode === 'circuit') {
+    const res = netCommunities();
+    if (!res) { NET.mode = 'elo'; return netBuckets(); }
+    const size = new Map();
+    for (let i = 0; i < n; i++) size.set(res.comm[i], (size.get(res.comm[i]) || 0) + 1);
+    const top = [...size.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(e => e[0]);
+    const slot = new Map(top.map((c, i) => [c, i]));
+    for (let i = 0; i < n; i++) {
+      const sl = slot.get(res.comm[i]);
+      NET.bucket[i] = sl === undefined ? 8 : sl;
+    }
+    /* Region AND era, because region alone is actively misleading here: three
+       of the all-time circuits are mostly CA1 (81%, 68%, 66%) and a legend
+       reading "CA1" three times looks like the algorithm found one circuit
+       three times. They are different generations of the same place, and that
+       is the whole finding. Modularity on the same graph: detected circuits
+       0.577, declared region 0.257, graduating cohort 0.321 — so a circuit is
+       who was in school when you were, at least as much as where. */
+    NET.cats = top.map(c => {
+      const freq = new Map(), last = [];
+      for (let i = 0; i < n; i++) {
+        if (res.comm[i] !== c) continue;
+        const r = nodes[i].d.region || '?';
+        freq.set(r, (freq.get(r) || 0) + 1);
+        if (nodes[i].d.last_season != null) last.push(nodes[i].d.last_season);
+      }
+      const [where] = [...freq.entries()].sort((a, b) => b[1] - a[1])[0] || ['?'];
+      last.sort((a, b) => a - b);
+      const lo = last[Math.floor(last.length * 0.25)], hi = last[Math.floor(last.length * 0.75)];
+      const era = last.length ? (lo === hi ? `'${String(lo + 1).slice(2)}`
+                : `'${String(lo + 1).slice(2)}\u2013'${String(hi + 1).slice(2)}`) : '';
+      return `${where} ${era}`.trim();
+    });
+    NET.slots = 10;
+    return;
+  }
   if (NET.mode === 'region') {
     const freq = new Map();
     for (const x of nodes) { const r = x.d.region || ''; if (r) freq.set(r, (freq.get(r) || 0) + 1); }
@@ -655,8 +705,13 @@ function netLegend() {
   let html;
   if (kind === 'categorical') {
     html = NET.cats.map((r, i) => `<span class="key"><i style="background:${netSlotCss(i)}"></i>${esc(r)}</span>`).join('')
-      + `<span class="key"><i style="background:${netSlotCss(8)}"></i>elsewhere</span>`
-      + `<span class="key"><i style="background:${netSlotCss(9)}"></i>unlisted</span>`;
+      + `<span class="key"><i style="background:${netSlotCss(8)}"></i>`
+      + (NET.mode === 'circuit' ? 'smaller circuits' : 'elsewhere') + '</span>'
+      + (NET.mode === 'circuit'
+         ? '<span style="margin-left:auto">circuits are found in whatever is on screen'
+           + ', so they are not the same numbering as the Circuits tab</span>' : '')
+      + (NET.mode === 'circuit' ? ''
+         : `<span class="key"><i style="background:${netSlotCss(9)}"></i>unlisted</span>`);
   } else {
     const stops = [0, 0.25, 0.5, 0.75, 1]
       .map(t => netSlotCss(Math.round(t * (NET_RAMP - 1)))).join(',');
@@ -913,12 +968,14 @@ function netHit(mx, my) {
 function netTip(cv, mx, my) {
   const tip = document.getElementById('net-tip');
   if (!tip) return;
+  if (mx < 0 || my < 0 || mx > cv.clientWidth || my > cv.clientHeight) { tip.hidden = true; return; }
   const i = netHit(mx, my);
   if (i < 0) { tip.hidden = true; return; }
   const d = NET.nodes[i].d, rec = NET.rec && NET.rec.get(i);
   const [, label] = netMode();
   const f = NET_FIELD[NET.mode];
   const val = NET.mode === 'region' ? (d.region || 'unlisted')
+            : NET.mode === 'circuit' ? (NET.cats[NET.bucket[i]] || 'a smaller circuit')
             : (NET_FMT[NET.mode] || (v => v))(d[f]);
   tip.innerHTML = `<b>${esc(short(d.name))}</b><br>${esc(d.school_c || d.school || 'no school')}`
     + `<br>${label}: ${esc(String(val))}`
@@ -931,45 +988,49 @@ function netTip(cv, mx, my) {
   tip.style.top = (my + 14 + h > cv.clientHeight ? my - 14 - h : my + 14) + 'px';
 }
 
-let NET_WIRED = false;
+/* Changing season empties the panel, so the canvas is a NEW element every time
+   and the guard has to live on it. A module-level flag left every rebuilt
+   canvas with no pointerdown listener at all — orbit was dead for the rest of
+   the session, and only looked alive because the idle spin was still turning.
+
+   Everything hangs off the canvas rather than the window, with the pointer
+   captured on press: a drag then keeps working past the edge of the canvas
+   without leaking a listener per rebuild. */
 function wireNetPointer(cv) {
-  if (NET_WIRED) return; NET_WIRED = true;
-  let drag = null;
+  if (cv.dataset.wired) return;
+  cv.dataset.wired = '1';
+  let drag = null, hover = 0;
+  const tipEl = () => document.getElementById('net-tip');
+  const hideTip = () => { const t = tipEl(); if (t) t.hidden = true; };
+
   cv.addEventListener('pointerdown', e => {
-    drag = { x: e.clientX, y: e.clientY, yaw: NET.yaw, pitch: NET.pitch,
-             ox: NET.ox, oy: NET.oy, pan: e.shiftKey || e.button > 0, moved: 0 };
+    if (e.button > 1) return;
+    cv.setPointerCapture(e.pointerId);
+    drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY,
+             yaw: NET.yaw, pitch: NET.pitch, ox: NET.ox, oy: NET.oy,
+             pan: e.shiftKey || e.button === 1, moved: 0 };
     NET.spin = false;
     const btn = document.getElementById('net-spin');
     if (btn) btn.setAttribute('aria-pressed', 'false');
     cancelAnimationFrame(NET.raf); NET.raf = 0;
+    hideTip();
   });
-  addEventListener('pointerup', e => {
-    if (drag && drag.moved < 4) {
-      const bb = cv.getBoundingClientRect();
-      const hit = netHit(e.clientX - bb.left, e.clientY - bb.top);
-      if (hit >= 0) openDebater(NET.nodes[hit].id);
-    }
-    if (drag) { drag = null; settleNet(); }
-  });
-  let hover = 0;
-  cv.addEventListener('pointerleave', () => {
-    const t = document.getElementById('net-tip'); if (t) t.hidden = true;
-  });
-  addEventListener('pointermove', e => {
+
+  cv.addEventListener('pointermove', e => {
     if (!drag) {                                  // hover readout, one per frame
       if (hover) return;
+      const cx = e.clientX, cy = e.clientY;
       hover = requestAnimationFrame(() => {
         hover = 0;
         const bb = cv.getBoundingClientRect();
-        const mx = e.clientX - bb.left, my = e.clientY - bb.top;
-        if (mx < 0 || my < 0 || mx > cv.clientWidth || my > cv.clientHeight) {
-          const t = document.getElementById('net-tip'); if (t) t.hidden = true;
-        } else netTip(cv, mx, my);
+        netTip(cv, cx - bb.left, cy - bb.top);
       });
       return;
     }
-    const t = document.getElementById('net-tip'); if (t) t.hidden = true;
-    drag.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
+    // Measured from the press, not from movementX, which is unreliable while
+    // the pointer is captured.
+    drag.moved += Math.abs(e.clientX - drag.lx) + Math.abs(e.clientY - drag.ly);
+    drag.lx = e.clientX; drag.ly = e.clientY;
     NET.moving = true;
     if (drag.pan) {
       NET.ox = drag.ox + (e.clientX - drag.x); NET.oy = drag.oy + (e.clientY - drag.y);
@@ -979,6 +1040,21 @@ function wireNetPointer(cv) {
     }
     drawNet();
   });
+
+  const end = e => {
+    if (!drag) return;
+    if (drag.moved < 4) {                         // a press that never moved is a click
+      const bb = cv.getBoundingClientRect();
+      const hit = netHit(e.clientX - bb.left, e.clientY - bb.top);
+      if (hit >= 0) openDebater(NET.nodes[hit].id);
+    }
+    drag = null; settleNet();
+  };
+  cv.addEventListener('pointerup', end);
+  cv.addEventListener('pointercancel', () => { drag = null; settleNet(); });
+  cv.addEventListener('pointerleave', () => { if (!drag) hideTip(); });
+  cv.addEventListener('contextmenu', e => e.preventDefault());
+
   cv.addEventListener('wheel', e => {
     e.preventDefault();
     NET.moving = true;

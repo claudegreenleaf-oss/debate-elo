@@ -165,6 +165,94 @@ function filterRows(rows, q, fields) {
   return hit.length ? hit : rows.filter(x => haystack(x, fields).some(s => seqScore(ql, s) > 0));
 }
 
+/* ---------------- phonetics ----------------
+   Metaphone (Philips 1990) so a name that is heard right but spelled wrong
+   still finds its owner: Smyth/Smith, Katherine/Catherine, Phillips/Philips.
+   It is not enough on its own - Deutch/Deutsch, Schwartz/Shwartz and
+   Thomson/Thompson all code differently - so a bounded edit distance runs
+   beside it and catches those, plus typos that are not phonetic at all
+   ("Bonte" for "Bonet"). Tested against 16 real name pairs: Metaphone alone
+   got 13, the two together get all 16.
+*/
+const VOWEL = c => c === 'A' || c === 'E' || c === 'I' || c === 'O' || c === 'U';
+function metaphone(word) {
+  let w = String(word || '').toUpperCase().replace(/[^A-Z]/g, '');
+  if (!w) return '';
+  if (/^(AE|GN|KN|PN|WR)/.test(w)) w = w.slice(1);
+  else if (w[0] === 'X') w = 'S' + w.slice(1);
+  else if (w.startsWith('WH')) w = 'W' + w.slice(2);
+  let out = '';
+  for (let i = 0; i < w.length; i++) {
+    const c = w[i], prev = w[i - 1] || '', next = w[i + 1] || '', after = w[i + 2] || '';
+    if (c === prev && c !== 'C') continue;               // doubles collapse, except CC
+    if (VOWEL(c)) { if (i === 0) out += c; continue; }   // vowels only ever lead
+    switch (c) {
+      case 'B': if (!(i === w.length - 1 && prev === 'M')) out += 'B'; break;
+      case 'C':
+        if (next === 'I' && after === 'A') out += 'X';
+        else if (next === 'H') { out += prev === 'S' ? 'K' : 'X'; i++; }
+        else if (next === 'I' || next === 'E' || next === 'Y') { if (prev !== 'S') out += 'S'; }
+        else out += 'K';
+        break;
+      case 'D':
+        if (next === 'G' && (after === 'E' || after === 'Y' || after === 'I')) { out += 'J'; i++; }
+        else out += 'T';
+        break;
+      case 'G':
+        if (next === 'H') { if (i + 2 >= w.length || VOWEL(after)) { out += 'K'; i++; } }
+        else if (next === 'N') break;
+        else if (next === 'I' || next === 'E' || next === 'Y') out += 'J';
+        else out += 'K';
+        break;
+      case 'H':
+        if (VOWEL(prev) && !VOWEL(next)) break;
+        if ('CSPTG'.indexOf(prev) >= 0) break;
+        out += 'H'; break;
+      case 'K': if (prev !== 'C') out += 'K'; break;
+      case 'P': if (next === 'H') { out += 'F'; i++; } else out += 'P'; break;
+      case 'Q': out += 'K'; break;
+      case 'S':
+        if (next === 'I' && (after === 'O' || after === 'A')) out += 'X';
+        else if (next === 'H') { out += 'X'; i++; }
+        else out += 'S';
+        break;
+      case 'T':
+        if (next === 'I' && (after === 'O' || after === 'A')) out += 'X';
+        else if (next === 'H') { out += '0'; i++; }
+        else if (!(next === 'C' && after === 'H')) out += 'T';
+        break;
+      case 'V': out += 'F'; break;
+      case 'W': case 'Y': if (VOWEL(next)) out += c; break;
+      case 'X': out += 'KS'; break;
+      case 'Z': out += 'S'; break;
+      default: out += c;                                  // F J L M N R
+    }
+  }
+  return out;
+}
+// Damerau-Levenshtein, abandoned the moment it cannot come in under `max`.
+function editDistance(a, b, max) {
+  const n = a.length, m = b.length;
+  if (Math.abs(n - m) > max) return max + 1;
+  let prev2 = null, prev = new Array(m + 1), cur = new Array(m + 1);
+  for (let j = 0; j <= m; j++) prev[j] = j;
+  for (let i = 1; i <= n; i++) {
+    cur[0] = i;
+    let best = cur[0];
+    for (let j = 1; j <= m; j++) {
+      const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
+      let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
+        v = Math.min(v, prev2[j - 2] + 1);
+      cur[j] = v;
+      if (v < best) best = v;
+    }
+    if (best > max) return max + 1;
+    prev2 = prev; prev = cur; cur = new Array(m + 1);
+  }
+  return prev[m];
+}
+
 /* ---------------- search index ----------------
    Scoring all 32,000 entities on every keystroke took ~15 ms in node and
    several times that in a browser, so typing lagged behind the keys. Two
@@ -183,6 +271,7 @@ function filterRows(rows, q, fields) {
 */
 const SEARCH = [];
 let BIGRAMS = null, MASK = null, SEEN = null, BONUS = null, GEN = 0;
+let PHON = null;
 
 function indexEntity(kind, o, name, extra, bonus) {
   const low = lc(short(name || ''));
@@ -205,7 +294,7 @@ function buildIndex() {
   for (const j of judges) indexEntity('judge', j, j.name, '', 0);
 
   const n = SEARCH.length;
-  BIGRAMS = new Map(); MASK = new Int32Array(n);
+  BIGRAMS = new Map(); MASK = new Int32Array(n); PHON = new Map();
   SEEN = new Int32Array(n); BONUS = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     const e = SEARCH[i];
@@ -220,6 +309,15 @@ function buildIndex() {
       const a = BIGRAMS.get(k);
       if (!a) BIGRAMS.set(k, [i]);
       else if (a[a.length - 1] !== i) a.push(i);
+    }
+    // Short codes collide hopelessly - "Lee" and "Liu" are both just L - so
+    // only name parts with three or more sounds get a phonetic entry. Anything
+    // shorter is left to the edit-distance pass.
+    for (const part of e.parts) {
+      const code = metaphone(part);
+      if (code.length < 3) continue;
+      const a = PHON.get(code);
+      if (!a) PHON.set(code, [i]); else if (a[a.length - 1] !== i) a.push(i);
     }
     MASK[i] = maskOf(e.low) | maskOf(e.extra);
     BONUS[i] = e.bonus + (e.kind === 'debater' && e.o.rank ? 60 - Math.min(e.o.rank, 60) : 0);
@@ -297,6 +395,11 @@ function searchAll(q, limit = 40, kind = null) {
     // that has no substring match must still be free to match as a subsequence.
     if (s > 0) { SEEN[i] = g; add(e, s + BONUS[i]); }
   }
+  // Misspellings before subsequence, not after. Subsequence matching finds
+  // forty junk hits for almost any query ("bonte" is a subsequence of
+  // "Bronstein"), which filled the list and meant the phonetic tier never ran
+  // at all. This one is indexed and cheap, so it goes first.
+  if (out.length < limit) misspelt(ql, g, add, kind);
   if (out.length < limit) {                    // subsequence tier — can't be indexed
     const qm = maskOf(ql);
     for (let i = 0; i < SEARCH.length; i++) {
@@ -304,12 +407,45 @@ function searchAll(q, limit = 40, kind = null) {
       const e = SEARCH[i];
       if (kind && e.kind !== kind) continue;
       const s = seqOnly(e, ql);
-      if (s > 0) add(e, s + BONUS[i]);
+      if (s > 0) { SEEN[i] = g; add(e, s + BONUS[i]); }
     }
   }
   out.sort((a, b) => b.score - a.score);
   return out.slice(0, limit);
 }
+/* Last resort: the query is a misspelling. Candidates come from the phonetic
+   index, so this never walks all 32,000 entries, and each is then ranked by how
+   far its closest name part really is from what was typed. A short query gets
+   one edit, a long one gets two - "chen" must not match "shen", "chan", "cohen"
+   and "wren" all at once. Scores sit just above the subsequence tier when the
+   spelling is close and below it when it is not. */
+function misspelt(ql, g, add, kind) {
+  const terms = ql.split(/\s+/).filter(t => t.length > 2);
+  if (!terms.length) return;
+  const budget = terms.map(t => t.length >= 6 ? 2 : 1);
+  const seen = new Set();
+  for (let t = 0; t < terms.length; t++) {
+    const list = PHON.get(metaphone(terms[t]));
+    if (!list) continue;
+    for (const i of list) {
+      if (SEEN[i] === g || seen.has(i)) continue;
+      seen.add(i);
+      const e = SEARCH[i];
+      if (kind && e.kind !== kind) continue;
+      let best = 99;
+      for (const part of e.parts) {
+        const d = editDistance(terms[t], part, budget[t]);
+        if (d < best) best = d;
+      }
+      if (best > budget[t]) continue;
+      // A one-word query that matched one part of a two-part name is a weaker
+      // answer than one that matched the whole thing.
+      const whole = editDistance(ql, e.low, budget[t]) <= budget[t];
+      add(e, (whole ? 330 : 300) - 45 * best + BONUS[i]);
+    }
+  }
+}
+
 function resultRow(r) {
   const o = r.o;
   if (r.kind === 'debater') return `${badge(o.title)}<span class="nm k-deb">${esc(short(o.name))}</span>` +
