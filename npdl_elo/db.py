@@ -49,6 +49,16 @@ CREATE TABLE IF NOT EXISTS students (
     chapter    INTEGER
 );
 
+-- Which competitors a school registered at a given tournament. Needed because
+-- entry->person links are otherwise harvested from speaker-point rows, and a
+-- tournament that recorded no speaks would lose every one of its debaters.
+CREATE TABLE IF NOT EXISTS tournament_students (
+    tourn_id   INTEGER,
+    person_id  INTEGER,
+    chapter    INTEGER,
+    PRIMARY KEY (tourn_id, person_id)
+);
+
 CREATE TABLE IF NOT EXISTS entries (
     entry_id   INTEGER PRIMARY KEY,
     tourn_id   INTEGER REFERENCES tournaments(tourn_id),
@@ -150,7 +160,7 @@ def reset(path: Path | None = None) -> sqlite3.Connection:
     conn = init(path)
     for table in (
         "speaker_points", "ballots", "matches", "rounds", "entry_debaters",
-        "entries", "debaters", "students", "events", "judge_activity", "tournaments",
+        "entries", "debaters", "students", "tournament_students", "events", "judge_activity", "tournaments",
     ):
         conn.execute(f"DELETE FROM {table}")
     conn.execute("DELETE FROM sqlite_sequence WHERE name='matches'")

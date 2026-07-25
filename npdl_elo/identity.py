@@ -158,6 +158,54 @@ def resolve_all(conn: sqlite3.Connection) -> int:
     return named
 
 
+def link_entries_from_rosters(conn: sqlite3.Connection) -> int:
+    """Attach debaters to entries that speaker points could not reach.
+
+    Entry-to-person links normally come from speaker-point rows, so a
+    tournament that published results but no speaks loses every competitor -
+    and with them every one of its debates. The school roster in the same dump
+    lists exactly who was registered, with real names, so an entry labelled
+    "Smith & Jones" can be matched against the roster for that tournament.
+
+    A match is only accepted when the surname is unique within the tournament,
+    since linking the wrong person is far worse than leaving an entry
+    unlinked.
+    """
+    roster: dict[int, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+    try:
+        rows = conn.execute(
+            "SELECT ts.tourn_id, ts.person_id, s.last FROM tournament_students ts"
+            " JOIN students s USING (person_id) WHERE s.last IS NOT NULL")
+    except sqlite3.OperationalError:
+        return 0
+    for r in rows:
+        roster[r["tourn_id"]][r["last"].strip().lower()].append(r["person_id"])
+
+    unlinked = conn.execute(
+        "SELECT e.entry_id, e.tourn_id, e.name FROM entries e"
+        " LEFT JOIN entry_debaters ed USING (entry_id)"
+        " WHERE ed.person_id IS NULL AND e.name IS NOT NULL").fetchall()
+
+    linked = 0
+    for row in unlinked:
+        pool = roster.get(row["tourn_id"])
+        if not pool:
+            continue
+        for surname in _surnames(row["name"]):
+            hits = pool.get(surname.strip().lower())
+            if not hits or len(hits) != 1:
+                continue          # absent, or ambiguous within this tournament
+            pid = hits[0]
+            conn.execute("INSERT OR IGNORE INTO debaters (person_id) VALUES (?)", (pid,))
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO entry_debaters VALUES (?,?)",
+                (row["entry_id"], pid))
+            linked += cur.rowcount
+    conn.commit()
+    log.info("recovered %d entry-debater links from school rosters", linked)
+    return linked
+
+
 # --- duplicate Tabroom accounts ---------------------------------------------
 
 def _as_date(s: str | None):
@@ -183,6 +231,26 @@ def merge_duplicate_accounts(
     they are two people. Only confidently-named debaters are considered: an
     ambiguous pair shares a fallback surname and would merge spuriously.
     """
+    # Canonical schools matter here: "Cleveland" and "Cleveland HS (OR)" are one
+    # programme, and without collapsing them two accounts of the same debater
+    # look like they belong to different schools and are never considered.
+    canon: dict[str, str] = {}
+    try:
+        from . import rankings
+        index = rankings.school_lookup()
+        for row in conn.execute("SELECT DISTINCT school FROM debaters WHERE school IS NOT NULL"):
+            rec = rankings.canonicalise(row["school"], index)
+            canon[row["school"]] = (rec["name"] if rec else row["school"]).lower()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("school directory unavailable for merging: %s", exc)
+
+    # A real first name makes this far safer than surname alone - two Lees at
+    # one school are only the same person if they are both, say, Rachel Lee.
+    fullname = {r["person_id"]: (f"{r['first']} {r['last']}").strip().lower()
+                for r in conn.execute(
+                    "SELECT person_id, first, last FROM students"
+                    " WHERE last IS NOT NULL")}
+
     rows = list(conn.execute(
         "SELECT d.person_id, d.last_name, d.school, d.first_seen, d.last_seen,"
         " COUNT(ed.entry_id) AS n"
@@ -203,7 +271,9 @@ def merge_duplicate_accounts(
     for r in rows:
         if r["person_id"] in ambiguous:
             continue
-        groups[(r["school"].strip().lower(), r["last_name"].strip().lower())].append(r)
+        school = canon.get(r["school"], r["school"].strip().lower())
+        who = fullname.get(r["person_id"]) or r["last_name"].strip().lower()
+        groups[(school, who)].append(r)
 
     merges: list[tuple[int, int]] = []
     for grp in groups.values():
@@ -218,6 +288,40 @@ def merge_duplicate_accounts(
                 continue
             if 0 < (first - last).days <= max_gap_days:
                 merges.append((a["person_id"], b["person_id"]))   # keep the earlier id
+
+    # Transfers: the same full name at two different schools is the same person
+    # if the two ids never appear at a single tournament together. Someone who
+    # moved schools cannot have competed as both on the same weekend.
+    tourns_of: dict[int, set] = defaultdict(set)
+    for r in conn.execute(
+        "SELECT ed.person_id, e.tourn_id FROM entry_debaters ed"
+        " JOIN entries e USING (entry_id)"):
+        tourns_of[r["person_id"]].add(r["tourn_id"])
+    # Only ids that actually debated: the student roster also lists competitors
+    # who never appear in a parli result, and merging into one of those would
+    # point entry_debaters at a person the debaters table has never heard of.
+    known = {r["person_id"] for r in rows}
+    meta = {r["person_id"]: r for r in rows}
+    by_name: dict[str, list[int]] = defaultdict(list)
+    for pid, who in fullname.items():
+        if pid in ambiguous or pid not in known or " " not in who:
+            continue          # need a real first name to risk this
+        by_name[who].append(pid)
+    for who, ids in by_name.items():
+        if len(ids) < 2 or len(ids) > 4:
+            continue
+        ids = sorted(ids)
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                if tuple(sorted((a, b))) in teammates:
+                    continue
+                if tourns_of.get(a, set()) & tourns_of.get(b, set()):
+                    continue  # both at one tournament: two different people
+                # No sequential requirement: a debater routinely appears under
+                # both their school and an "Independent" entry in the same
+                # season, so the two records overlap in time while still being
+                # one person. Never sharing a tournament is the real test.
+                merges.append((a, b))
 
     # A debater can switch accounts twice, giving chains like A -> B -> C.
 

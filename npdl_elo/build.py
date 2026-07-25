@@ -33,6 +33,7 @@ def build(refresh: bool = False, expand: bool = True, reset: bool = True,
         )
 
     log.info("resolving debater identities ...")
+    totals["roster_links"] = identity.link_entries_from_rosters(conn)
     identity.resolve_all(conn)
     # Fuse split accounts, then re-resolve: a merge can unlock names that the
     # first pass could not reach.

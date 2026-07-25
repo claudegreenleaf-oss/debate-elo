@@ -260,3 +260,83 @@ def surname_index(refresh: bool = False) -> dict[tuple[str, str], set[str]]:
             bare = full.split()[-1].lower()
             idx[(team["school"].lower(), bare)].add(full)
     return idx
+
+
+# --- canonical schools -------------------------------------------------------
+
+SCHOOL_TAB = "131979934"   # "Name / Short Name / Region", 2023-24 onward
+
+
+def school_directory(refresh: bool = False) -> list[dict]:
+    """The NPDL's own school list: full name, short name, and region.
+
+    Tabroom school strings are whatever a coach typed at registration, so the
+    same programme appears as "Cleveland", "Cleveland HS (OR)" and
+    "Cleveland Independent". The league keeps a canonical list, which also
+    carries the region each school competes in - a dimension Tabroom does not
+    expose at all.
+    """
+    out: dict[str, dict] = {}
+    for season in sorted(SEASON_SHEETS, reverse=True):
+        rows = _tab(season, SCHOOL_TAB, refresh=refresh)
+        if not rows:
+            continue
+        header = [c.strip().lower() for c in rows[0]]
+        if "name" not in header:
+            continue
+        i_name = header.index("name")
+        i_short = header.index("short name") if "short name" in header else None
+        i_region = header.index("region") if "region" in header else None
+        for raw in rows[1:]:
+            if i_name >= len(raw) or not raw[i_name].strip():
+                continue
+            full = _clean_name(raw[i_name])
+            short = _clean_name(raw[i_short]) if i_short is not None and i_short < len(raw) else ""
+            region = _clean_name(raw[i_region]) if i_region is not None and i_region < len(raw) else ""
+            key = full.lower()
+            if key not in out:
+                out[key] = {"name": full, "short": short or full, "region": region}
+    return sorted(out.values(), key=lambda r: r["name"])
+
+
+_SCHOOL_NOISE = re.compile(
+    r"\b(high\s+school|highschool|high|school|academy|prep(aratory)?|the|"
+    r"independent|indep|hybrid|hs|jv|varsity|novice|team|debate|urban\s+debate\s+league|"
+    r"udl|county|district)\b", re.I)
+
+
+def _school_key(name: str) -> str:
+    text = re.sub(r"\([^)]*\)", " ", (name or "").lower())
+    text = _SCHOOL_NOISE.sub(" ", text)
+    return re.sub(r"[^a-z0-9]", "", text)
+
+
+def school_lookup(refresh: bool = False) -> dict[str, dict]:
+    """Normalised key -> canonical school record, for matching Tabroom strings."""
+    index: dict[str, dict] = {}
+    for rec in school_directory(refresh=refresh):
+        for variant in (rec["name"], rec["short"]):
+            key = _school_key(variant)
+            if key and key not in index:
+                index[key] = rec
+    return index
+
+
+def canonicalise(raw_name: str, index: dict[str, dict]) -> dict | None:
+    """Best canonical match for a Tabroom school string, or None."""
+    if not raw_name:
+        return None
+    key = _school_key(raw_name)
+    if not key:
+        return None
+    if key in index:
+        return index[key]
+    # A Tabroom string is often a prefix or extension of the canonical one
+    # ("Granite Bay HS Independent" vs "Granite Bay").
+    best, best_len = None, 0
+    for k, rec in index.items():
+        if len(k) < 4:
+            continue
+        if (key.startswith(k) or k.startswith(key)) and len(k) > best_len:
+            best, best_len = rec, len(k)
+    return best

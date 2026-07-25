@@ -8,8 +8,11 @@ import sys
 from dataclasses import asdict
 
 from . import build as build_mod
+from . import bundle as bundle_mod
 from . import db, evaluate, publish as publish_mod, report, scope as scope_mod, speaks
-from .config import DATA, REPORTS, WORKERS
+import os
+
+from .config import DATA, REPORTS, ROOT, WORKERS
 from .ratings import EloParams, load_matches
 
 PARAMS_PATH = DATA / "elo_params.json"
@@ -235,6 +238,19 @@ def cmd_publish(args):
           " FROM v_debaters ORDER BY elo DESC LIMIT 20\"")
 
 
+def cmd_page(args):
+    """Export the client-side bundle and render the standalone search page."""
+    import subprocess, sys as _sys
+    conn = db.connect()
+    path = bundle_mod.write(conn, _load_params())
+    size = os.path.getsize(path) / 1e6
+    print(f"bundle  {path}  ({size:.2f} MB)")
+    out = REPORTS / "debate-elo.html"
+    tool = ROOT / "tools" / "make_page.py"
+    subprocess.run([_sys.executable, str(tool), path, str(out)], check=True)
+    print(f"\nOpen it directly - no server needed:\n  {out}")
+
+
 def cmd_speaks(args):
     """Speaker points are collected and reported, never fed to the ratings."""
     conn = db.connect()
@@ -348,6 +364,9 @@ def main(argv=None):
     p = sub.add_parser("publish", help="clean the data and materialise ratings + views")
     p.add_argument("--no-csv", action="store_true")
     p.set_defaults(func=cmd_publish)
+
+    p = sub.add_parser("page", help="build the standalone search page (one HTML file)")
+    p.set_defaults(func=cmd_page)
 
     p = sub.add_parser("speaks", help="speaker-point dataset, cleaned and normalised")
     common(p)

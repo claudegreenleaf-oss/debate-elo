@@ -102,6 +102,9 @@ def ingest_tournament(conn: sqlite3.Connection, info: dict, dump: dict | None = 
             if not (first or last):
                 continue
             conn.execute(
+                "INSERT OR IGNORE INTO tournament_students VALUES (?,?,?)",
+                (tourn_id, int(sid), student.get("chapter")))
+            conn.execute(
                 "INSERT INTO students (person_id, first, last, chapter)"
                 " VALUES (?,?,?,?) ON CONFLICT(person_id) DO UPDATE SET"
                 " first=COALESCE(excluded.first, first),"

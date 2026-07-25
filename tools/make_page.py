@@ -1,0 +1,76 @@
+"""Assemble the standalone page: one HTML file, data embedded, no server.
+
+Everything lives in tools/page/ as ordinary .css and .js so it can be edited
+without picking through a Python string. This script only concatenates them and
+inlines the bundle.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent / "page"
+BUNDLE = Path(sys.argv[1])
+OUT = Path(sys.argv[2])
+
+data = json.loads(BUNDLE.read_text())
+css = (HERE / "style.css").read_text()
+js = "\n".join((HERE / f).read_text() for f in ("app.js", "app2.js", "app3.js"))
+
+BODY = """<title>NPDL Parliamentary Debate</title>
+<style>__CSS__</style>
+<div class="wrap">
+<header class="top">
+  <h1>NPDL <b>Parli</b></h1>
+  <div class="tools">
+    <select id="season" aria-label="season"></select>
+    <button class="icon" id="shuffle" title="new colour scheme">&#9673; colours</button>
+    <button class="icon" id="theme" title="light or dark">&#9681;</button>
+  </div>
+</header>
+<nav id="tabs" role="tablist"></nav>
+
+<section class="panel on" id="p-search">
+  <div class="hero"><input type="search" id="q" autocomplete="off" spellcheck="false"
+    placeholder="search debaters, schools, tournaments, judges&hellip;" aria-label="search"></div>
+  <div id="results"></div>
+  <div class="legend" id="legend"></div>
+</section>
+
+<section class="panel" id="p-debaters"></section>
+
+<section class="panel" id="p-h2h">
+  <div class="vs">
+    <div class="side gov"><h2>Government</h2><div id="gov-slots"></div></div>
+    <div class="vs-mid">versus</div>
+    <div class="side opp"><h2>Opposition</h2><div id="opp-slots"></div></div>
+  </div>
+  <div id="verdict" class="verdict empty"></div>
+</section>
+
+<section class="panel" id="p-teams"></section>
+<section class="panel" id="p-schools"></section>
+<section class="panel" id="p-tournaments"></section>
+<section class="panel" id="p-judges"></section>
+<section class="panel" id="p-network"></section>
+</div>
+
+<dialog id="dl">
+  <div class="dl-head">
+    <div><h3 id="dl-title"></h3><div class="counts" id="dl-sub"></div></div>
+    <button class="close" onclick="document.getElementById('dl').close()"
+      aria-label="close">&times;</button>
+  </div>
+  <div class="dl-body" id="dl-body"></div>
+</dialog>
+
+<script id="bundle" type="application/json">__BUNDLE__</script>
+<script>__JS__</script>
+"""
+
+html = (BODY.replace("__CSS__", css)
+            .replace("__BUNDLE__", json.dumps(data, separators=(",", ":")))
+            .replace("__JS__", js))
+OUT.write_text(html, encoding="utf-8")
+print(f"wrote {OUT} ({OUT.stat().st_size / 1e6:.1f} MB)")
