@@ -156,6 +156,11 @@ def replay(conn: sqlite3.Connection, params: EloParams) -> dict:
                     side, round(score, 3), [p for p in mates if p != pid],
                     list(opps), round(before, 1), round(d, 1), m.n_ballots,
                     panel.get(m.match_id, []),
+                    # Opponent strength as it stood that day. Rating deltas are
+                    # dominated by how unsure the model was, so "best win" has
+                    # to mean the strongest opponent beaten, not the biggest
+                    # number - everyone starts at 1500 and swings wildly early.
+                    round(sum(rating.get(o, BASE_RATING) for o in opps) / max(len(opps), 1)),
                 ])
                 rating[pid] = before + d
                 key = (m.tourn_id, pid)
@@ -230,3 +235,52 @@ def assign_titles(conn: sqlite3.Connection) -> dict[int, str]:
     for pid, _peak, _r in eligible[:ATGM_COUNT]:
         titles[pid] = "ATGM"
     return titles
+
+
+def partnership_ratings(conn: sqlite3.Connection, params: EloParams) -> dict:
+    """Rate partnerships as entities in their own right.
+
+    A team's mean member rating answers "how good are these two people". It does
+    not answer "how good are they *together*", which is a different question:
+    partnerships have chemistry, a division of speaking roles, and time spent
+    practising as a unit. So this runs the same Elo machinery with the pair
+    itself as the competitor - a partnership starts at the base rating, earns
+    its own K decay from its own round count, and never inherits anything from
+    the individual ratings.
+
+    The two numbers disagreeing is the interesting part: a pair rated well above
+    its members has more than the sum of them.
+    """
+    matches = load_matches(conn)
+    rating: dict[tuple, float] = {}
+    games: dict[tuple, int] = {}
+    peak: dict[tuple, float] = {}
+    wins: dict[tuple, float] = {}
+    import math
+
+    def key(team):
+        return tuple(sorted(team))
+
+    def get(t):
+        return rating.get(t, BASE_RATING)
+
+    def k_for(t):
+        n = games.get(t, 0)
+        return params.k_final + (params.k_init - params.k_final) * math.exp(
+            -n / max(params.k_tau, 1e-9))
+
+    for m in matches:
+        g, o = key(m.gov), key(m.opp)
+        eg = expected(get(g), get(o), params.side_adv)
+        delta = m.gov_score - eg
+        weight = (m.n_ballots ** params.panel_exp) if params.panel_exp else 1.0
+        if m.is_elim:
+            weight *= params.elim_weight
+        rating[g] = get(g) + k_for(g) * weight * delta
+        rating[o] = get(o) - k_for(o) * weight * delta
+        for t, sc in ((g, m.gov_score), (o, 1 - m.gov_score)):
+            games[t] = games.get(t, 0) + 1
+            wins[t] = wins.get(t, 0.0) + sc
+            peak[t] = max(peak.get(t, BASE_RATING), rating[t])
+
+    return {"rating": rating, "games": games, "peak": peak, "wins": wins}

@@ -46,3 +46,27 @@
       future tournaments live on fields.mhtml, which requires a login.
 - 119 same-name debaters remain unmerged because they shared a tournament, which
       is the one signal that proves two people are distinct. Left alone on purpose.
+
+## ROUND 2 (overnight fixes)
+- [x] Team Elo rated as its own competitor, not the mean of two members;
+      a "together" column shows pair minus member-mean (median -6, range -383..+321)
+- [x] Tooltips clamped inside the viewport; graph tooltip wraps instead of overflowing
+- [x] Search: prebuilt index + debounce, was rescanning 12.5k names per keystroke
+- [x] Column widths locked (table-layout: fixed)
+- [x] Best/worst rounds ranked by the opponent's rating that day, not raw delta,
+      and the opponent's Elo at the time is shown; raw swing kept as its own sort
+- [x] Judge histogram: empty bins dropped, counts printed above bars
+- [x] Voted-for/against merged into one top-5 table with name, award, Elo and "5-4"
+- [x] Lists shortened everywhere with "show all"; judge tournaments sorted by field strength
+- [x] Rating graph: season divider lines and a labelled peak rule
+- [x] Award marks redrawn (laurel/rosette for titles, bar steps for longevity)
+- [x] Network rewritten: every debater, force-directed, area = rounds,
+      colour = rating, pan/zoom, labels on zoom
+- [x] `npdl_elo serve` runs it on localhost so the local copy carries everything
+- [x] Retuned on the corrected dataset (validation 0.63129 -> 0.63091)
+
+## STILL OPEN
+- X9b Odds for tournaments that have not happened yet - blocked, entry lists are
+      behind Tabroom's login.
+- The shareable copy is trimmed to fit 16 MB (full history for debaters with 6+
+      rounds). The localhost copy is complete.

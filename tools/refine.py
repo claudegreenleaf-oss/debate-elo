@@ -7,11 +7,12 @@ parallel guards against landing in a poor one.
 """
 import json, os, sys, time
 from concurrent.futures import ProcessPoolExecutor
-sys.path.insert(0, os.path.expanduser("~/debate-elo"))
+sys.path.insert(0, os.getcwd())
 from npdl_elo import db, evaluate
 from npdl_elo.ratings import EloParams, load_matches, load_schools, run_elo
 
-CONN = db.connect(os.path.expanduser("~/debate-elo/data/npdl.sqlite"))
+D = os.path.join(os.getcwd(), "data")
+CONN = db.connect(None)
 M = load_matches(CONN)
 SCHOOLS = load_schools(CONN)
 VAL, TEST = evaluate.split_eras(M)
@@ -32,6 +33,7 @@ SPACE = {
     "margin_weight": [0., 0.05, 0.1, 0.15, 0.2, 0.3, 0.45, 0.6],
     "judge_exp_weight": [0., 0.05, 0.1, 0.2, 0.35, 0.5],
     "judge_parli_weight": [1., 1.5, 2., 3., 5.],
+    "margin_ramp": [0., 2., 5., 10., 20.],
 }
 
 
@@ -67,7 +69,7 @@ def descend(seed, ex, rounds=6):
 
 
 if __name__ == "__main__":
-    prev = complete(json.load(open(os.path.expanduser("~/debate-elo/data/elo_params.json"))))
+    prev = complete(json.load(open("data/elo_params.json")))
     prev.setdefault("prior_kappa", 0.0); prev.setdefault("margin_weight", 0.0)
     seeds = [prev,
              {**prev, "judge_exp_weight": 0.2, "judge_parli_weight": 2.0},
@@ -88,7 +90,7 @@ if __name__ == "__main__":
     best_ll, best = results[0]
     print(f"\nbest validation log loss: {best_ll:.5f}")
     print(json.dumps(best, indent=1))
-    json.dump(best, open(os.path.expanduser("~/debate-elo/data/elo_params_v2.json"), "w"), indent=1)
+    json.dump(best, open("data/elo_params_v2.json", "w"), indent=1)
 
     print("\nAblation - what each mechanism contributes (validation):")
     for label, kw in (("full model", {}),
@@ -98,6 +100,7 @@ if __name__ == "__main__":
                       ("no partner shielding", {"mismatch_damp": 0.0}),
                       ("no panel weighting", {"panel_exp": 0.0}),
                       ("no judge experience", {"judge_exp_weight": 0.0}),
+                      ("margin from round one", {"margin_ramp": 0.0}),
                       ("judge exp, parli not favoured", {"judge_parli_weight": 1.0}),
                       ("flat K (no decay)", {"k_init": best["k_final"]})):
         ll = score({**best, **kw})

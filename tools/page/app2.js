@@ -65,14 +65,21 @@ function buildDebaters() {
 function buildTeams() {
   table('p-teams', () => teams, [
     { k: 'team', t: 'Partnership' }, { k: 'school', t: 'School' },
-    { k: 'team_elo', t: 'Team Elo', n: 1, f: t => int0(t.team_elo) },
+    { k: 'pair_elo', t: 'Pair Elo', n: 1,
+      h: 'The partnership rated as its own competitor: it starts at 1500 and earns its rating from the pair\u2019s results, inheriting nothing from either member.',
+      f: t => ranked(t.pair_elo, rankIn(teams, 'pair_elo', t.pair_elo), null) },
+    { k: 'pair_peak', t: 'Pair peak', n: 1, f: t => int0(t.pair_peak) },
+    { k: 'team_elo', t: 'Members', n: 1, h: 'Mean of the two individual ratings, for comparison.', f: t => int0(t.team_elo) },
+    { k: 'synergy', t: 'Together', n: 1,
+      h: 'Pair rating minus the mean of its members. Positive means the two are worth more together than apart.',
+      f: t => t.synergy == null ? '' : `<span class="${t.synergy >= 0 ? 'up' : 'dn'}">${signed(t.synergy)}</span>` },
     { k: 'rounds', t: 'Rounds', n: 1, f: t => int0(t.rounds) },
-    { k: 'wins', t: 'Wins', n: 1, f: t => dec1(t.wins) },
     { k: 'win_pct', t: 'Win %', n: 1, f: t => dec1(t.win_pct) },
     { k: 'seasons', t: 'Seasons' },
-  ], { sort: 'team_elo', ph: 'filter partnerships…', searchIn: ['team', 'school'],
+  ], { sort: 'pair_elo', ph: 'filter partnerships…', searchIn: ['team', 'school'],
        open: t => 'd:' + t.person_a,
-       ranges: [{ k: 'team_elo', t: 'Team Elo' }, { k: 'rounds', t: 'Rounds' }, { k: 'win_pct', t: 'Win %' }] });
+       ranges: [{ k: 'pair_elo', t: 'Pair Elo' }, { k: 'synergy', t: 'Together' },
+                { k: 'rounds', t: 'Rounds' }, { k: 'win_pct', t: 'Win %' }] });
 }
 function buildSchools() {
   table('p-schools', () => schools, [
@@ -187,93 +194,228 @@ function predict() {
     ]);
 }
 
-/* ---------------- network ---------------- */
-let netFocus = null;
+/* ---------------- network ----------------
+   Every debater in the current view, laid out by who they actually played.
+   A real force simulation on 12,000 nodes is too slow in a page like this, so
+   this runs a few hundred iterations of a cheap spring/repulsion model on a
+   grid-bucketed neighbour list, which converges to the same shape: clusters
+   are circuits that play each other, and distance is roughly how far apart two
+   debaters are in the fixture graph. Colour is rating, area is rounds played.
+*/
+const NET = { nodes: [], edges: [], zoom: 1, ox: 0, oy: 0, run: null, built: '' };
+
 function buildNetwork() {
   const el = document.getElementById('p-network');
-  el.innerHTML = `<div class="controls"><div class="slot" style="flex:1 1 300px">
-      <input type="search" id="net-q" placeholder="pick a debater to map…"><div class="ac" id="net-ac"></div></div>
-      <select id="net-depth"><option value="1">opponents</option><option value="2">opponents + theirs</option></select>
-    </div><div id="net-wrap"><canvas id="net"></canvas><div class="net-legend">
-      <span><i class="dot-win"></i>beat them</span><span><i class="dot-loss"></i>lost to them</span>
-      <span><i class="dot-both"></i>split</span></div></div><div class="count" id="net-info"></div>`;
+  el.innerHTML = `<div class="controls">
+      <div class="slot" style="flex:1 1 260px"><input type="search" id="net-q"
+        placeholder="find a debater to highlight…"><div class="ac" id="net-ac"></div></div>
+      <select id="net-min"><option value="30">30+ rounds</option><option value="15">15+ rounds</option>
+        <option value="8" selected>8+ rounds</option><option value="4">4+ rounds</option>
+        <option value="1">everyone</option></select>
+      <button class="icon" id="net-fit">fit</button>
+    </div>
+    <div id="net-wrap"><canvas id="net"></canvas>
+      <div class="net-legend"><span class="ramp"></span><span>lower rated</span>
+      <span style="margin-left:auto">higher rated</span></div>
+      <div class="net-hint">drag to pan · scroll to zoom · click a debater to open them</div>
+    </div><div class="count" id="net-info"></div>`;
   autocomplete(document.getElementById('net-q'), document.getElementById('net-ac'), d => {
-    netFocus = d.person_id; document.getElementById('net-q').value = short(d.name); drawNet();
+    NET.focus = d.person_id; document.getElementById('net-q').value = short(d.name); drawNet();
   });
-  document.getElementById('net-depth').onchange = drawNet;
-  if (netFocus) drawNet();
+  document.getElementById('net-min').onchange = () => { NET.built = ''; layoutNet(); };
+  document.getElementById('net-fit').onclick = () => { fitNet(); drawNet(); };
+  layoutNet();
 }
-function drawNet() {
-  const cv = document.getElementById('net'); if (!cv || !netFocus) return;
-  const depth = +document.getElementById('net-depth').value;
-  const wrap = cv.parentElement, W = wrap.clientWidth, H = 460;
-  cv.width = W * devicePixelRatio; cv.height = H * devicePixelRatio;
-  cv.style.width = W + 'px'; cv.style.height = H + 'px';
-  const ctx = cv.getContext('2d'); ctx.scale(devicePixelRatio, devicePixelRatio);
 
-  const edges = new Map();
-  const addFrom = pid => {
-    for (const r of (D.history[pid] || [])) {
-      if (SEASON !== 'all' && !(tourns[r[0]] && tourns[r[0]].season === +SEASON)) continue;
-      for (const o of r[5]) {
-        const k = pid + '>' + o, e = edges.get(k) || { a: pid, b: o, w: 0, l: 0 };
-        r[4] > .5 ? e.w++ : e.l++; edges.set(k, e);
+function layoutNet() {
+  const minR = +(document.getElementById('net-min') || { value: 8 }).value;
+  const key = SEASON + '|' + minR;
+  if (NET.built === key) { drawNet(); return; }
+  NET.built = key;
+  const info = document.getElementById('net-info');
+  info.textContent = 'laying out…';
+
+  const pool = currentDebaters().filter(d => (d.rounds || 0) >= minR);
+  const idx = new Map(pool.map((d, i) => [d.person_id, i]));
+  const nodes = pool.map(d => ({
+    id: d.person_id, d, r: Math.max(2, Math.sqrt(d.rounds) * 0.62),
+    x: (Math.random() - 0.5) * 900, y: (Math.random() - 0.5) * 900, vx: 0, vy: 0,
+  }));
+  const seen = new Set(), edges = [];
+  for (const d of pool) {
+    for (const row of (D.history[d.person_id] || [])) {
+      if (SEASON !== 'all' && !(tourns[row[0]] && tourns[row[0]].season === +SEASON)) continue;
+      const a = idx.get(d.person_id);
+      for (const o of row[5]) {
+        const b = idx.get(o);
+        if (b === undefined || a === b) continue;
+        const k = a < b ? a * 1e6 + b : b * 1e6 + a;
+        if (seen.has(k)) continue;
+        seen.add(k); edges.push([a, b]);
       }
     }
-  };
-  addFrom(netFocus);
-  let ring1 = [...new Set([...edges.values()].map(e => e.b))];
-  if (depth === 2) ring1.slice(0, 40).forEach(addFrom);
-
-  const nodes = new Map();
-  const push = (id, ring) => { if (!nodes.has(id)) nodes.set(id, { id, ring, x: 0, y: 0 }); };
-  push(netFocus, 0); ring1.forEach(id => push(id, 1));
-  if (depth === 2) [...edges.values()].forEach(e => { push(e.a, nodes.get(e.a)?.ring ?? 2); push(e.b, nodes.get(e.b)?.ring ?? 2); });
-
-  const list = [...nodes.values()];
-  const byRing = { 0: [], 1: [], 2: [] };
-  list.forEach(n => byRing[n.ring].push(n));
-  byRing[0].forEach(n => { n.x = W / 2; n.y = H / 2; });
-  [1, 2].forEach(ring => {
-    const arr = byRing[ring], R = ring === 1 ? Math.min(W, H) * 0.29 : Math.min(W, H) * 0.45;
-    arr.sort((a, b) => (byId.get(b.id)?.elo || 0) - (byId.get(a.id)?.elo || 0));
-    arr.forEach((n, i) => { const a = (i / Math.max(arr.length, 1)) * Math.PI * 2 - Math.PI / 2;
-      n.x = W / 2 + Math.cos(a) * R; n.y = H / 2 + Math.sin(a) * R; });
-  });
-
-  const css = getComputedStyle(document.documentElement);
-  const win = css.getPropertyValue('--good').trim(), loss = css.getPropertyValue('--bad').trim(),
-        both = css.getPropertyValue('--muted').trim(), ink = css.getPropertyValue('--ink').trim();
-  ctx.clearRect(0, 0, W, H);
-  for (const e of edges.values()) {
-    const a = nodes.get(e.a), b = nodes.get(e.b); if (!a || !b) continue;
-    ctx.strokeStyle = e.w && e.l ? both : e.w ? win : loss;
-    ctx.globalAlpha = 0.5; ctx.lineWidth = Math.min(1 + (e.w + e.l) * 0.6, 4);
-    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
   }
-  ctx.globalAlpha = 1;
-  for (const n of list) {
-    const d = byId.get(n.id); if (!d) continue;
-    const r = n.ring === 0 ? 11 : Math.max(4, Math.min(9, (d.rounds || 1) ** 0.42));
-    ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, 7);
-    ctx.fillStyle = n.ring === 0 ? css.getPropertyValue('--accent').trim() : css.getPropertyValue('--surface').trim();
-    ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = n.ring === 0 ? css.getPropertyValue('--accent').trim() : ink;
-    ctx.globalAlpha = n.ring === 0 ? 1 : .55; ctx.stroke(); ctx.globalAlpha = 1;
-    if (n.ring <= 1 && list.length < 90) {
-      ctx.fillStyle = ink; ctx.font = (n.ring ? '10px ' : '600 12px ') + css.getPropertyValue('--body');
-      ctx.textAlign = 'center';
-      ctx.fillText(short(d.name), n.x, n.y - r - 5);
+  NET.nodes = nodes; NET.edges = edges;
+
+  // Spring-embed with grid-bucketed repulsion: O(n) per step instead of O(n^2).
+  let step = 0;
+  const total = nodes.length > 4000 ? 140 : 260;
+  const CELL = 46;
+  clearInterval(NET.run);
+  NET.run = setInterval(() => {
+    for (let pass = 0; pass < 8 && step < total; pass++, step++) {
+      const k = 1 - step / total;
+      const grid = new Map();
+      for (const n of nodes) {
+        const gx = Math.round(n.x / CELL), gy = Math.round(n.y / CELL);
+        const key = gx + ',' + gy;
+        let b = grid.get(key); if (!b) { b = []; grid.set(key, b); }
+        b.push(n);
+      }
+      for (const n of nodes) {
+        const gx = Math.round(n.x / CELL), gy = Math.round(n.y / CELL);
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+          const b = grid.get((gx + dx) + ',' + (gy + dy)); if (!b) continue;
+          for (const m of b) {
+            if (m === n) continue;
+            let ddx = n.x - m.x, ddy = n.y - m.y;
+            let d2 = ddx * ddx + ddy * ddy;
+            if (d2 > CELL * CELL * 4 || d2 === 0) continue;
+            const dist = Math.sqrt(d2), want = n.r + m.r + 9;
+            if (dist < want) {
+              const f = (want - dist) / dist * 0.5;
+              n.vx += ddx * f; n.vy += ddy * f;
+            } else {
+              const f = 26 / d2;
+              n.vx += ddx * f; n.vy += ddy * f;
+            }
+          }
+        }
+      }
+      for (const [a, b] of edges) {
+        const n = nodes[a], m = nodes[b];
+        const dx = m.x - n.x, dy = m.y - n.y;
+        const dist = Math.hypot(dx, dy) || 1, want = 34;
+        const f = (dist - want) / dist * 0.012;
+        n.vx += dx * f; n.vy += dy * f; m.vx -= dx * f; m.vy -= dy * f;
+      }
+      for (const n of nodes) {
+        n.vx -= n.x * 0.0016; n.vy -= n.y * 0.0016;   // gentle pull to centre
+        n.x += n.vx * k; n.y += n.vy * k;
+        n.vx *= 0.82; n.vy *= 0.82;
+      }
+    }
+    drawNet();
+    info.textContent = step < total
+      ? `laying out ${nodes.length.toLocaleString()} debaters… ${Math.round(step / total * 100)}%`
+      : `${nodes.length.toLocaleString()} debaters, ${edges.length.toLocaleString()} pairings that met`;
+    if (step >= total) { clearInterval(NET.run); NET.run = null; fitNet(); drawNet(); }
+  }, 16);
+  fitNet();
+}
+
+function fitNet() {
+  const cv = document.getElementById('net'); if (!cv || !NET.nodes.length) return;
+  const W = cv.parentElement.clientWidth, H = 560;
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const n of NET.nodes) { x0 = Math.min(x0, n.x); x1 = Math.max(x1, n.x); y0 = Math.min(y0, n.y); y1 = Math.max(y1, n.y); }
+  NET.zoom = Math.min(W / (x1 - x0 + 80), H / (y1 - y0 + 80)) || 1;
+  NET.ox = W / 2 - ((x0 + x1) / 2) * NET.zoom;
+  NET.oy = H / 2 - ((y0 + y1) / 2) * NET.zoom;
+}
+
+function eloColour(elo, alpha) {
+  // One hue ramp from the palette: light = weaker, saturated = stronger.
+  const t = Math.max(0, Math.min(1, (elo - 1350) / 500));
+  const css = getComputedStyle(document.documentElement);
+  const h = css.getPropertyValue('--h').trim() || 152;
+  const dark = document.documentElement.getAttribute('data-theme') === 'dark'
+    || (!document.documentElement.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
+  const l = dark ? 30 + t * 45 : 78 - t * 46;
+  const sat = 12 + t * 58;
+  return `hsl(${h} ${sat}% ${l}% / ${alpha})`;
+}
+
+function drawNet() {
+  const cv = document.getElementById('net'); if (!cv || !NET.nodes.length) return;
+  const W = cv.parentElement.clientWidth, H = 560, dpr = devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const css = getComputedStyle(document.documentElement);
+  ctx.fillStyle = css.getPropertyValue('--surface').trim(); ctx.fillRect(0, 0, W, H);
+  const Z = NET.zoom, OX = NET.ox, OY = NET.oy;
+  const px = n => n.x * Z + OX, py = n => n.y * Z + OY;
+
+  ctx.strokeStyle = css.getPropertyValue('--line').trim();
+  ctx.globalAlpha = Z > 1.4 ? 0.5 : 0.16; ctx.lineWidth = Math.min(Z * 0.5, 1);
+  ctx.beginPath();
+  const skip = NET.edges.length > 60000 && Z < 1.2 ? 3 : 1;
+  for (let i = 0; i < NET.edges.length; i += skip) {
+    const a = NET.nodes[NET.edges[i][0]], b = NET.nodes[NET.edges[i][1]];
+    ctx.moveTo(px(a), py(a)); ctx.lineTo(px(b), py(b));
+  }
+  ctx.stroke(); ctx.globalAlpha = 1;
+
+  for (const n of NET.nodes) {
+    const r = Math.max(1.2, n.r * Z);
+    ctx.beginPath(); ctx.arc(px(n), py(n), r, 0, 7);
+    ctx.fillStyle = eloColour(n.d.elo, 0.95); ctx.fill();
+    if (r > 3) { ctx.lineWidth = 0.7; ctx.strokeStyle = css.getPropertyValue('--surface').trim(); ctx.stroke(); }
+  }
+  if (NET.focus != null) {
+    const n = NET.nodes.find(x => x.id === NET.focus);
+    if (n) {
+      ctx.beginPath(); ctx.arc(px(n), py(n), Math.max(n.r * Z, 6) + 4, 0, 7);
+      ctx.strokeStyle = css.getPropertyValue('--accent2').trim(); ctx.lineWidth = 2; ctx.stroke();
     }
   }
-  cv.onclick = ev => {
-    const bb = cv.getBoundingClientRect(), mx = ev.clientX - bb.left, my = ev.clientY - bb.top;
-    let hit = null, bd = 16;
-    for (const n of list) { const dd = Math.hypot(n.x - mx, n.y - my); if (dd < bd) { bd = dd; hit = n; } }
-    if (hit) openDebater(hit.id);
-  };
-  const f = byId.get(netFocus);
-  document.getElementById('net-info').textContent =
-    `${short(f.name)} — ${ring1.length} distinct opponents${depth === 2 ? `, ${list.length} people in view` : ''}. Click any node to open them.`;
+  // Labels only once zoomed in, biggest first, and never overlapping.
+  if (Z > 1.5) {
+    const placed = [];
+    ctx.font = '600 11px ' + css.getPropertyValue('--body');
+    ctx.fillStyle = css.getPropertyValue('--ink').trim(); ctx.textAlign = 'center';
+    for (const n of [...NET.nodes].sort((a, b) => b.r - a.r)) {
+      const x = px(n), y = py(n); if (x < -40 || x > W + 40 || y < -20 || y > H + 20) continue;
+      const label = short(n.d.name), wdt = label.length * 5.4;
+      if (placed.some(p => Math.abs(p.x - x) < (p.w + wdt) / 2 && Math.abs(p.y - y) < 13)) continue;
+      placed.push({ x, y, w: wdt });
+      ctx.fillText(label, x, y - Math.max(n.r * Z, 3) - 4);
+      if (placed.length > 220) break;
+    }
+  }
+  wireNetPointer(cv, W, H);
+}
+
+let NET_WIRED = false;
+function wireNetPointer(cv, W, H) {
+  if (NET_WIRED) return; NET_WIRED = true;
+  let drag = null;
+  cv.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, ox: NET.ox, oy: NET.oy, moved: 0 }; });
+  addEventListener('pointerup', e => {
+    if (drag && drag.moved < 4) {
+      const bb = cv.getBoundingClientRect(), mx = e.clientX - bb.left, my = e.clientY - bb.top;
+      let hit = null, bd = 14;
+      for (const n of NET.nodes) {
+        const d = Math.hypot(n.x * NET.zoom + NET.ox - mx, n.y * NET.zoom + NET.oy - my);
+        if (d < Math.max(n.r * NET.zoom, 4) + 3 && d < bd) { bd = d; hit = n; }
+      }
+      if (hit) openDebater(hit.id);
+    }
+    drag = null;
+  });
+  addEventListener('pointermove', e => {
+    if (!drag) return;
+    drag.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
+    NET.ox = drag.ox + (e.clientX - drag.x); NET.oy = drag.oy + (e.clientY - drag.y);
+    drawNet();
+  });
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    const bb = cv.getBoundingClientRect(), mx = e.clientX - bb.left, my = e.clientY - bb.top;
+    const f = Math.exp(-e.deltaY * 0.0016), z = Math.max(0.15, Math.min(14, NET.zoom * f));
+    NET.ox = mx - (mx - NET.ox) * (z / NET.zoom); NET.oy = my - (my - NET.oy) * (z / NET.zoom);
+    NET.zoom = z; drawNet();
+  }, { passive: false });
 }
 
 /* ---------------- front search ---------------- */
@@ -286,7 +428,8 @@ function buildSearch() {
       `<button class="res" data-i="${i}" style="--i:${Math.min(i, 18)}">${resultRow(r)}</button>`).join('');
     res.querySelectorAll('.res').forEach(b => b.onclick = () => openResult(cur[+b.dataset.i]));
   };
-  inp.addEventListener('input', run);
+  let timer = null;
+  inp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 90); });
   inp.addEventListener('keydown', e => {
     if (e.key === 'Enter') { e.preventDefault(); if (cur.length) openResult(cur[idx < 0 ? 0 : idx]); return; }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -312,7 +455,7 @@ function showTab(k) {
     ({ debaters: buildDebaters, teams: buildTeams, schools: buildSchools,
        tournaments: buildTourns, judges: buildJudges, network: buildNetwork }[k] || (() => {}))();
   }
-  if (k === 'network') drawNet();
+  if (k === 'network') layoutNet();
 }
 nav.querySelectorAll('button').forEach(b => b.onclick = () => showTab(b.dataset.k));
 

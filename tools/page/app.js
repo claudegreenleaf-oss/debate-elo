@@ -83,12 +83,14 @@ let PALETTE = store.get('palette', makePalette(152));
 applyPalette(PALETTE);
 
 /* ---------------- title badges ---------------- */
+// Laurel for the all-time tier, then a rosette that loses a ring per step
+// down. Readable at 13px and distinguishable by silhouette, not just colour.
 const TITLE_SVG = {
-  ATGM: '<path d="M8 1.2 9.9 5.4l4.6.5-3.4 3.1.9 4.5L8 11.3 4 13.5l.9-4.5L1.5 5.9l4.6-.5z"/>',
-  GM: '<path d="M2 12h12l1-7-3.5 2.5L8 3 4.5 7.5 1 5z"/>',
-  IM: '<path d="M3 13V6l5-3 5 3v7H9.5V9h-3v4z"/>',
-  FM: '<path d="M4 2h8v5a4 4 0 0 1-8 0zM6 12h4v2H6z"/>',
-  CM: '<circle cx="8" cy="8" r="5.5"/>'
+  ATGM: '<path d="M8 2.2c2.6 0 4.6 2 4.6 4.6 0 2.4-1.9 4.6-4.6 6.9C5.3 11.4 3.4 9.2 3.4 6.8 3.4 4.2 5.4 2.2 8 2.2z" fill="none" stroke-width="1.6"/><circle cx="8" cy="6.7" r="2.1"/>',
+  GM:   '<circle cx="8" cy="6.6" r="3.7" fill="none" stroke-width="1.6"/><circle cx="8" cy="6.6" r="1.7"/><path d="M5.6 10.2 4.4 14.4l3.6-1.9 3.6 1.9-1.2-4.2" fill="none" stroke-width="1.4"/>',
+  IM:   '<circle cx="8" cy="6.6" r="3.7" fill="none" stroke-width="1.6"/><path d="M5.6 10.2 4.4 14.4l3.6-1.9 3.6 1.9-1.2-4.2" fill="none" stroke-width="1.4"/>',
+  FM:   '<circle cx="8" cy="7.4" r="3.6" fill="none" stroke-width="1.7"/><circle cx="8" cy="7.4" r="1.4"/>',
+  CM:   '<circle cx="8" cy="7.6" r="3.4" fill="none" stroke-width="1.7"/>'
 };
 function badge(code) {
   if (!code) return '';
@@ -125,36 +127,54 @@ function fuzzy(q, s) {
   }
   return qi === q.length ? 200 + score - s.length * 0.1 : -1;
 }
-// Score a person on their whole name, their surname and their first name
-// separately: typing a surname should find them even though the full name
-// starts with something else.
-function nameScore(q, full) {
-  const n = short(full);
-  const parts = n.split(/\s+/).filter(Boolean);
-  let best = fuzzy(q, n);
+// Search index. Lower-casing and splitting 12,500 names on every keystroke was
+// the whole cost; doing it once here makes typing instant.
+const SEARCH = [];
+function indexEntity(kind, o, name, extra, bonus) {
+  const n = short(name || '');
+  const low = n.toLowerCase();
+  SEARCH.push({ kind, o, low, parts: low.split(/\s+/).filter(Boolean),
+                extra: (extra || '').toLowerCase(), bonus: bonus || 0 });
+}
+function buildIndex() {
+  if (SEARCH.length) return;
+  for (const d of debaters) indexEntity('debater', d, d.name, (d.school_c || d.school || '') + ' ' + (d.region || ''), 300 + (d.name_certain ? 40 : 0));
+  for (const t of teams) indexEntity('team', t, t.team, t.school, 120);
+  for (const s0 of schools) indexEntity('school', s0, s0.school, s0.region, 80);
+  for (const t of tourns) indexEntity('tournament', t, t.name, t.state, 40);
+  for (const j of judges) indexEntity('judge', j, j.name, '', 0);
+}
+function scoreLow(q, low, parts) {
+  let best = fuzzy(q, low);
   for (const p of parts) best = Math.max(best, fuzzy(q, p) - 4);
   return best;
 }
+function nameScore(q, full) {
+  const n = short(full).toLowerCase();
+  return scoreLow(q.toLowerCase(), n, n.split(/\s+/).filter(Boolean));
+}
 function searchAll(q, limit = 40) {
   if (!q || q.length < 2) return [];
+  buildIndex();
+  const ql = q.toLowerCase();
   const out = [];
-  for (const d of currentDebaters()) {
-    const s = Math.max(nameScore(q, d.name), fuzzy(q, d.school_c || d.school) - 260);
-    // A debater Tabroom actually named outranks one we could only guess at.
-    if (s > 0) out.push({ kind: 'debater',
-      score: s + 300 + (d.name_certain ? 40 : 0) + (d.rank ? 60 - Math.min(d.rank, 60) : 0), o: d });
+  for (const e of SEARCH) {
+    // Cheap reject first: if neither the name nor the extra field contains any
+    // of the query's characters in order, skip the scoring entirely.
+    let s = scoreLow(ql, e.low, e.parts);
+    if (s <= 0 && e.extra) s = fuzzy(ql, e.extra) - 260;
+    if (s <= 0) continue;
+    const rank = e.kind === 'debater' && e.o.rank ? 60 - Math.min(e.o.rank, 60) : 0;
+    out.push({ kind: e.kind, o: e.o, score: s + e.bonus + rank });
   }
-  for (const t of teams) { const s = fuzzy(q, t.team); if (s > 0) out.push({ kind: 'team', score: s + 120, o: t }); }
-  for (const s0 of schools) { const s = fuzzy(q, s0.school); if (s > 0) out.push({ kind: 'school', score: s + 80, o: s0 }); }
-  for (const t of tourns) { const s = fuzzy(q, t.name); if (s > 0) out.push({ kind: 'tournament', score: s + 40, o: t }); }
-  for (const j of judges) { const s = fuzzy(q, j.name); if (s > 0) out.push({ kind: 'judge', score: s, o: j }); }
-  return out.sort((a, b) => b.score - a.score).slice(0, limit);
+  out.sort((a, b) => b.score - a.score);
+  return out.slice(0, limit);
 }
 function resultRow(r) {
   const o = r.o;
   if (r.kind === 'debater') return `${badge(o.title)}<span class="nm k-deb">${esc(short(o.name))}</span>` +
     `<span class="meta">${esc(o.school_c || o.school || '')}${o.region ? ' · ' + esc(o.region) : ''} · ${o.elo}${o.rank ? ' · #' + o.rank : ''} · ${o.rounds}r</span>`;
-  if (r.kind === 'team') return `<span class="nm k-team">${esc(o.team)}</span><span class="meta">partnership · ${o.team_elo} · ${o.rounds}r</span>`;
+  if (r.kind === 'team') return `<span class="nm k-team">${esc(o.team)}</span><span class="meta">partnership · ${o.pair_elo} · ${o.rounds}r</span>`;
   if (r.kind === 'school') return `<span class="nm k-school">${esc(o.school)}</span><span class="meta">school · ${o.region || ''} · ${o.debaters} debaters</span>`;
   if (r.kind === 'tournament') return `<span class="nm k-tourn">${esc(o.name)}</span><span class="meta">tournament · ${String(o.date || '').slice(0, 10)} · ${o.matches} debates</span>`;
   return `<span class="nm k-judge">${esc(o.name)}</span><span class="meta">judge · ${o.ballots} ballots</span>`;
@@ -182,8 +202,24 @@ function ratingChart(rows, w = 660, h = 190) {
     `<line x1="${pad.l}" x2="${w - pad.r}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" class="grid"/>` +
     `<text x="${pad.l - 7}" y="${(Y(v) + 3.5).toFixed(1)}" class="ax" text-anchor="end">${Math.round(v)}</text>`).join('');
   const last = pts[pts.length - 1];
+  // A season boundary is where the next round belongs to a later season.
+  let breaks = '';
+  for (let i = 1; i < rows.length; i++) {
+    const a = tourns[rows[i - 1][0]], b = tourns[rows[i][0]];
+    if (a && b && b.season > a.season) {
+      const x = ((X(i - 1) + X(i)) / 2).toFixed(1);
+      breaks += `<line x1="${x}" x2="${x}" y1="${pad.t}" y2="${h - pad.b}" class="seasonline"/>` +
+        `<text x="${x}" y="${h - pad.b + 10}" class="ax" text-anchor="middle">${b.season}</text>`;
+    }
+  }
+  // Peak, called out with a rule to the edge so the number is readable.
+  const pk = pts.reduce((m, p) => p.y > m.y ? p : m, pts[0]);
+  const peak = `<line x1="${X(pk.x).toFixed(1)}" x2="${w - pad.r}" y1="${Y(pk.y).toFixed(1)}"
+      y2="${Y(pk.y).toFixed(1)}" class="peakline"/>
+    <circle cx="${X(pk.x).toFixed(1)}" cy="${Y(pk.y).toFixed(1)}" r="3.5" class="peakdot"/>
+    <text x="${w - pad.r}" y="${(Y(pk.y) - 5).toFixed(1)}" class="peaklab" text-anchor="end">peak ${Math.round(pk.y)}</text>`;
   return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Rating over time">
-    ${ticks}<path d="${area}" class="area"/><path d="${line}" class="line"/>
+    ${ticks}${breaks}<path d="${area}" class="area"/><path d="${line}" class="line"/>${peak}
     <circle cx="${X(last.x).toFixed(1)}" cy="${Y(last.y).toFixed(1)}" r="4" class="end"/>
     <rect x="${pad.l}" y="${pad.t}" width="${w - pad.l - pad.r}" height="${h - pad.t - pad.b}" fill="transparent" class="hit"/>
     <g class="cross" style="display:none"><line class="ch" y1="${pad.t}" y2="${h - pad.b}"/><circle r="4.5" class="cd"/></g>
@@ -265,7 +301,8 @@ function openDebater(id) {
     `<h4>Rating over time</h4><div class="chart-host">${ratingChart(rows)}</div>` +
     `<h4>Tournaments</h4>${brkTable(brk)}` +
     `<h4>Rounds <span class="sortbar"><button data-s="time" class="on">chronological</button>` +
-    `<button data-s="best">best</button><button data-s="worst">worst</button></span></h4>` +
+    `<button data-s="best">best wins</button><button data-s="worst">worst losses</button>` +
+    `<button data-s="swing">biggest swing</button></span></h4>` +
     `<div id="rounds"></div>` +
     (oppRows.length ? `<h4>Opponents faced</h4>${oppTable(oppRows)}` : '')
   );
@@ -291,7 +328,8 @@ function openDebater(id) {
 function roundsTable(rows) {
   if (!rows.length) return '<p class="muted">No rounds in this season.</p>';
   return `<div class="scroll"><table><thead><tr><th>Date</th><th>Tournament</th><th>Round</th>
-    <th>Side</th><th>Result</th><th>Opponents</th><th class="num">Elo</th><th class="num">±</th></tr></thead><tbody>` +
+    <th>Side</th><th>Result</th><th>Opponents</th><th class="num">Opp Elo</th>
+    <th class="num">Elo</th><th class="num">±</th></tr></thead><tbody>` +
     rows.map(r => {
       const t = tourns[r[0]] || {};
       const res = r[4] > .5 ? '<span class="w">W</span>' : r[4] < .5 ? '<span class="l">L</span>' : '<span class="s">½</span>';
@@ -302,7 +340,8 @@ function roundsTable(rows) {
         <td>${esc(r[1])}${r[2] ? ' <span class="elim">elim</span>' : ''}</td>
         <td>${r[3] ? 'Opp' : 'Gov'}</td><td>${res}${r[8] > 1 ? `<span class="bal">${r[9]}j</span>` : ''}</td>
         <td>${opps.map(o => badge(o.title) + esc(short(o.name))).join(' & ')}</td>
-        <td class="num">${Math.round(r[6] + r[7])}</td>
+        <td class="num">${int0(r[10])}</td>
+        <td class="num">${int0(r[6] + r[7])}</td>
         <td class="num ${r[7] >= 0 ? 'up' : 'dn'}">${r[7] >= 0 ? '+' : ''}${r[7]}</td></tr>`;
     }).join('') + '</tbody></table></div>';
 }

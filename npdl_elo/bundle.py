@@ -147,6 +147,8 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
         school_of[pid] = rec["short"] if rec else raw
         region_of[pid] = rec["region"] if rec else ""
 
+    byname_elo = {row[debaters["fields"].index("person_id")]:
+                  row[debaters["fields"].index("elo")] for row in debaters["rows"]}
     i_pid = debaters["fields"].index("person_id")
     i_rounds0 = debaters["fields"].index("rounds")
     debaters["fields"] += ["title", "region", "school_c", "milestone", "perf",
@@ -183,8 +185,37 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
     for pid, rows in replay["history"].items():
         history[pid] = [[t_index.get(r[0], -1), r[3], r[4], 0 if r[5] == "G" else 1,
                          r[6], r[8], round(r[9]), r[10], r[11],
-                         [j for j in r[12] if j in judge_ids]] for r in rows]
+                         [j for j in r[12] if j in judge_ids], r[13]] for r in rows]
 
+
+    # Partnerships rated in their own right, not as a mean of their members.
+    pr = enrich.partnership_ratings(conn, params)
+    team_meta = {}
+    for r in conn.execute(
+        "SELECT person_a, person_b, team, school, rounds, wins, win_pct, seasons"
+        " FROM partnerships"):
+        team_meta[(r["person_a"], r["person_b"])] = dict(r)
+    team_rows = {"fields": ["person_a", "person_b", "team", "school", "team_elo",
+                            "pair_elo", "pair_peak", "rounds", "wins", "win_pct",
+                            "seasons", "synergy"],
+                 "rows": []}
+    for pair, elo in pr["rating"].items():
+        if pr["games"].get(pair, 0) < 2 or len(pair) != 2:
+            continue
+        meta = team_meta.get(pair)
+        a, b = byname_elo.get(pair[0]), byname_elo.get(pair[1])
+        mean = (a + b) / 2 if a is not None and b is not None else None
+        team_rows["rows"].append([
+            pair[0], pair[1],
+            meta["team"] if meta else None, meta["school"] if meta else None,
+            round(mean) if mean is not None else None,
+            round(elo), round(pr["peak"].get(pair, elo)),
+            pr["games"].get(pair, 0), round(pr["wins"].get(pair, 0.0), 1),
+            round(100 * pr["wins"].get(pair, 0.0) / pr["games"][pair], 1),
+            meta["seasons"] if meta else None,
+            round(elo - mean) if mean is not None else None,
+        ])
+    team_rows["rows"].sort(key=lambda r: -r[5])
 
     # Schools, aggregated on the canonical name.
     sch = defaultdict(lambda: {"debaters": 0, "rounds": 0, "wins": 0.0,
@@ -264,10 +295,7 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
             "SELECT DISTINCT season FROM tournaments ORDER BY season DESC")],
         "debaters": debaters,
         "history": history,
-        "teams": _table(conn, """
-            SELECT person_a, person_b, team, school, team_elo, rounds, wins,
-                   win_pct, seasons
-            FROM partnerships WHERE rounds >= 3 ORDER BY team_elo DESC"""),
+        "teams": team_rows,
         "schools": {"fields": ["school", "region", "debaters", "rounds", "win_pct",
                                "avg_elo", "top5_elo", "best_elo", "titled",
                                "best_name", "best_id"],
@@ -275,7 +303,7 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
         "tournaments": tourns,
         "season_ranks": _table(conn, """
             SELECT season, person_id, rank, elo, change, rounds, win_pct
-            FROM season_ratings WHERE rounds >= 5 ORDER BY season DESC, rank"""),
+            FROM season_ratings WHERE rounds >= 3 ORDER BY season DESC, rank"""),
         "judges": {"fields": ["judge_id", "name", "ballots", "tournaments", "events",
                               "gov_rate", "elim_share", "first_season", "last_season",
                               "dissent", "panel_ballots", "generosity"],

@@ -120,16 +120,20 @@ nav button[aria-selected="true"] { color: var(--accent); border-bottom-color: va
 .k-judge { font-family: var(--body); font-size: 13.5px; font-weight: 400; color: var(--ink-soft); }
 
 /* ---- titles ---- */
-svg.t { width: 13px; height: 13px; vertical-align: -1.5px; margin-right: 4px; flex: none; }
-.t-ATGM { fill: hsl(43 78% 45%); } .t-GM { fill: hsl(43 62% 48%); }
-.t-IM { fill: var(--accent); } .t-FM { fill: var(--muted); } .t-CM { fill: var(--line); }
+svg.t { width: 14px; height: 14px; vertical-align: -2px; margin-right: 4px; flex: none;
+  stroke: currentColor; }
+.t-ATGM, .t-GM, .t-IM, .t-FM, .t-CM { fill: currentColor; }
+.t-ATGM { color: hsl(43 74% 46%); } .t-GM { color: hsl(43 58% 50%); }
+.t-IM { color: var(--accent); } .t-FM { color: var(--muted); } .t-CM { color: var(--line); }
 :root[data-theme="dark"] .t-CM, :root[data-theme="dark"] .t-FM { fill: var(--muted); }
 .q { color: var(--warn); font-weight: 600; margin-left: 3px; cursor: help; }
 
 /* ---- tables: columns hold their width, cells wrap ---- */
 .scroll { overflow-x: auto; border: 1px solid var(--line); background: var(--surface);
   border-radius: 3px; }
-table { border-collapse: collapse; width: 100%; font-size: 13px; table-layout: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; table-layout: fixed; }
+col.w-name { width: 210px; } col.w-sm { width: 74px; } col.w-md { width: 120px; }
+col.w-lg { width: 260px; } col.w-xs { width: 56px; }
 th, td { padding: 7px 11px; text-align: left; border-bottom: 1px solid var(--line-soft);
   vertical-align: top; overflow-wrap: anywhere; word-break: normal; hyphens: auto; }
 td { max-width: 260px; }
@@ -233,9 +237,13 @@ svg.chart .area { fill: var(--accent); opacity: .09; }
 svg.chart .end { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
 svg.chart .ch { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
 svg.chart .cd { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
+svg.chart .seasonline { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 4; }
+svg.chart .peakline { stroke: var(--accent2); stroke-width: 1; stroke-dasharray: 4 3; opacity: .8; }
+svg.chart .peakdot { fill: var(--accent2); }
+svg.chart .peaklab { fill: var(--accent2); font-family: var(--mono); font-size: 9.5px; }
 .tip { position: absolute; background: var(--ink); color: var(--paper); font-size: 11.5px;
-  padding: 6px 9px; border-radius: 3px; pointer-events: none; white-space: nowrap;
-  font-family: var(--mono); line-height: 1.45; z-index: 5; }
+  padding: 6px 9px; border-radius: 3px; pointer-events: none; white-space: normal;
+  max-width: 230px; font-family: var(--mono); line-height: 1.45; z-index: 5; }
 .tip[hidden] { display: none; }
 
 /* ---- info tooltips ---- */
@@ -250,7 +258,12 @@ svg.chart .cd { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
   text-align: left; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 40;
   text-transform: none; letter-spacing: 0; font-weight: 400; }
 .info:hover::after { opacity: 1; }
-th .info::after { left: auto; right: -4px; transform: none; }
+/* Keep the bubble inside the viewport: anchor it to whichever edge it is
+   nearest instead of always centring, which pushed it off-screen in the first
+   and last columns. */
+th .info::after, td .info::after { left: auto; right: -4px; transform: none; }
+.info.tip-left::after { left: -4px; right: auto; transform: none; }
+.grid .info::after { left: 0; right: auto; transform: none; }
 
 /* ---- dialog ---- */
 dialog { border: 1px solid var(--line); background: var(--surface); color: var(--ink);
@@ -289,20 +302,26 @@ dialog::backdrop { background: color-mix(in srgb, var(--ink) 55%, transparent); 
 #net-wrap { position: relative; background: var(--surface); border: 1px solid var(--line);
   border-radius: 3px; }
 #net { display: block; width: 100%; }
-.net-legend { position: absolute; left: 12px; bottom: 10px; display: flex; gap: 12px;
-  font-family: var(--mono); font-size: 10px; color: var(--muted); }
-.net-legend i { display: inline-block; width: 14px; height: 2px; vertical-align: 3px;
-  margin-right: 4px; }
-.dot-win { background: var(--good); } .dot-loss { background: var(--bad); }
-.dot-both { background: var(--muted); }
+.net-legend { position: absolute; left: 12px; right: 12px; bottom: 10px; display: flex;
+  gap: 8px; align-items: center; font-family: var(--mono); font-size: 10px; color: var(--muted);
+  pointer-events: none; }
+.net-legend .ramp { display: block; width: 90px; height: 7px; border-radius: 4px;
+  background: linear-gradient(90deg,
+    hsl(var(--h) 12% 78%), hsl(var(--h) 40% 56%), hsl(var(--h) 70% 32%)); }
+:root[data-theme="dark"] .net-legend .ramp { background: linear-gradient(90deg,
+    hsl(var(--h) 12% 30%), hsl(var(--h) 40% 52%), hsl(var(--h) 70% 75%)); }
+.net-hint { position: absolute; right: 12px; top: 10px; font-family: var(--mono);
+  font-size: 10px; color: var(--muted); pointer-events: none; }
+#net { cursor: grab; touch-action: none; }
+#net:active { cursor: grabbing; }
 
 @media (max-width: 860px) { .vs { grid-template-columns: 1fr; } .vs-mid { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---- milestone badges ---- */
-svg.m { width: 12px; height: 12px; vertical-align: -1px; margin-right: 3px; flex: none;
-  fill: var(--accent2); stroke: var(--accent2); }
+svg.m { width: 11px; height: 11px; vertical-align: -1px; margin-right: 4px; flex: none;
+  fill: var(--accent2); opacity: .85; }
 svg.m[class*="m-I"] { opacity: .75; }
 
 /* ---- numeric range filters ---- */
@@ -331,6 +350,7 @@ svg.hist { width: 100%; height: auto; display: block; }
 svg.hist .hb { fill: var(--accent); opacity: .82; }
 svg.hist .hb:hover { opacity: 1; }
 svg.hist .hx { fill: var(--muted); font-family: var(--mono); font-size: 8.5px; }
+svg.hist .hn { fill: var(--ink-soft); font-family: var(--mono); font-size: 8.5px; }
 
 /* ---- two-up charts ---- */
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -363,3 +383,8 @@ svg.hist .hx { fill: var(--muted); font-family: var(--mono); font-size: 8.5px; }
 .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px; color: var(--muted);
   margin: 10px 0 0; align-items: center; }
 .legend b { color: var(--ink); font-weight: 600; }
+
+.more { font-family: var(--mono); font-size: 10px; text-transform: uppercase; letter-spacing: .07em;
+  background: none; border: 1px solid var(--line); color: var(--muted); padding: 5px 10px;
+  border-radius: 2px; cursor: pointer; margin-top: 7px; }
+.more:hover { border-color: var(--accent); color: var(--accent); }

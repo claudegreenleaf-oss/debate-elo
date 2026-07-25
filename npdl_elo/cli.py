@@ -238,6 +238,31 @@ def cmd_publish(args):
           " FROM v_debaters ORDER BY elo DESC LIMIT 20\"")
 
 
+def cmd_serve(args):
+    """Serve the built page on localhost.
+
+    Opening a 20 MB file over file:// is fine, but a local server makes it
+    shareable on the LAN and removes any size ceiling, so the page can carry the
+    full dataset instead of a trimmed one.
+    """
+    import functools, http.server, socketserver, webbrowser
+    out = REPORTS / "debate-elo.html"
+    if not out.exists():
+        cmd_page(args)
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler,
+                                directory=str(REPORTS))
+    socketserver.TCPServer.allow_reuse_address = True
+    with socketserver.TCPServer(("", args.port), handler) as httpd:
+        url = f"http://localhost:{args.port}/debate-elo.html"
+        print(f"serving {REPORTS} at {url}\nctrl-c to stop")
+        if not args.no_open:
+            webbrowser.open(url)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\nstopped")
+
+
 def cmd_page(args):
     """Export the client-side bundle and render the standalone search page."""
     import subprocess, sys as _sys
@@ -367,6 +392,11 @@ def main(argv=None):
 
     p = sub.add_parser("page", help="build the standalone search page (one HTML file)")
     p.set_defaults(func=cmd_page)
+
+    p = sub.add_parser("serve", help="serve the page on localhost (no size limit)")
+    p.add_argument("--port", type=int, default=8777)
+    p.add_argument("--no-open", action="store_true")
+    p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("speaks", help="speaker-point dataset, cleaned and normalised")
     common(p)

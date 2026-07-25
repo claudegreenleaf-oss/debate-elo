@@ -78,18 +78,41 @@ function judgeIndex() {
 }
 
 /* ---------- histogram ---------- */
-function histogram(bins, labels, w = 420, h = 92) {
-  const max = Math.max(...bins, 1), n = bins.length;
-  const bw = w / n;
-  return `<svg class="hist" viewBox="0 0 ${w} ${h + 16}" role="img" aria-label="distribution">` +
-    bins.map((v, i) => {
-      const bh = (v / max) * h;
-      return `<rect x="${(i * bw + 1.5).toFixed(1)}" y="${(h - bh).toFixed(1)}" width="${(bw - 3).toFixed(1)}"
-        height="${bh.toFixed(1)}" rx="2" class="hb"><title>${labels[i]}: ${v}</title></rect>`;
+function histogram(bins, labels, w = 460, h = 96) {
+  // Drop empty tails so the axis spans only bins that exist, and leave room
+  // above the tallest bar for its own count.
+  let lo = 0, hi = bins.length - 1;
+  while (lo < hi && !bins[lo]) lo++;
+  while (hi > lo && !bins[hi]) hi--;
+  const b = bins.slice(lo, hi + 1), lab = labels.slice(lo, hi + 1);
+  const max = Math.max(...b, 1), n = b.length, bw = w / n, top = 14;
+  return `<svg class="hist" viewBox="0 0 ${w} ${h + top + 16}" role="img" aria-label="speaker points awarded">` +
+    b.map((v, i) => {
+      const bh = v ? Math.max((v / max) * h, 2) : 0;
+      const x = i * bw + 2, y = top + h - bh;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw - 4).toFixed(1)}"
+        height="${bh.toFixed(1)}" rx="2" class="hb"><title>${lab[i]}: ${v}</title></rect>` +
+        (v ? `<text x="${(x + (bw - 4) / 2).toFixed(1)}" y="${(y - 4).toFixed(1)}" class="hn" text-anchor="middle">${v}</text>` : '');
     }).join('') +
-    labels.map((l, i) => i % 2 ? '' :
-      `<text x="${(i * bw + bw / 2).toFixed(1)}" y="${h + 12}" class="hx" text-anchor="middle">${l}</text>`).join('') +
+    lab.map((l, i) => `<text x="${(i * bw + bw / 2).toFixed(1)}" y="${top + h + 12}" class="hx" text-anchor="middle">${l}</text>`).join('') +
     `</svg>`;
+}
+
+/* Show a handful, keep the rest one click away. Long tables buried the
+   interesting rows and made every page feel the same length. */
+let EXPAND_N = 0;
+function expandable(rows, n, render) {
+  if (rows.length <= n) return render(rows);
+  const id = 'exp' + (++EXPAND_N);
+  setTimeout(() => {
+    const b = document.getElementById(id);
+    if (b) b.onclick = () => {
+      b.closest('.expand').innerHTML = render(rows);
+      wireOpens();
+    };
+  }, 0);
+  return `<div class="expand">${render(rows.slice(0, n))}` +
+    `<button class="more" id="${id}">show all ${rows.length}</button></div>`;
 }
 
 /* ---------- school page ---------- */
@@ -115,7 +138,7 @@ function openSchool(name) {
       <div class="chart-host">${seriesChart(series, 1, 'debaters competing')}</div></div>` : '') +
     (titled.length ? `<h4>Titled debaters</h4><div class="chips">` +
       titled.slice(0, 30).map(d => `<button class="chip" data-open="d:${d.person_id}">${badge(d.title)}${esc(short(d.name))} <span>${int0(d.peak_elo)}</span></button>`).join('') + '</div>' : '') +
-    `<h4>Roster</h4>` + smallTable(roster.slice(0, 200), [
+    `<h4>Roster</h4>` + expandable(roster, 8, list => smallTable(list, [
       { t: 'Debater', f: d => nameCell(d) },
       { t: 'Elo', n: 1, f: d => int0(d.elo) },
       { t: 'Peak', n: 1, f: d => int0(d.peak_elo) },
@@ -123,7 +146,7 @@ function openSchool(name) {
       { t: 'Rounds', n: 1, f: d => int0(d.rounds) },
       { t: 'Win %', n: 1, f: d => dec1(d.win_pct) },
       { t: 'Seasons', f: d => `${d.first_season}–${String(d.last_season).slice(2)}` },
-    ], d => 'd:' + d.person_id));
+    ], d => 'd:' + d.person_id)));
   wireOpens();
 }
 function seriesChart(series, col, label, w = 340, h = 130) {
@@ -165,10 +188,25 @@ function openJudge(jid) {
     const m = (forCount.get(pid) || 0);
     (r[4] > .5 ? forCount : againstCount).set(pid, m + 1);
   }
-  const top = (map, n = 8) => [...map.entries()].map(([pid, c]) => ({ d: byId.get(pid), c }))
-    .filter(x => x.d).sort((a, b) => b.c - a.c).slice(0, n);
+  // One row per debater with both counts, so "5-4" reads as five ballots for
+  // and four against rather than appearing in two disconnected lists.
+  const merged = new Map();
+  for (const [pid, c] of forCount) merged.set(pid, { f: c, a: 0 });
+  for (const [pid, c] of againstCount) {
+    const e = merged.get(pid) || { f: 0, a: 0 }; e.a = c; merged.set(pid, e);
+  }
+  const top = (key, n = 5) => [...merged.entries()]
+    .map(([pid, v]) => ({ d: byId.get(pid), ...v }))
+    .filter(x => x.d && x[key] > 0)
+    .sort((a, b) => b[key] - a[key] || (b.f + b.a) - (a.f + a.a)).slice(0, n);
+  const ballotTable = rows => smallTable(rows, [
+    { t: 'Debater', f: x => nameCell(x.d) },
+    { t: 'School', f: x => esc(x.d.school_c || x.d.school || '') },
+    { t: 'Elo', n: 1, f: x => int0(x.d.elo) },
+    { t: 'For–against', n: 1, f: x => `${x.f}–${x.a}` },
+  ], x => 'd:' + x.d.person_id);
 
-  const swings = [...rows].sort((a, b) => Math.abs(b[1][7]) - Math.abs(a[1][7])).slice(0, 12);
+  const swings = [...rows].sort((a, b) => Math.abs(b[1][7]) - Math.abs(a[1][7])).slice(0, 5);
   const tset = new Map();
   for (const [, r] of rows) { const t = tourns[r[0]]; if (t) tset.set(t.tourn_id, t); }
   const hist = (D.judge_hist || {})[jid];
@@ -189,10 +227,8 @@ function openJudge(jid) {
     ]) +
     (hist ? `<h4>Speaker points awarded</h4><div class="chart-host">` +
       histogram(hist, ['<22', '22', '23', '24', '25', '26', '27', '28', '29', '30', '30+', '']) + '</div>' : '') +
-    (seasoned && top(forCount).length ? `<h4>Most often voted for</h4><div class="chips">` +
-      top(forCount).map(x => `<button class="chip" data-open="d:${x.d.person_id}">${badge(x.d.title)}${esc(short(x.d.name))} <span>${x.c}</span></button>`).join('') + '</div>' : '') +
-    (seasoned && top(againstCount).length ? `<h4>Most often voted against</h4><div class="chips">` +
-      top(againstCount).map(x => `<button class="chip" data-open="d:${x.d.person_id}">${badge(x.d.title)}${esc(short(x.d.name))} <span>${x.c}</span></button>`).join('') + '</div>' : '') +
+    (seasoned && top('f').length ? `<h4>Most often voted for</h4>` + ballotTable(top('f')) : '') +
+    (seasoned && top('a').length ? `<h4>Most often voted against</h4>` + ballotTable(top('a')) : '') +
     (swings.length ? `<h4>Biggest rating swings they decided</h4>` + smallTable(swings, [
       { t: 'Date', f: ([, r]) => esc(String((tourns[r[0]] || {}).date || '').slice(0, 10)) },
       { t: 'Tournament', f: ([, r]) => esc((tourns[r[0]] || {}).name || '') },
@@ -200,11 +236,14 @@ function openJudge(jid) {
       { t: 'Debater', f: ([p]) => { const d = byId.get(p); return d ? badge(d.title) + esc(short(d.name)) : ''; } },
       { t: '±', n: 1, f: ([, r]) => `<span class="${r[7] >= 0 ? 'up' : 'dn'}">${signed(r[7])}</span>` },
     ], ([p]) => 'd:' + p) : '') +
-    `<h4>Tournaments judged</h4>` + smallTable([...tset.values()].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 60), [
-      { t: 'Date', f: t => esc(String(t.date || '').slice(0, 10)) },
-      { t: 'Tournament', f: t => esc(t.name) },
-      { t: 'Season', n: 1, f: t => t.season },
-    ], t => 't:' + t.tourn_id) +
+    `<h4>Strongest tournaments judged</h4>` +
+    expandable([...tset.values()].sort((a, b) => (b.field_top || 0) - (a.field_top || 0)), 5, list =>
+      smallTable(list, [
+        { t: 'Date', f: t => esc(String(t.date || '').slice(0, 10)) },
+        { t: 'Tournament', f: t => esc(t.name) },
+        { t: 'Top field', n: 1, f: t => int0(t.field_top) },
+        { t: 'Season', n: 1, f: t => t.season },
+      ], t => 't:' + t.tourn_id)) +
     (seasoned ? '' : `<p class="muted small">Some breakdowns are hidden until a judge has 20 ballots — below that they are noise.</p>`) +
     `<p class="muted small">Paradigms are not shown: Tabroom keeps them behind a login.</p>`);
   wireOpens();
@@ -241,16 +280,16 @@ function openTourn(tid) {
       ['Broke', int0(perf.filter(p => p.elim).length), 'reached elims'],
     ]) +
     `<h4>Explore a team's rounds</h4><div class="slot tsearch"><input type="search" id="tq" placeholder="search a debater at this tournament…"><div class="ac" id="tac"></div></div><div id="tteam"></div>` +
-    `<h4>Biggest rating gains</h4>` + swingTable(swings.slice(0, 10)) +
-    `<h4>Biggest rating losses</h4>` + swingTable(swings.slice(-10).reverse()) +
+    `<h4>Biggest rating gains</h4>` + swingTable(swings.slice(0, 5)) +
+    `<h4>Biggest rating losses</h4>` + swingTable(swings.slice(-5).reverse()) +
     (elims.length ? `<h4>Elimination rounds${tip("Upsets — where the lower-rated team won — are marked.")}</h4>${bracket(elims)}` : '') +
-    `<h4>All performances</h4>` + smallTable(perf.slice(0, 200), [
+    `<h4>All performances</h4>` + expandable(perf, 10, list => smallTable(list, [
       { t: 'Debater', f: p => nameCell(p.d) },
       { t: 'School', f: p => esc(p.d.school_c || p.d.school || '') },
       { t: 'Record', n: 1, f: p => `${dec1(p.w)}–${dec1(p.n - p.w)}` },
       { t: 'Result', f: p => p.elim ? `<span class="broke">${p.lastElimWon ? 'won the final round' : 'elims'}</span>` : 'prelims' },
       { t: 'Elo', n: 1, f: p => int0(p.d.elo) },
-    ], p => 'd:' + p.d.person_id));
+    ], p => 'd:' + p.d.person_id)));
 
   const entrants = [...new Set(rounds.map(([p]) => p))].map(p => byId.get(p)).filter(Boolean);
   const inp = document.getElementById('tq'), ac = document.getElementById('tac');
