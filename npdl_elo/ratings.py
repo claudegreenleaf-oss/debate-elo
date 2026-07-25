@@ -52,6 +52,12 @@ import math
 import sqlite3
 from dataclasses import dataclass, field, replace
 
+def _date(s: str):
+    """YYYY-MM-DD to a date, without pulling datetime into the hot loop twice."""
+    import datetime
+    return datetime.date(int(s[0:4]), int(s[5:7]), int(s[8:10]))
+
+
 BASE_RATING = 1500.0
 SCALE = 400.0
 
@@ -74,6 +80,16 @@ class EloParams:
                                 # The NSD/DebateDrills rankings weight rounds by
                                 # tournament prestige; this is the testable
                                 # version of that idea - 0 leaves it off.
+    time_k: float = 0.0         # K grows with the gap since a debater's last round:
+                                # multiplier (1 + days/30) ** time_k, capped by
+                                # time_cap. 0 disables it. season_carry is a
+                                # discrete stand-in for the same idea - a debater
+                                # who missed one weekend and one who missed eight
+                                # months are otherwise treated identically, then
+                                # both adjusted at an arbitrary calendar date.
+    time_cap: float = 3.0       # ceiling on that multiplier, so a debater
+                                # returning after two years is uncertain, not
+                                # unbounded
     prior_kappa: float = 0.0    # Hierarchical shrinkage toward a debater's
                                 # school mean, in pseudo-rounds. A debater with
                                 # n rounds is predicted at
@@ -322,6 +338,7 @@ class EloState:
     params: EloParams
     rating: dict[int, float] = field(default_factory=dict)
     games: dict[int, int] = field(default_factory=dict)
+    last_day: dict[int, str] = field(default_factory=dict)
     wins: dict[int, float] = field(default_factory=dict)
     peak: dict[int, float] = field(default_factory=dict)
     last_season: int | None = None
@@ -342,10 +359,32 @@ class EloState:
     def get(self, pid: int) -> float:
         return self.rating.get(pid, BASE_RATING)
 
-    def k_for(self, pid: int) -> float:
+    def k_for(self, pid: int, today: str | None = None) -> float:
         p = self.params
         n = self.games.get(pid, 0)
-        return p.k_final + (p.k_init - p.k_final) * math.exp(-n / max(p.k_tau, 1e-9))
+        k = p.k_final + (p.k_init - p.k_final) * math.exp(-n / max(p.k_tau, 1e-9))
+        if p.time_k and today:
+            k *= self.rust_mult(pid, today)
+        return k
+
+    def rust_mult(self, pid: int, today: str) -> float:
+        """How much less we should trust a rating that has been sitting idle.
+
+        Elapsed days, not rounds: someone back after a summer is genuinely less
+        known than someone who debated last weekend, and a rating system with no
+        clock cannot say so.
+        """
+        p = self.params
+        prev = self.last_day.get(pid)
+        if not prev:
+            return 1.0
+        try:
+            a = _date(prev)
+            b = _date(today)
+        except Exception:
+            return 1.0
+        days = max((b - a).days, 0)
+        return min((1.0 + days / 30.0) ** p.time_k, p.time_cap)
 
     def _roll_season(self, season: int) -> None:
         if self.last_season is None:
@@ -494,16 +533,17 @@ def run_elo(
         # most of the learning while the established partner (small K) barely
         # shifts. Mismatch damping further shields whoever is carrying.
         for pid, cw in zip(m.gov, credit_weights(gov_ratings, params.mismatch_damp)):
-            d = state.k_for(pid) * weight * cw * delta
+            d = state.k_for(pid, m.date[:10]) * weight * cw * delta
             state.rating[pid] = state.get(pid) + d
             bump(pid, d)
         for pid, cw in zip(m.opp, credit_weights(opp_ratings, params.mismatch_damp)):
-            d = -state.k_for(pid) * weight * cw * delta
+            d = -state.k_for(pid, m.date[:10]) * weight * cw * delta
             state.rating[pid] = state.get(pid) + d
             bump(pid, d)
 
         for pid in m.gov + m.opp:
             state.games[pid] = state.games.get(pid, 0) + 1
+            state.last_day[pid] = m.date[:10]
             state.peak[pid] = max(state.peak.get(pid, BASE_RATING), state.rating[pid])
             key = (m.season, pid)
             state.season_games[key] = state.season_games.get(key, 0) + 1
