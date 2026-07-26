@@ -8,7 +8,7 @@ import random
 
 import pytest
 
-from npdl_elo import bundle, db, publish, report
+from npdl_elo import bundle, db, enrich, publish, report
 from npdl_elo.ratings import BASE_RATING, EloParams, Match, load_matches, run_elo
 
 
@@ -305,6 +305,46 @@ def test_every_run_elo_call_passes_the_full_parameter_set():
 
 
 # --- prelim / elim split -----------------------------------------------------
+
+def test_bundle_depends_on_the_engine_emitting_its_own_round_records(conn):
+    """bundle.py reads enrich.replay's rows positionally, and that is only safe
+    because the engine emits a RoundRecord per debater per round: index 14 is
+    the match id, and 9/10 are DISPLAY ratings rather than the raw ones.
+
+    Reverting run_elo(record_rounds=True) would otherwise surface as an
+    IndexError three modules away, or - worse - silently, with the shipped
+    histories quietly going back to raw ratings and no longer matching the
+    rating printed above them. This is the tripwire.
+    """
+    populated(conn)
+    publish.publish(conn, EloParams())
+    replay = enrich.replay(conn, EloParams())
+
+    rows = next(iter(replay["history"].values()))
+    assert len(rows[0]) > bundle.REPLAY_MATCH_ID, (
+        f"replay row has {len(rows[0])} fields; bundle.py needs a match id at"
+        f" index {bundle.REPLAY_MATCH_ID}, from ratings.RoundRecord.match_id")
+
+    real = {m.match_id for m in load_matches(conn)}
+    seen = {r[bundle.REPLAY_MATCH_ID] for rs in replay["history"].values()
+            for r in rs}
+    assert seen <= real, "row[14] is not a match id"
+
+    # Rows 9/10 must be the display rating, not the raw one: a debater's last
+    # round has to land exactly on what the leaderboard publishes. The fixture
+    # is one season, so no between-season carry complicates the sum.
+    published = dict(conn.execute("SELECT person_id, elo FROM debater_ratings"))
+    for pid, rs in replay["history"].items():
+        last = rs[-1]
+        assert (last[bundle.REPLAY_BEFORE] + last[bundle.REPLAY_DELTA]
+                == pytest.approx(published[pid], abs=0.11)), (
+            "replay rows 9/10 are not display ratings - the history would not"
+            " reconcile with the published rating")
+
+    # And the guard fires with an explanation rather than an IndexError.
+    with pytest.raises(RuntimeError, match="record_rounds"):
+        bundle._check_replay_contract({"history": {1: [[0] * 14]}})
+
 
 def test_break_label_rounds_partial_breaks_up():
     assert publish.break_label(1) == "final"

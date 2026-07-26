@@ -21,9 +21,43 @@ from collections import defaultdict
 
 from . import enrich
 from .config import DATA
-from .ratings import BASE_RATING, EloParams, expected
+from .ratings import EloParams
 
 BUNDLE_PATH = DATA / "bundle.json"
+
+
+# enrich.replay's per-round row is positional, and this module depends on three
+# of its fields by index. All three exist because the engine emits a
+# ratings.RoundRecord per debater per round (run_elo(record_rounds=True)) and
+# replay reports it rather than re-deriving anything. Before that, replay kept
+# its own simplified copy of the rating arithmetic: rows 9 and 10 were raw
+# ratings rather than the display ones the leaderboard publishes, and there was
+# no match id on the row at all - the pairing had to be recovered by walking the
+# match list in the same order and hoping it still lined up.
+#
+# So this is a hard dependency, not a convenience. If it is ever reverted, the
+# failure must be a sentence naming the cause rather than an IndexError three
+# modules away, or a silent regression to raw ratings - which is worse, because
+# the histories would still render and just stop matching the rating above them.
+REPLAY_MATCH_ID = 14   # RoundRecord.match_id
+REPLAY_BEFORE = 9      # RoundRecord.shown_before - a DISPLAY rating
+REPLAY_DELTA = 10      # shown_after - shown_before
+
+
+def _check_replay_contract(replay: dict) -> None:
+    rows = next((r for r in replay["history"].values() if r), None)
+    if rows is None:
+        return
+    row = rows[0]
+    if len(row) <= REPLAY_MATCH_ID or not isinstance(row[REPLAY_MATCH_ID], int):
+        raise RuntimeError(
+            "enrich.replay no longer emits a match id at row index"
+            f" {REPLAY_MATCH_ID} (row has {len(row)} fields). bundle.py needs"
+            " it, and needs rows 9/10 to be display ratings. Both come from"
+            " run_elo(record_rounds=True) and ratings.RoundRecord - if that has"
+            " been reverted, restore it rather than re-deriving the pairing"
+            " here, or the shipped histories will stop matching the published"
+            " ratings.")
 
 
 def _se_fit(conn: sqlite3.Connection) -> dict:
@@ -138,6 +172,7 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
 
 
     replay = enrich.replay(conn, params)
+    _check_replay_contract(replay)
     titles = enrich.assign_titles(conn)
     canon = enrich.canonical_schools(conn)
     stats = _stats(conn)
@@ -156,42 +191,19 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
     i_pid = debaters["fields"].index("person_id")
     i_rounds0 = debaters["fields"].index("rounds")
 
-    # Performance rating: the rating that would exactly explain this record
-    # against these opponents, solved by bisection on the Elo expectation.
-    # Solved here rather than in replay so it is against the PUBLISHED opponent
-    # ratings, which is what the number is read next to.
-    #
-    # `sos` is not taken from replay at all: its version averaged each
-    # opponent's FINAL rating, so a schedule looked strong because the people on
-    # it got good later. debater_ratings.sos is the causal one, averaged at the
-    # rating each opponent carried into the round.
-    perf = {}
-    for pid, rows in replay["history"].items():
-        opps, score = [], 0.0
-        for r in rows:
-            for o in r[8]:
-                opps.append(byname_elo.get(o, BASE_RATING))
-            score += r[6] * max(len(r[8]), 1)
-        if not opps:
-            continue
-        target = score / len(opps)
-        lo, hi = 600.0, 2600.0
-        for _ in range(40):
-            mid = (lo + hi) / 2
-            got = sum(expected(mid, o, params.side_adv) for o in opps) / len(opps)
-            if got < target:
-                lo = mid
-            else:
-                hi = mid
-        perf[pid] = round((lo + hi) / 2)
-
+    # `perf` and `sos` both come from replay, which now derives them from the
+    # engine's own state: perf is solved against published opponent ratings and
+    # sos is the causal accumulator - the mean rating each opponent CARRIED INTO
+    # the round, not what they finished their careers on. This module used to
+    # recompute both to work around replay having its own arithmetic; it no
+    # longer does, so there is one copy of each.
     debaters["fields"] += ["title", "region", "school_c", "milestone", "perf",
                            "form"]
     for row in debaters["rows"]:
         pid = row[i_pid]
         row += [titles.get(pid), region_of.get(pid, ""), school_of.get(pid, ""),
                 enrich.milestone(row[i_rounds0] or 0),
-                perf.get(pid), replay["form"].get(pid)]
+                replay["perf"].get(pid), replay["form"].get(pid)]
 
     # Tournaments, indexed so round history can reference them by position.
     tourns = _table(conn, """
@@ -207,7 +219,7 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
     for pid, rows in replay["history"].items():
         for r in rows:                      # chronological, so the first row at
             if pid not in field[r[0]]:      # a tournament is their arrival
-                field[r[0]][pid] = r[9]
+                field[r[0]][pid] = r[REPLAY_BEFORE]
     tourns["fields"] += ["field_elo", "field_top"]
     for row in tourns["rows"]:
         v = sorted(field.get(row[0], {}).values(), reverse=True)
@@ -226,8 +238,8 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
     history = {}
     for pid, rows in replay["history"].items():
         history[pid] = [[t_index.get(r[0], -1), r[3], r[4],
-                         0 if r[5] == "G" else 1, r[6], r[8], round(r[9]),
-                         r[10], r[11],
+                         0 if r[5] == "G" else 1, r[6], r[8],
+                         round(r[REPLAY_BEFORE]), r[REPLAY_DELTA], r[11],
                          [j for j in r[12] if j in judge_ids], r[13]]
                         for r in rows]
 
@@ -346,8 +358,8 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
             # Matches with a roster on both sides - the ones every rating,
             # record and round count on the site is actually built from. The
             # rest are byes and rounds Tabroom never published an entry for.
-            "matches_rated": len({r[14] for rows in replay["history"].values()
-                                  for r in rows}),
+            "matches_rated": len({r[REPLAY_MATCH_ID] for rows
+                                  in replay["history"].values() for r in rows}),
             "seasons": conn.execute(
                 "SELECT COUNT(DISTINCT season) FROM tournaments").fetchone()[0],
             "ranked": total,

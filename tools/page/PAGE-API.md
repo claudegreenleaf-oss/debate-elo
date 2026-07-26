@@ -174,10 +174,30 @@ at forty-plus. An experienced debater's rating ranges over a far wider band,
 while a newcomer's is pinned near the base rating and barely moves — so the
 veteran's number is less *precise* in points even though more of it is real.
 
-**`elo_rel` is the figure that improves with experience** — 0.32 at one round
-rising to about 0.62 — because it is scale-free. The two are one measurement in
-two units, `elo_se = sd_group x sqrt(1 - elo_rel)`, and the group spread is
-what makes them move in opposite directions.
+**`elo_rel` improves with experience — but not monotonically, and this is the
+part everyone gets wrong.** It PEAKS around twenty rounds and falls away on
+both sides. Measured, by rounds per half:
+
+| rounds/half | 1 | 3 | 7 | 11 | 17 | 25 | 37 | 55 | 91 |
+|---|---|---|---|---|---|---|---|---|---|
+| `elo_rel` | 0.32 | 0.50 | 0.55 | 0.61 | **0.62** | 0.57 | 0.52 | 0.43 | 0.53 |
+
+Do not assume it keeps climbing. A 250-round career's rating is *not* better
+established than a 40-round one's — it is slightly less so.
+
+**Why, and what the site therefore has to say.** Elo is an exponentially
+weighted filter, not an average. With `k_final` at 32 the rating reflects
+roughly a trailing window of rounds, so rounds beyond that window do not
+accumulate into precision, and across four years the two halves are sampling a
+genuinely moving quantity. It does not converge because it is not estimating a
+fixed thing. That is by design — responsiveness is worth more here than a
+convergence property the rating was never meant to have — but it means **`elo`
+is current form over a trailing window, not a verdict on a career**, and the
+page should say so wherever the number is presented as an all-time standing.
+
+(Tested, not assumed: dropping `season_carry` to 0.90 and `k_final` to 12 lifts
+the tail from 0.43 to 0.48 but never straightens the curve. Carry contributes;
+the filter is the cause.)
 
 So: use `elo_se` for a +/- printed beside a rating ("this number is good to
 about +/-90"), and `elo_rel` for anything that ranks or gates on trust ("how
@@ -280,3 +300,16 @@ than writing the hash itself.
 
 **Feedback** lives behind `FEEDBACK_TARGET` at the top of `app8.js` — one
 constant, with a comment on swapping the GitHub-issue URL for a POST endpoint.
+
+**The trajectory chains within a season, not across one.** `r[6] + r[7]` is the
+rating after that round, and the next round in the same season starts exactly
+there. At a season boundary the between-season regression moves the rating
+*outside any round*, so `r[6]` of the first round of a new season will not equal
+the previous round's end. Draw the line from `r[6]` per round; do **not** build a
+trajectory by summing `r[7]` from a starting rating. It drifts twice over: by the
+accumulated carry (largest single boundary on the current data is 130 points),
+and by display rounding — `r[6]` ships as a whole number and `r[7]` to one
+decimal, so `r[6] + r[7]` can sit up to 1.1 away from the next round's `r[6]`
+(84 of 184k consecutive rounds do), and summing compounds that.
+`tools/verify_numbers.py` asserts the within-season chaining to exactly that
+rounding budget and reports the largest boundary jump.

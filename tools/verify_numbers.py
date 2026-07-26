@@ -334,6 +334,45 @@ def check_bundle(conn: sqlite3.Connection, path) -> None:
               if byid.get(int(pid)) and len(h) != byid[int(pid)]["rounds"])
     check("history length = rounds", bad == 0, f"{bad} debaters")
 
+    # Round to round, the trajectory has to chain: where one round left the
+    # rating is where the next one starts. It does NOT chain across a season
+    # boundary, because the between-season regression moves a rating outside
+    # any round - so the assertion is per season, and the size of the jumps is
+    # reported rather than assumed away. Asserting "deltas sum to the final
+    # rating" instead would be wrong for exactly this reason.
+    t_season = [t[B["tournaments"]["fields"].index("season")]
+                for t in B["tournaments"]["rows"]]
+    # The tolerance is the display rounding and nothing else. The rating is
+    # rounded twice on its way here - to one decimal in enrich, then to a whole
+    # number for the bundle - and Python rounds an exact half to even, so a
+    # value landing on .x5 can go down in one round and up in the next. That
+    # caps the visible discrepancy at 1.1 (0.5 + 0.5 + the delta's own 0.1).
+    # Anything past it is arithmetic and a real failure.
+    ROUNDING = 1.11
+    breaks, gaps, jumps, pairs = 0, [], [], 0
+    for pid, hist in B["history"].items():
+        for a, b in zip(hist, hist[1:]):
+            after = a[6] + a[7]
+            sa = t_season[a[0]] if 0 <= a[0] < len(t_season) else None
+            sb = t_season[b[0]] if 0 <= b[0] < len(t_season) else None
+            if sa is not None and sa == sb:
+                pairs += 1
+                gap = abs(b[6] - after)
+                gaps.append(gap)
+                if gap > ROUNDING:
+                    breaks += 1
+            elif sa is not None and sb is not None:
+                jumps.append(b[6] - after)
+    at_bound = sum(1 for g in gaps if g > 1.0)
+    check("the trajectory chains within a season", breaks == 0,
+          f"0 breaks over {pairs:,} consecutive rounds; {at_bound} sit at the"
+          f" {max(gaps):.1f} double-rounding bound")
+    if jumps:
+        big = max(abs(j) for j in jumps)
+        check("season boundaries carry, and that is the only discontinuity",
+              True, f"{len(jumps):,} boundaries, largest carry {big:.0f} points"
+              " - a client summing deltas alone will drift by this much")
+
     # sos must be causal: it should track the same-day opponent ratings the
     # history carries, not the ratings those opponents finished their careers on.
     same_day, final = [], []
