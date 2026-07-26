@@ -21,8 +21,7 @@ from collections import defaultdict
 
 from . import enrich
 from .config import DATA
-from .ratings import (BASE_RATING, EloParams, expected, load_leagues,
-                      load_matches, load_schools, load_speaks, run_elo)
+from .ratings import BASE_RATING, EloParams, expected
 
 BUNDLE_PATH = DATA / "bundle.json"
 
@@ -45,54 +44,6 @@ def _table(conn: sqlite3.Connection, sql: str) -> dict:
     cur = conn.execute(sql)
     fields = [d[0] for d in cur.description]
     return {"fields": fields, "rows": [list(r) for r in cur]}
-
-
-def _engine_rounds(conn: sqlite3.Connection, params: EloParams, matches) -> dict:
-    """``(match_id, person) -> (rating before the round, rating after it)``.
-
-    The shipped round history is assembled by ``enrich.replay``, which is a
-    second, simplified copy of the rating arithmetic: no speaker-point fusion,
-    no league term, no between-season regression, no result clamp. Its numbers
-    therefore do not add up to the rating published beside them - on the real
-    database the end of a debater's history missed their own published rating
-    by 33 points at the median and 298 at the worst.
-
-    So the trajectory the site draws comes from the engine itself.
-    ``on_predict`` fires immediately before each update, which is the one
-    moment the pre-round rating is observable, and ``record_history`` supplies
-    the post-round one. Both are ``display`` values, the same fused number the
-    leaderboard shows.
-    """
-    before: dict[tuple[int, int], float] = {}
-
-    def hook(m, gov_ratings, opp_ratings, state, lg):
-        for pid in m.gov + m.opp:
-            before[(m.match_id, pid)] = state.display(pid)
-
-    state, _ = run_elo(matches, params, record_history=True,
-                       schools=load_schools(conn), leagues=load_leagues(conn),
-                       speaks=load_speaks(conn), on_predict=hook)
-    out: dict[tuple[int, int], tuple[float, float]] = {}
-    for _date, mid, gov, opp, _exp, _actual, after in state.history:
-        for pid, end in zip(gov + opp, after):
-            start = before.get((mid, pid))
-            if start is not None:
-                out[(mid, pid)] = (start, end)
-    return out
-
-
-def _match_order(matches) -> dict[int, list]:
-    """person -> the match ids they appeared in, in the order the engine saw them.
-
-    ``enrich.replay`` walks the same list in the same order, so this lines its
-    per-debater history up with the engine's own numbers without needing the
-    replay rows to carry a match id.
-    """
-    seq: dict[int, list] = defaultdict(list)
-    for m in matches:
-        for pid in m.gov + m.opp:
-            seq[pid].append(m.match_id)
-    return seq
 
 
 def _stats(conn: sqlite3.Connection) -> dict:
@@ -160,9 +111,6 @@ def _stats(conn: sqlite3.Connection) -> dict:
 
 
 def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> dict:
-    # Loaded once and passed down: load_matches spends two minutes attaching
-    # judge experience, and this used to be paid for on every caller.
-    matches = load_matches(conn)
     debaters = _table(conn, f"""
         SELECT r.person_id, r.name, r.school, r.elo, r.peak_elo, r.glicko2,
                r.glicko2_rd, r.rounds, r.wins, r.win_pct, r.first_season,
@@ -210,14 +158,13 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
 
     # Performance rating: the rating that would exactly explain this record
     # against these opponents, solved by bisection on the Elo expectation.
-    # Solved against the PUBLISHED opponent ratings - replay solves against its
-    # own simplified engine's numbers, which leaves perf on a different scale
-    # from the elo printed next to it.
+    # Solved here rather than in replay so it is against the PUBLISHED opponent
+    # ratings, which is what the number is read next to.
     #
-    # `sos` is no longer taken from replay either: it averaged each opponent's
-    # FINAL rating, so a schedule looked strong because the people on it got
-    # good later. debater_ratings.sos is the causal one, averaged at the rating
-    # each opponent carried into the round.
+    # `sos` is not taken from replay at all: its version averaged each
+    # opponent's FINAL rating, so a schedule looked strong because the people on
+    # it got good later. debater_ratings.sos is the causal one, averaged at the
+    # rating each opponent carried into the round.
     perf = {}
     for pid, rows in replay["history"].items():
         opps, score = [], 0.0
@@ -246,12 +193,6 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
                 enrich.milestone(row[i_rounds0] or 0),
                 perf.get(pid), replay["form"].get(pid)]
 
-    # Every rating the history shows comes from the engine, not from replay's
-    # simplified arithmetic, so a debater's last round lands exactly on their
-    # published rating.
-    engine = _engine_rounds(conn, params, matches)
-    order = _match_order(matches)
-
     # Tournaments, indexed so round history can reference them by position.
     tourns = _table(conn, """
         SELECT tourn_id, name, season, date, state, events, matches, debaters
@@ -263,11 +204,10 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
     # precisely the strongest entries - so a tournament with a long elimination
     # bracket read as a stronger field than it actually was.
     field: dict[int, dict[int, float]] = defaultdict(dict)
-    for m in matches:
-        for pid in m.gov + m.opp:
-            seen = engine.get((m.match_id, pid))
-            if seen is not None and pid not in field[m.tourn_id]:
-                field[m.tourn_id][pid] = seen[0]
+    for pid, rows in replay["history"].items():
+        for r in rows:                      # chronological, so the first row at
+            if pid not in field[r[0]]:      # a tournament is their arrival
+                field[r[0]][pid] = r[9]
     tourns["fields"] += ["field_elo", "field_top"]
     for row in tourns["rows"]:
         v = sorted(field.get(row[0], {}).values(), reverse=True)
@@ -278,27 +218,18 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
     # ratings rounded, because this is the largest single thing we ship.
     # Only judges with their own page are worth naming on a round, and a
     # rating is displayed to the nearest point anyway.
+    # The ratings here are the engine's own: enrich.replay now asks run_elo for
+    # its per-round record rather than keeping a second copy of the arithmetic,
+    # so a debater's last round lands on their published rating by construction
+    # and this module does not need to recompute anything to check it.
     judge_ids = {j["jid"] for j in stats["judges"]}
     history = {}
     for pid, rows in replay["history"].items():
-        ids = order.get(pid, [])
-        # replay walks the same match list in the same order, so its rows line
-        # up one for one; if that ever stops being true, fall back to its own
-        # numbers rather than pairing a round with the wrong match.
-        aligned = ids if len(ids) == len(rows) else [None] * len(rows)
-        out = []
-        for r, mid in zip(rows, aligned):
-            seen = engine.get((mid, pid)) if mid is not None else None
-            if seen is None:
-                start, delta, opp_mean = r[9], r[10], r[13]
-            else:
-                start, delta = seen[0], seen[1] - seen[0]
-                faced = [engine[(mid, o)][0] for o in r[8] if (mid, o) in engine]
-                opp_mean = (round(sum(faced) / len(faced)) if faced else r[13])
-            out.append([t_index.get(r[0], -1), r[3], r[4], 0 if r[5] == "G" else 1,
-                        r[6], r[8], round(start), round(delta, 1), r[11],
-                        [j for j in r[12] if j in judge_ids], round(opp_mean)])
-        history[pid] = out
+        history[pid] = [[t_index.get(r[0], -1), r[3], r[4],
+                         0 if r[5] == "G" else 1, r[6], r[8], round(r[9]),
+                         r[10], r[11],
+                         [j for j in r[12] if j in judge_ids], r[13]]
+                        for r in rows]
 
 
     # Partnerships rated in their own right, not as a mean of their members.
@@ -415,7 +346,8 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
             # Matches with a roster on both sides - the ones every rating,
             # record and round count on the site is actually built from. The
             # rest are byes and rounds Tabroom never published an entry for.
-            "matches_rated": len(matches),
+            "matches_rated": len({r[14] for rows in replay["history"].values()
+                                  for r in rows}),
             "seasons": conn.execute(
                 "SELECT COUNT(DISTINCT season) FROM tournaments").fetchone()[0],
             "ranked": total,

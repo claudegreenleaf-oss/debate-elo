@@ -289,17 +289,19 @@ def test_every_run_elo_call_passes_the_full_parameter_set():
     """A parameter that sits in elo_params.json but never reaches the engine is
     inert, and that has shipped twice - once for the league term, once for the
     speaker fusion. A missing keyword is the whole failure mode."""
+    seen = 0
     for module in (publish, report, bundle):
         tree = ast.parse(pathlib.Path(module.__file__).read_text())
         calls = [n for n in ast.walk(tree)
                  if isinstance(n, ast.Call)
                  and getattr(n.func, "id", None) == "run_elo"]
-        assert calls, f"{module.__name__} no longer calls run_elo"
+        seen += len(calls)
         for call in calls:
             passed = {k.arg for k in call.keywords}
             missing = {"speaks", "schools", "leagues"} - passed
             assert not missing, (
                 f"{module.__name__}:{call.lineno} run_elo missing {sorted(missing)}")
+    assert seen, "no run_elo call sites found at all - has the engine moved?"
 
 
 # --- prelim / elim split -----------------------------------------------------
