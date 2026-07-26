@@ -27,18 +27,37 @@
 
   /* Locate the columns of a pairing table by reading its header. Returns null
      when this does not look like a pairing table at all. */
+  const KNOWN = [[/^room/, 'room'], [/^judg/, 'judge'], [/^flight/, 'flight'],
+                 [/^onl/, 'online'], [/^time/, 'time'], [/^start/, 'time']];
+
   function columns(table) {
     const head = table.querySelector('thead tr');
     if (!head) return null;
     const cells = Array.from(head.querySelectorAll('th, td'));
     const out = { gov: -1, opp: -1, room: -1, judge: -1 };
+    const unnamed = [];
     cells.forEach((c, i) => {
       const t = text(c).toLowerCase();
       const side = SIDE_HEADS[t];
-      if (side && out[side] < 0) out[side] = i;
-      else if (/^room/.test(t) && out.room < 0) out.room = i;
-      else if (/^judg/.test(t) && out.judge < 0) out.judge = i;
+      if (side && out[side] < 0) { out[side] = i; return; }
+      const known = KNOWN.find(([re]) => re.test(t));
+      if (known) {
+        if (out[known[1]] === undefined || out[known[1]] < 0) out[known[1]] = i;
+        return;
+      }
+      if (!t) unnamed.push(i);          // a blank header, not an unknown one
     });
+
+    /* Real NPDL pairings leave the two side columns unlabelled - their header
+       row reads Room / (blank) / (blank) / Judging. Falling back to position
+       when exactly two blank headers remain is what makes those pages work,
+       and it stays conservative: any other number of blanks is refused rather
+       than guessed at. */
+    if (out.gov < 0 && out.opp < 0 && unnamed.length === 2) {
+      out.gov = unnamed[0];
+      out.opp = unnamed[1];
+      out.inferred = true;
+    }
     return out.gov >= 0 && out.opp >= 0 ? out : null;
   }
 

@@ -93,6 +93,24 @@ if (pairs.length) {
               + `   (${pairs[0].room})`);
 }
 
+/* The page above is from another circuit. A real NPDL pairing is shaped
+   differently - its side columns have BLANK headers, which silently produced
+   zero pairings until it was tested against. */
+console.log('\nparser, against a real NPDL pairing page');
+const npdl = parseHTML(fs.readFileSync(path.join(FIX, 'npdl_round.html'), 'utf8'));
+const npairs = DEParse.pairings(npdl);
+ok('parses an NPDL page whose side columns are unlabelled', npairs.length > 0,
+   `${npairs.length} found`);
+ok('does not mistake the judge column for a side',
+   !npairs.some(p => /,/.test(p.gov.code) && /,/.test(p.opp.code)));
+if (npairs.length) {
+  console.log(`       e.g. ${npairs[0].gov.code}  vs  ${npairs[0].opp.code}`);
+}
+ok('refuses a header with more than two blank columns',
+   DEParse.columns({ querySelector: () => ({
+     querySelectorAll: () => [{ textContent: 'Room' }, { textContent: '' },
+                              { textContent: '' }, { textContent: '' }] }) }) === null);
+
 console.log('\ncode normalisation and surname extraction');
 ok('normalises spacing and case',
    DEMatch.normCode('  AE   Karshner  &  Rose-Berman ') === 'ae karshner & rose-berman');
@@ -134,6 +152,21 @@ if (!fs.existsSync(snapPath)) {
   const amb = DEMatch.resolve(snap, 'XX Smith', 2025);
   ok('an ambiguous surname is refused',
      amb.confidence === 'none' || amb.ids.length === 1, amb.why);
+
+  // The whole chain, on the real NPDL page: parse, resolve, rate, forecast.
+  let npExact = 0, npRated = 0;
+  for (const p of npairs) {
+    const a = DEMatch.resolve(snap, p.gov.code, 2025);
+    const b = DEMatch.resolve(snap, p.opp.code, 2025);
+    if (a.confidence === 'exact' && b.confidence === 'exact') npExact++;
+    const pa = a.ids.map(i => snap.people[String(i)]).filter(Boolean);
+    const pb = b.ids.map(i => snap.people[String(i)]).filter(Boolean);
+    if (pa.length && pb.length) npRated++;
+  }
+  ok('every NPDL room resolves both sides exactly', npExact === npairs.length,
+     `${npExact}/${npairs.length}`);
+  ok('every NPDL room can be rated', npRated === npairs.length,
+     `${npRated}/${npairs.length}`);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -11,6 +11,7 @@ later, untouched test era.
 """
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import logging
 import math
@@ -99,20 +100,26 @@ def split_eras(matches: list[Match], val_frac: float = 0.15, test_frac: float = 
 
 # --- tuning ------------------------------------------------------------------
 
+# Every grid below must CONTAIN the shipped value of its parameter, or the
+# search cannot even rediscover the configuration that is live, let alone beat
+# it. Four of these used to exclude it - k_tau topped out at 40 against a
+# shipped 90, season_carry at 1.0 against 1.15, motion_shrink at 12 against 50,
+# margin_weight at 0.5 against 0.6 - so `tune` was searching a box the current
+# engine does not sit in.
 SEARCH_SPACE = {
     "k_init": [24.0, 32.0, 40.0, 56.0, 72.0],
-    "k_final": [8.0, 12.0, 16.0, 24.0],
-    "k_tau": [8.0, 15.0, 25.0, 40.0],
+    "k_final": [8.0, 12.0, 16.0, 24.0, 32.0],
+    "k_tau": [8.0, 15.0, 25.0, 40.0, 60.0, 90.0, 130.0],
     "side_adv": [-20.0, -10.0, 0.0, 10.0, 20.0],
-    "panel_exp": [0.0, 0.25, 0.5],
-    "season_carry": [0.6, 0.75, 0.85, 1.0],
-    "elim_weight": [0.75, 1.0, 1.25],
-    "partner_alpha": [0.5, 0.6, 0.7],
+    "panel_exp": [0.0, 0.25, 0.5, 1.0],
+    "season_carry": [0.6, 0.75, 0.85, 1.0, 1.15, 1.3],
+    "elim_weight": [0.5, 0.75, 1.0, 1.25],
+    "partner_alpha": [0.5, 0.6, 0.7, 0.8],
     "mismatch_damp": [0.0, 0.5, 1.0, 2.0],
-    "motion_shrink": [0.0, 2.0, 5.0, 12.0],
-    "field_exp": [0.0, 0.15],
+    "motion_shrink": [0.0, 2.0, 5.0, 12.0, 25.0, 50.0, 100.0],
+    "field_exp": [0.0, 0.15, 0.25],
     "prior_kappa": [0.0, 2.0, 5.0, 10.0, 20.0],
-    "margin_weight": [0.0, 0.1, 0.2, 0.35, 0.5],
+    "margin_weight": [0.0, 0.1, 0.2, 0.35, 0.5, 0.6, 0.75],
 }
 
 
@@ -125,9 +132,22 @@ def tune_elo(
     seed: int = 11,
     division: str | None = None,
     ctx: dict | None = None,
+    base: EloParams | None = None,
 ) -> tuple[EloParams, dict, list[tuple[float, EloParams]]]:
-    """Random search over the Elo hyperparameters, scored on the validation era."""
+    """Random search over the Elo hyperparameters, scored on the validation era.
+
+    ``base`` supplies the value of every parameter SEARCH_SPACE does not sweep.
+    It matters more than it looks: without it the search starts from
+    ``EloParams()``, whose defaults switch off time_k, home_league_adj,
+    elim_depth_exp, margin_ramp, monotone_result and the whole speaks fusion -
+    all of which the shipped configuration has on. Tuning would then optimise a
+    different, much plainer engine than the one that ships, and because the
+    caller writes the winner straight back over the params file, the mechanisms
+    missing from the grid would be silently zeroed out on the way through.
+    Pass the live parameters here.
+    """
     rng = random.Random(seed)
+    base = base or EloParams()
     keys = list(SEARCH_SPACE)
     grid_size = math.prod(len(SEARCH_SPACE[k]) for k in keys)
 
@@ -148,7 +168,7 @@ def tune_elo(
 
     scored: list[tuple[float, EloParams]] = []
     for i, combo in enumerate(combos, 1):
-        params = EloParams(**combo)
+        params = dataclasses.replace(base, **combo)
         _, preds = run_elo(matches, params, predict_from=val_start, **(ctx or {}))
         preds = [p for p in preds if p.match.date[:10] < val_end]
         stats = metrics(preds, min_games=min_games, division=division)

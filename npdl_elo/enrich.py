@@ -88,10 +88,26 @@ def canonical_schools(conn: sqlite3.Connection, refresh: bool = False) -> dict:
 def replay(conn: sqlite3.Connection, params: EloParams) -> dict:
     """Re-run the rating, recording what each round did to each debater.
 
-    This is the same arithmetic as ratings.run_elo, kept separate because the
-    rating engine has no business carrying presentation state around. The
-    per-round deltas are what let a profile read like a game history rather
+    The per-round deltas are what let a profile read like a game history rather
     than a single number.
+
+    WARNING - this is NOT the same arithmetic as ratings.run_elo, though it was
+    written to be and still reads like it. It has not kept up: it is missing
+    the between-season carry, the rust multiplier (time_k), the per-motion
+    offset (motion_shrink), elimination depth (elim_depth_exp), the home-league
+    term, the monotone-result clamp and the speaks fusion - every one of which
+    is switched ON in the shipped parameters.
+
+    Measured against run_elo on the full database: mean absolute difference 7.4
+    rating points, median 4.3, p90 18.0, max 184.7, and only 18.7% of debaters
+    agree to within a point. So a profile's rounds do not sum to the rating
+    published beside them.
+
+    Fixing it means either teaching this function the missing terms or having
+    run_elo emit the per-round record itself. The second is better - one copy
+    of the arithmetic is the only way this stays true - but either changes
+    every delta currently on display, so it is a deliberate call rather than a
+    tidy-up.
     """
     matches = load_matches(conn)
     schools = load_schools(conn)

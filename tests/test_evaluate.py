@@ -86,3 +86,42 @@ def test_split_eras_is_chronological():
 
 def test_split_eras_needs_history():
     assert evaluate.split_eras([mk(1, "2024-10-01")]) == (None, None)
+
+
+def test_search_space_contains_the_shipped_configuration():
+    """A grid that excludes the live value cannot rediscover it.
+
+    Four of these silently excluded the shipped value, so `tune` was searching
+    a box the running engine does not sit in.
+    """
+    from npdl_elo.ratings import EloParams
+    shipped = EloParams(k_init=72.0, k_final=32.0, k_tau=90.0, side_adv=-10.0,
+                        panel_exp=1.0, season_carry=1.15, elim_weight=0.5,
+                        partner_alpha=0.8, mismatch_damp=1.0, motion_shrink=50.0,
+                        field_exp=0.25, prior_kappa=0.0, margin_weight=0.6)
+    for name, values in evaluate.SEARCH_SPACE.items():
+        assert getattr(shipped, name) in values, f"{name} not in its own grid"
+
+
+def test_tuning_keeps_the_parameters_it_does_not_sweep():
+    """Anything outside SEARCH_SPACE must survive the search.
+
+    Without this, tuning starts from EloParams() and quietly switches off
+    time_k, home_league_adj, elim_depth_exp, margin_ramp, monotone_result and
+    the speaks fusion - and the caller writes the result back over the live
+    params file.
+    """
+    from npdl_elo.ratings import EloParams, Match
+
+    ms = [Match(i, 1, 1, i, 2024, f"2024-10-{i:02d}", "open", 0, 1, 32, None,
+                0.0, 0.0, float(i % 2), (1, 2), (3, 4), f"k{i:03d}")
+          for i in range(1, 21)]
+    base = EloParams(time_k=0.15, home_league_adj=50.0, elim_depth_exp=0.3,
+                     margin_ramp=20.0, monotone_result=True, speak_a=1.0,
+                     speak_gamma=260.0, judge_parli_weight=3.0)
+    best, _info, _top = evaluate.tune_elo(
+        ms, "2024-10-01", "2024-10-21", n_samples=3, min_games=0, base=base)
+    for name in ("time_k", "home_league_adj", "elim_depth_exp", "margin_ramp",
+                 "monotone_result", "speak_a", "speak_gamma",
+                 "judge_parli_weight"):
+        assert getattr(best, name) == getattr(base, name), name
