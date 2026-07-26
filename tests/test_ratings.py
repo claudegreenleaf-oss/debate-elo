@@ -98,17 +98,39 @@ def test_beating_a_stronger_opponent_gains_more():
     assert strong.get(1) > weak.get(1)
 
 
-def test_season_carry_regresses_toward_mean():
+def test_season_carry_regresses_a_returning_debater():
     params = EloParams(k_init=64, k_final=64, k_tau=1, season_carry=0.5)
     matches = [
         mk(1, [1, 2], [3, 4], 1.0, season=2023, date="2023-10-01"),
-        mk(2, [5, 6], [7, 8], 1.0, season=2024, date="2024-10-01"),
+        mk(2, [1, 2], [3, 4], 1.0, season=2024, date="2024-10-01"),
     ]
-    state, _ = run_elo(matches, params)
-    # Player 1 was pulled halfway back to 1500 at the season boundary.
+    seen = {}
+    run_elo(matches, params, predict_from="0000",
+            on_predict=lambda m, g, o, st, lg: seen.setdefault(m.match_id, st.get(1)))
     solo, _ = run_elo(matches[:1], params)
-    gain_before = solo.get(1) - BASE_RATING
-    assert state.get(1) - BASE_RATING == pytest.approx(gain_before * 0.5)
+    earned = solo.get(1) - BASE_RATING
+    # They come back at half the rating they earned, as the carry says.
+    assert seen[2] - BASE_RATING == pytest.approx(earned * 0.5)
+
+
+def test_a_departed_debater_stops_moving():
+    """A rating that nobody is earning any more must not drift.
+
+    The regression used to be applied to every rating at every season boundary,
+    including debaters who had graduated. With season_carry above 1 - which is
+    what the fit wants, since debaters improve over a summer - their ratings
+    then grew above the mean every year forever, and the all-time table filled
+    up with people who last competed in 2017 sitting hundreds of points above
+    their own peak.
+    """
+    params = EloParams(k_init=64, k_final=64, k_tau=1, season_carry=1.15)
+    first = [mk(1, [1, 2], [3, 4], 1.0, season=2023, date="2023-10-01")]
+    later = [mk(i + 1, [5, 6], [7, 8], 1.0, season=2023 + i, date=f"{2023+i}-10-01")
+             for i in range(1, 6)]
+    solo, _ = run_elo(first, params)
+    state, _ = run_elo(first + later, params)
+    assert state.get(1) == pytest.approx(solo.get(1))
+    assert state.get(1) <= state.peak[1] + 1e-9
 
 
 def test_season_carry_of_one_preserves_ratings():
@@ -389,12 +411,22 @@ def test_start_of_season_is_recorded_after_regression():
     params = EloParams(k_init=64, k_final=64, k_tau=1, season_carry=0.5)
     matches = [
         mk(1, [1, 2], [3, 4], 1.0, season=2023, date="2023-10-01"),
-        mk(2, [5, 6], [7, 8], 1.0, season=2024, date="2024-10-01"),
+        mk(2, [1, 2], [3, 4], 1.0, season=2024, date="2024-10-01"),
     ]
     state, _ = run_elo(matches, params)
     ended = state.end_of_season[2023][1]
     began = state.start_of_season[2024][1]
     assert began == pytest.approx(BASE_RATING + (ended - BASE_RATING) * 0.5)
+
+
+def test_a_season_a_debater_sat_out_does_not_list_them():
+    params = EloParams(season_carry=0.5)
+    matches = [
+        mk(1, [1, 2], [3, 4], 1.0, season=2023, date="2023-10-01"),
+        mk(2, [5, 6], [7, 8], 1.0, season=2024, date="2024-10-01"),
+    ]
+    state, _ = run_elo(matches, params)
+    assert 1 not in state.start_of_season.get(2024, {})
 
 
 def test_season_record_counts_only_that_season():

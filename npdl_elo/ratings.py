@@ -454,6 +454,8 @@ class EloState:
     league_rounds: dict[tuple[int, str], int] = field(default_factory=dict)
     wins: dict[int, float] = field(default_factory=dict)
     peak: dict[int, float] = field(default_factory=dict)
+    carried_to: dict[int, int] = field(default_factory=dict)  # season each
+                                # debater's rating has been regressed up to
     speak_sum: dict[int, float] = field(default_factory=dict)
     speak_n: dict[int, float] = field(default_factory=dict)  # weighted count
     sos_sum: dict[int, float] = field(default_factory=dict)  # opponents faced
@@ -529,6 +531,36 @@ class EloState:
         return self._ramp(p.partner_split, p.partner_split_end,
                           p.partner_split_tau, self.games.get(pid, 0))
 
+    def catch_up(self, pid: int, season: int) -> None:
+        """Apply any between-season regression this debater has not had yet.
+
+        Done on arrival rather than to the whole table at each boundary. The
+        bulk version regressed EVERY rating ever created, including debaters who
+        had long since graduated - and with season_carry above 1, which is what
+        the fit wants, their ratings then grew 15% above the mean every year
+        forever. Eight years of that put debaters who last competed in 2017 at
+        the top of the all-time table with ratings hundreds of points above
+        their own peak.
+
+        Anyone who does come back is treated identically to before, since
+        missing g seasons still compounds to carry**g.
+        """
+        prev = self.carried_to.get(pid)
+        if prev is None:
+            self.carried_to[pid] = season
+            return
+        if season <= prev:
+            return
+        gap = season - prev
+        carry = self.carry_for(pid)
+        r = self.rating.get(pid, BASE_RATING)
+        self.rating[pid] = BASE_RATING + (r - BASE_RATING) * (carry ** gap)
+        self.carried_to[pid] = season
+        # The season a debater arrives at is only settled once they turn up, so
+        # the snapshot is written here rather than in bulk at the boundary. A
+        # debater who sits a season out simply does not appear in it.
+        self.start_of_season.setdefault(season, {})[pid] = self.display(pid)
+
     def carry_for(self, pid: int) -> float:
         p = self.params
         return self._ramp(p.season_carry, p.season_carry_end,
@@ -583,31 +615,26 @@ class EloState:
     def _roll_season(self, season: int) -> None:
         if self.last_season is None:
             self.last_season = season
-            self.start_of_season[season] = {
-                pid: self.display(pid) for pid in self.rating}
             return
         if season == self.last_season:
             return
-        # Freeze the finished season before any between-season regression, so
-        # the snapshot is what debaters actually earned that year. Snapshots
-        # hold DISPLAY values - they exist to be shown, and freezing the raw
-        # number would leave season tables saying something different from the
-        # all-time table for the same debater.
+        # Freeze the finished season. Snapshots hold DISPLAY values - they exist
+        # to be shown, and freezing the raw number would leave season tables
+        # saying something different from the all-time table for the same
+        # debater. Only debaters who actually competed are frozen, so a season
+        # table is not padded out with people who were not there.
+        played = {pid for (s, pid) in self.season_games if s == self.last_season}
         self.end_of_season[self.last_season] = {
-            pid: self.display(pid) for pid in self.rating}
-        gap = max(1, season - self.last_season)
-        for pid, r in self.rating.items():
-            carry = self.carry_for(pid)
-            self.rating[pid] = BASE_RATING + (r - BASE_RATING) * (carry**gap)
+            pid: self.display(pid) for pid in played}
         self.last_season = season
-        self.start_of_season[season] = {
-            pid: self.display(pid) for pid in self.rating}
+        # start_of_season is written by catch_up, as each debater arrives.
 
     def finish(self) -> None:
         """Close the final season so it has a snapshot like every other."""
         if self.last_season is not None:
+            played = {pid for (s, pid) in self.season_games if s == self.last_season}
             self.end_of_season[self.last_season] = {
-                pid: self.display(pid) for pid in self.rating}
+                pid: self.display(pid) for pid in played}
 
 
 def _logistic(x: float) -> float:
@@ -800,6 +827,7 @@ def run_elo(
 
         for pid in m.gov + m.opp:
             register(pid, m)
+            state.catch_up(pid, m.season)
         gov_ratings = [effective(p) for p in m.gov]
         opp_ratings = [effective(p) for p in m.opp]
         lg = (leagues or {}).get(m.tourn_id)
