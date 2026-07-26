@@ -144,7 +144,8 @@ Added to `debater_ratings` and shipped in the `debaters` table. Expanded by
 | field | meaning |
 |---|---|
 | `sos` | Mean rating of the opposition faced, taken at the rating each opponent **carried into the round**. Populated for everyone with a round. |
-| `elo_se` | Standard error of `elo`, measured by split-half. Rating units. |
+| `elo_se` | Standard error of measurement for `elo`, in rating points. Falls as rounds rise. |
+| `elo_rel` | Split-half reliability at that round count, 0..1. The share of the rating that is signal. |
 | `prelim_w` / `prelim_l` | Preliminary-round record. |
 | `elim_w` / `elim_l` | Elimination-round record. |
 | `best_break` | Deepest elimination round reached, as text: `final`, `semis`, `quarters`, `octos`, `double octos`, `triple octos`. `null` if they never broke. |
@@ -166,15 +167,30 @@ because then it will not match `win_pct`.
 labels elimination rounds with bare ordinals. Partial breaks round up: a
 3-room round is `quarters`, a 7-room round is `octos`.
 
-**`elo_se` does not shrink the way you expect.** Measured over three random
-half-splits of the whole match record, it runs ~80 rating points for a debater
-with one round, dips to ~68 around ten, and climbs back to ~95 for the heaviest
-competitors. Elo is an exponentially weighted filter rather than an average, so
-a rating does not converge; a newcomer's number is noisy because it is mostly
-speaker-point fusion, and a veteran's is noisy because eight seasons of carry
-have amplified every disagreement. Do **not** present it as "confidence grows
-with rounds". `elo_se_fit` carries the measured curve (`points`) and the fitted
-formula, so a tooltip can show the working.
+**`elo_se` is the classical standard error of measurement**, `sd_pop x
+sqrt(1 - reliability)`, where reliability is the correlation between two
+ratings of the same debater built from disjoint random halves of the whole
+match record (3 splits). It falls with experience but only gently: **111 rating
+points at one round to 92 at the top**, because measured reliability rises from
+0.32 to about 0.62 by twenty rounds and then *falls back* to 0.53 for the
+heaviest competitors. Elo is an exponentially weighted filter, not an average,
+so it never converges the way a mean over n observations does.
+
+Do not present this as a shrinking confidence interval or imply a 250-round
+rating is several times better pinned down than a 60-round one. It is about
+20% better pinned down. `elo_se_fit.points` carries the whole measured table -
+`rho`, `se`, `se_abs`, `sd_bucket` per bucket - so a tooltip can show it.
+
+**`elo_rel` is the better trust signal for UI purposes** because it is
+scale-free: 0.32 at a handful of rounds versus 0.62 at twenty says plainly how
+much of the number is real, without a reader having to hold the rating scale in
+their head to interpret a +/- in points.
+
+One caveat worth stating if you surface the curve: reliability is measured
+*within* a rounds bucket, and thin-record debaters occupy a narrower rating
+range, which attenuates their correlation. Correcting for that would raise
+their reliability and flatten the curve further, so the gap shown between thin
+and thick records is, if anything, generous.
 
 **`sos` changed meaning.** It used to average each opponent's *final* rating,
 which read the future — a schedule looked hard because the people on it got
@@ -210,17 +226,23 @@ against the split-half curve. `data_quality.elo_lcb_c` (and the same value in
 `elo_se_fit`) carries `C`, whether it was calibrated or chosen, and the R² of
 the `C/√n` form against what was actually measured.
 
-**Read the R² before you label this column.** On the current database the
-calibrated `C` is 153 and its R² is **−27** — a `C/√rounds` curve fits the
-measured error worse than a horizontal line, because the measured error does
-not fall with rounds (see `elo_se` above). So `elo_lcb` is a *preference for a
-proven record*, not a confidence bound, and the UI should say something like
-"discounted for record length" rather than "lower bound" or "95% confident".
+**Read the R² before you label this column.** The measured error falls only
+gently with rounds (see `elo_se` above), so a single `C/√rounds` curve fits it
+poorly and the calibrated `C` is small. `elo_lcb` is a *preference for a proven
+record*, not a confidence bound — label it "discounted for record length", not
+"lower bound" and not with any % confidence.
 
-For scale: at `C=153` the all-time top 25 goes from 12 sub-80-round debaters to
-11. At `C=700` it goes to 8, which is a discount of roughly five measured
-standard errors. `C` is a single argument to `publish()`, so the level is a
+For scale: the calibrated `C` barely reorders the all-time top 25. At `C=700`
+it goes from 12 sub-80-round debaters to 8, which is several measured standard
+errors of discount. `C` is a single argument to `publish()`, so the level is a
 product decision — just do not present whichever is chosen as uncertainty.
 
 If you want a bound that does follow the measurement, `elo − elo_se` is
 computable from fields already in the bundle.
+
+**The `elo_se` curve is U-shaped.** Its minimum is around 30 career rounds, not
+at the top. On the current data: ~112 points at 1-2 rounds, ~87 at 30, ~96 at
+150+. So the best-measured ratings on the site belong to mid-career debaters,
+and a 250-round veteran's rating is measured very slightly *less* precisely
+than a 30-round one's. Do not build UI copy that says "more rounds, more
+certain" — it is false here, and `elo_se` will contradict it on screen.

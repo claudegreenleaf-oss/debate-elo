@@ -168,8 +168,8 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
                r.glicko2_rd, r.rounds, r.wins, r.win_pct, r.first_season,
                r.last_season, r.seasons, r.divisions, r.name_certain,
                s.z_adj_mean, s.avg, s.ballots,
-               r.sos, r.elo_se, r.elo_lcb, r.prelim_w, r.prelim_l, r.elim_w,
-               r.elim_l, r.best_break, s.avg_n, s.z_n
+               r.sos, r.elo_se, r.elo_rel, r.elo_lcb, r.prelim_w, r.prelim_l,
+               r.elim_w, r.elim_l, r.best_break, s.avg_n, s.z_n
         FROM debater_ratings r
         LEFT JOIN debater_speaks s USING (person_id)
         WHERE r.rounds >= {int(min_rounds)}

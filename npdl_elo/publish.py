@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS debater_ratings (
     elim_w      REAL,
     elim_l      REAL,
     best_break  TEXT,     -- deepest elimination round reached, e.g. 'quarters'
-    elo_se      REAL,     -- split-half standard error of `elo` at this many rounds
+    elo_se      REAL,     -- standard error of measurement, in rating points
+    elo_rel     REAL,     -- split-half reliability at this many rounds, 0..1
     elo_lcb     REAL      -- elo - C/sqrt(rounds); a rating discounted for a thin record
 );
 
@@ -123,7 +124,8 @@ CREATE INDEX IF NOT EXISTS ix_season_rank ON season_ratings(season, rank);
 VIEWS = """
 DROP VIEW IF EXISTS v_debaters;
 CREATE VIEW v_debaters AS
-SELECT r.person_id, r.name, r.school, r.elo, r.peak_elo, r.elo_se, r.elo_lcb,
+SELECT r.person_id, r.name, r.school, r.elo, r.peak_elo, r.elo_se, r.elo_rel,
+       r.elo_lcb,
        r.glicko2,
        r.glicko2_rd, r.rounds, r.wins, r.win_pct, r.sos,
        r.prelim_w, r.prelim_l, r.elim_w, r.elim_l, r.best_break,
@@ -307,27 +309,45 @@ def fit_elo_se(
     speaks: dict | None = None,
     seeds: int = 3,
     min_bucket: int = 30,
+    sd_pop: float | None = None,
 ) -> dict | None:
-    """How far a published rating would move if we had seen a different half.
+    """How much of a published rating is evidence and how much is noise.
 
     Split the match record into two disjoint random halves and rate everybody
     twice, from scratch, on each. For a debater who appears in both, the two
-    ratings are independent estimates of the same quantity, so
-    ``sd(A - B) / sqrt(2)`` is the standard error of one of them. That is
-    measured, not assumed: nothing here is a prior or a guess at how noisy Elo
-    ought to be.
+    ratings are independent estimates of the same quantity. Everything below
+    comes out of that one comparison; nothing is a prior or a guess at how
+    noisy Elo ought to be. The numbers compared are ``display`` values - the
+    fused rating the site actually publishes - because that is what the error
+    bar is for.
 
-    The numbers compared are ``display`` values - the fused rating the site
-    actually publishes - because that is the number the error bar is for.
+    Two quantities fall out, and they are NOT interchangeable:
 
-    Bucketing by rounds gives the curve, and a smooth function is fitted
-    through it so a debater's value moves continuously in rounds rather than
+    ``rho``, the correlation between the two halves, is reliability: the share
+    of the spread in published ratings that is signal. It is scale-free.
+
+    ``se``, the standard error of measurement, is ``sd_pop * sqrt(1 - rho)`` -
+    reliability expressed in rating points on the published scale. This is the
+    classical definition and it is what an error bar should say.
+
+    A third number, ``se_abs = sd(A - B) / sqrt(2)``, is how far this
+    particular debater's rating would physically move between the two halves.
+    It is the same measurement again - on this database ``se_abs`` equals
+    ``sd_bucket * sqrt(1 - rho)`` to three decimal places in every bucket - but
+    it uses each bucket's OWN spread rather than the population's, so it grows
+    with experience simply because experienced debaters are spread over a wider
+    range of ratings. It is kept in the bucket table for the record, and it is
+    not what gets published, because a newcomer's small ``se_abs`` says their
+    rating is pinned near 1500, not that it is trustworthy.
+
+    Bucketing by rounds gives both curves, and a smooth function is fitted
+    through each so a debater's value moves continuously in rounds rather than
     jumping at a bucket edge.
 
     Returns the fit and the bucket table it came from, or None if the record is
     too thin to measure anything (which is the case in the unit-test fixtures).
     """
-    obs: dict[int, list[tuple[int, float]]] = {}
+    obs: dict[int, list[tuple[int, float, float]]] = {}
     for seed in range(max(seeds, 0)):
         rng = random.Random(seed)
         left, right = [], []
@@ -346,41 +366,58 @@ def fit_elo_se(
             if n < 1:
                 continue
             obs.setdefault(_se_bucket(n), []).append(
-                (n, state_l.display(pid) - state_r.display(pid)))
+                (n, state_l.display(pid), state_r.display(pid)))
+
+    if sd_pop is None:
+        # The spread of the published rating across the whole field. Falling
+        # back to the half-ratings' own spread keeps the unit tests meaningful.
+        every = [v for vals in obs.values() for _, a, b in vals for v in (a, b)]
+        sd_pop = statistics.pstdev(every) if len(every) > 1 else 0.0
 
     points = []
     for i, (lo, hi) in enumerate(SE_BUCKETS):
         vals = obs.get(i, [])
         if len(vals) < min_bucket:
             continue
-        diffs = [d for _, d in vals]
-        rounds = [n for n, _ in vals]
-        sd = statistics.pstdev(diffs)
+        left_r = [a for _, a, _ in vals]
+        right_r = [b for _, _, b in vals]
+        diffs = [a - b for a, b in zip(left_r, right_r)]
+        # Clamped to [0, 1]: a negative split-half correlation is noise either
+        # side of zero, not evidence that a rating is worse than useless, and
+        # letting it through would put the error bar above the whole
+        # population's spread.
+        rho_raw = _pearson(left_r, right_r)
+        rho = min(max(rho_raw, 0.0), 1.0)
         points.append({
             "band": f"{lo}-{hi}" if hi < 10 ** 9 else f"{lo}+",
-            "rounds": round(statistics.fmean(rounds), 1),
+            "rounds": round(statistics.fmean([n for n, _, _ in vals]), 1),
             "debaters": len(diffs),
-            "se": round(sd / math.sqrt(2), 1),
+            "rho": round(rho, 3),
+            "rho_raw": round(rho_raw, 3),
+            "se": round(sd_pop * math.sqrt(1.0 - rho), 1),
+            "se_abs": round(statistics.pstdev(diffs) / math.sqrt(2), 1),
+            "sd_bucket": round(statistics.pstdev(left_r + right_r), 1),
             "bias": round(statistics.fmean(diffs), 1),
         })
     if len(points) < 2:
         return None
 
-    # The measured curve is NOT a decaying 1/sqrt(n): on this database it falls
-    # from 80 points at one round to 68 at ten, and then climbs back to 95 for
-    # the heaviest competitors. That is not noise in the measurement - it is
-    # what a season_carry above 1 does to a long career, since every season
-    # boundary multiplies a debater's distance from the base rating, and it
-    # multiplies the disagreement between the two halves with it. Forcing
-    # a/sqrt(n)+c through that shape returns a near-constant and throws away the
-    # only interesting thing the measurement found, so the smooth function is a
-    # quadratic in log rounds, which can bend either way.
+    # Neither curve is a decaying 1/sqrt(n). Reliability climbs from 0.32 at one
+    # round to about 0.62 by twenty, and then FALLS BACK to 0.53 for the
+    # heaviest competitors: a season_carry above 1 multiplies a long career's
+    # distance from the base rating every season boundary, and multiplies the
+    # disagreement between the two halves along with it. Elo is a filter, not an
+    # average, so it does not converge. Forcing a/sqrt(n)+c through that shape
+    # returns a near-constant and throws away the only interesting thing the
+    # measurement found, so the smooth function is a quadratic in log rounds,
+    # which can bend either way.
     deg = 2 if len(points) >= 3 else 1
     xs = [math.log(p["rounds"]) for p in points]
     ys = [p["se"] for p in points]
     ws = [float(p["debaters"]) for p in points]
     coef = _wpolyfit(xs, ys, ws, deg)
-    if coef is None:
+    rel_coef = _wpolyfit(xs, [p["rho"] for p in points], ws, deg)
+    if coef is None or rel_coef is None:
         return None
 
     # C for the conservative rating below, calibrated rather than chosen: the
@@ -401,13 +438,42 @@ def fit_elo_se(
     ss_tot = sum(p["debaters"] * (p["se"] - mean_se) ** 2 for p in points)
     return {
         "coef": [round(c, 4) for c in coef],
+        "rel_coef": [round(c, 5) for c in rel_coef],
         "n_lo": min(p["rounds"] for p in points),
         "n_hi": max(p["rounds"] for p in points),
         "se_lo": min(ys), "se_hi": max(ys),
+        "rel_lo": min(p["rho"] for p in points),
+        "rel_hi": max(p["rho"] for p in points),
+        "sd_pop": round(sd_pop, 1),
         "lcb_c": round(lcb_c, 1),
         "lcb_r2": round(1 - ss_res / ss_tot, 3) if ss_tot else None,
         "seeds": int(seeds), "matches": len(matches), "points": points,
     }
+
+
+def _pearson(xs: list[float], ys: list[float]) -> float:
+    n = len(xs)
+    if n < 2:
+        return 0.0
+    mx, my = sum(xs) / n, sum(ys) / n
+    sx = math.sqrt(sum((x - mx) ** 2 for x in xs))
+    sy = math.sqrt(sum((y - my) ** 2 for y in ys))
+    if sx <= 0 or sy <= 0:
+        return 0.0
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (sx * sy)
+
+
+def elo_rel_for(fit: dict | None, rounds: int) -> float | None:
+    """Split-half reliability at this many rounds: the share of a rating that
+    is signal rather than noise. Scale-free, so it is the honest answer to
+    "how much should I trust this number" - unlike a figure in rating points,
+    it cannot be inflated by the debater simply sitting further from average."""
+    if not fit or rounds < 1 or "rel_coef" not in fit:
+        return None
+    n = min(max(rounds / 2.0, fit["n_lo"]), fit["n_hi"])
+    u = math.log(n)
+    val = sum(c * u ** i for i, c in enumerate(fit["rel_coef"]))
+    return round(min(max(val, fit["rel_lo"]), fit["rel_hi"]), 3)
 
 
 def _wpolyfit(xs: list[float], ys: list[float], ws: list[float],
@@ -445,7 +511,10 @@ def se_formula(fit: dict | None) -> str:
 
 
 def elo_se_for(fit: dict | None, rounds: int) -> float | None:
-    """The measured standard error for a debater with this many rounds.
+    """The standard error of measurement for a debater with this many rounds.
+
+    ``sd_pop * sqrt(1 - reliability)``: how many rating points of this
+    debater's published position are noise, on the scale the site displays.
 
     The curve was measured on ratings built from HALF the record, so it is read
     at half this debater's rounds - that is how much evidence each of the two
@@ -473,21 +542,17 @@ def elo_lcb_for(fit: dict | None, elo: float, rounds: int) -> float | None:
     one and the two can be ranked on the same axis.
 
     ``C`` is calibrated, not chosen: it is the value for which ``C/sqrt(n)``
-    best reproduces the split-half curve that was actually measured. On this
-    database that comes out around 150, which discounts a 64-round career by
-    about 19 points and a 250-round one by about 10 - a difference of roughly 9
-    points between them, so this reorders very little.
+    best reproduces the standard error of measurement that was measured, and
+    ``lcb_r2`` records how much of that curve a single ``C`` actually explains.
 
-    That is the honest answer and it is worth saying plainly: the measurement
-    does not support a large length penalty, because a long record's rating is
-    NOT more reproducible than a short one's. The split-half error runs ~80
-    points at one round, bottoms out near 68 around ten, and climbs back to ~95
-    for the heaviest competitors, since eight seasons of carry amplify every
-    disagreement between the two halves. A C large enough to visibly reorder the
-    all-time table (~700) is about five standard errors of discount, which is a
-    deliberate editorial preference for proven volume, not a confidence bound.
-    If that is what is wanted it is one constant, but it should not be labelled
-    as uncertainty.
+    Read that R2 before labelling this column. The measured error falls only
+    gently with experience - reliability rises from 0.32 to about 0.62 by
+    twenty rounds and then FALLS BACK to 0.53 for the heaviest competitors, so
+    the standard error goes 111 points to 92 and no further. A ``C`` large
+    enough to visibly reorder the all-time table is several standard errors of
+    discount: a deliberate preference for proven volume, not a confidence
+    bound. If that is what is wanted it is one constant, but it must not be
+    presented as uncertainty.
     """
     if not fit or elo is None or rounds < 1:
         return None
@@ -617,7 +682,7 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     _ensure_columns(conn, "debater_ratings", {
         "sos": "REAL", "prelim_w": "REAL", "prelim_l": "REAL", "elim_w": "REAL",
         "elim_l": "REAL", "best_break": "TEXT", "elo_se": "REAL",
-        "elo_lcb": "REAL"})
+        "elo_rel": "REAL", "elo_lcb": "REAL"})
     _ensure_columns(conn, "debater_speaks", {"avg_n": "INTEGER", "z_n": "INTEGER"})
     matches = load_matches(conn)
     if not matches:
@@ -637,8 +702,13 @@ def publish(conn: sqlite3.Connection, params: EloParams,
 
     sos = strength_of_schedule(state)
     records = split_records(matches)
+    # The error bar is expressed on the scale of the published ratings, so the
+    # spread of those ratings is what it is measured against.
+    shown = [state.display(p) for p in state.rating]
+    sd_pop = statistics.pstdev(shown) if len(shown) > 1 else None
     se_fit = fit_elo_se(matches, params, schools=schools, leagues=leagues,
-                        speaks=speak_z, seeds=se_seeds, min_bucket=se_min_bucket)
+                        speaks=speak_z, seeds=se_seeds,
+                        min_bucket=se_min_bucket, sd_pop=sd_pop)
     if se_fit and lcb_c is not None:
         # An explicit C is an editorial choice about how much a long record is
         # worth, which is a legitimate thing to want and a different thing from
@@ -679,8 +749,8 @@ def publish(conn: sqlite3.Connection, params: EloParams,
             "INSERT OR REPLACE INTO debater_ratings (person_id, name, last_name,"
             " school, elo, peak_elo, glicko2, glicko2_rd, rounds, wins, win_pct,"
             " first_season, last_season, seasons, divisions, name_certain, sos,"
-            " prelim_w, prelim_l, elim_w, elim_l, best_break, elo_se, elo_lcb)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " prelim_w, prelim_l, elim_w, elim_l, best_break, elo_se, elo_rel,"
+            " elo_lcb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, display, person["last_name"] if person else None,
              (person["school"] if person else None) or entry_school.get(pid),
              round(rating, 1), round(state.peak.get(pid, rating), 1),
@@ -694,6 +764,7 @@ def publish(conn: sqlite3.Connection, params: EloParams,
              round(sos[pid], 1) if pid in sos else None,
              round(pw, 2), round(pl, 2), round(ew, 2), round(el, 2),
              break_label(rooms), elo_se_for(se_fit, games),
+             elo_rel_for(se_fit, games),
              elo_lcb_for(se_fit, round(rating, 1), games)),
         )
 

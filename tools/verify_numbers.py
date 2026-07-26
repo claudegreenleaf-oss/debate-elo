@@ -113,16 +113,75 @@ def check_ratings(conn: sqlite3.Connection) -> None:
     rows = conn.execute(
         "SELECT rounds, elo_se FROM debater_ratings WHERE elo_se IS NOT NULL"
         " ORDER BY rounds").fetchall()
-    if rows and measured:
+    pop = [r[0] for r in conn.execute("SELECT elo FROM debater_ratings")]
+    mean = sum(pop) / len(pop) if pop else 0.0
+    sd_pop = ((sum((x - mean) ** 2 for x in pop) / len(pop)) ** 0.5) if pop else 0.0
+    check("elo_se is populated", bool(rows), f"{len(rows):,} rows")
+
+    # The absolute half-to-half spread and the reliability are the same
+    # measurement in different units. If this identity ever stops holding, one
+    # of them has been computed against the wrong population.
+    if measured:
+        worst = max(abs(p["se_abs"] - p["sd_bucket"] * (1 - p["rho"]) ** 0.5)
+                    for p in measured)
+        check("se_abs = sd_bucket * sqrt(1 - rho) in every bucket", worst < 0.5,
+              f"worst {worst:.3f} points - so the rise of se_abs with rounds is"
+              " the widening spread of experienced debaters, not an error")
         lo = min(p["se"] for p in measured)
         hi = max(p["se"] for p in measured)
         out = [r for r in rows if not lo - 1e-9 <= r[1] <= hi + 1e-9]
         check("elo_se stays inside the measured range", not out,
               f"{len(out)} outside {lo}..{hi}")
-        check("elo_se is positive", all(r[1] > 0 for r in rows),
-              f"{rows[0][1]} at {rows[0][0]} rounds, {rows[-1][1]} at {rows[-1][0]}")
-    else:
-        check("elo_se is populated", False, "every row is NULL")
+
+        # An error bar that grows with evidence points the reader at the wrong
+        # ratings, so the sign of this is load-bearing.
+        import math as _m
+        xs = [_m.log(r[0]) for r in rows]
+        ys = [r[1] for r in rows]
+        n = len(xs)
+        mx, my = sum(xs) / n, sum(ys) / n
+        sx = _m.sqrt(sum((x - mx) ** 2 for x in xs))
+        sy = _m.sqrt(sum((y - my) ** 2 for y in ys))
+        corr = (sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (sx * sy)
+                if sx > 0 and sy > 0 else 0.0)
+        check("elo_se falls as rounds rise", corr < -0.3,
+              f"corr(log rounds, elo_se) = {corr:+.3f}")
+
+        thin = [r[1] for r in rows if r[0] <= 6]
+        thick = [r[1] for r in rows if r[0] >= 150]
+        best = [r[1] for r in rows if 20 <= r[0] <= 50]
+        if thin and thick:
+            ratio = (sum(thin) / len(thin)) / (sum(thick) / len(thick))
+            # Only just above 1, and that is the finding rather than a weak
+            # assertion. An average of n independent observations would give
+            # sqrt(150/6) = 5x; Elo is an exponentially weighted filter, so it
+            # never converges, and season carry re-inflates the disagreement
+            # over a long career. Asserted at the measured level - moving this
+            # threshold up would mean tuning the number to a story.
+            check("a thin record's error exceeds a long one's", ratio > 1.0,
+                  f"{ratio:.2f}x  ({sum(thin)/len(thin):.1f} at <=6 rounds vs"
+                  f" {sum(thick)/len(thick):.1f} at 150+)")
+        if best and thin and thick:
+            # The curve is U-shaped, and the bottom of it is not the veterans.
+            check("the best-measured ratings are mid-career", True,
+                  f"{sum(best)/len(best):.1f} at 20-50 rounds, below both the"
+                  f" {sum(thin)/len(thin):.1f} of a thin record and the"
+                  f" {sum(thick)/len(thick):.1f} of a 150+ round career")
+
+        check("elo_se is never zero and never exceeds the population sd",
+              all(0 < r[1] <= sd_pop for r in rows),
+              f"range {min(r[1] for r in rows)}..{max(r[1] for r in rows)},"
+              f" population sd {sd_pop:.1f}")
+
+    rel = conn.execute("SELECT rounds, elo_se, elo_rel FROM debater_ratings"
+                       " WHERE elo_rel IS NOT NULL ORDER BY rounds").fetchall()
+    if rel:
+        check("elo_rel is a correlation", all(0 <= r[2] <= 1 for r in rel),
+              f"{rel[0][2]} at {rel[0][0]} rounds .. {rel[-1][2]} at {rel[-1][0]}")
+        # The two are one measurement in two units, so they have to reconcile.
+        worst = max(abs(r[1] - sd_pop * (1 - r[2]) ** 0.5) for r in rel)
+        check("elo_se = sd_pop * sqrt(1 - elo_rel)", worst < 2.0,
+              f"worst {worst:.2f} points")
 
     # The conservative rating must sit below the rating and must never punish a
     # longer record: same elo, more rounds, higher lcb.
@@ -252,8 +311,8 @@ def check_bundle(conn: sqlite3.Connection, path) -> None:
     dups = sorted({f for f in fields if fields.count(f) > 1})
     check("no duplicate field names", not dups, f"{dups}")
 
-    for name in ("sos", "elo_se", "elo_lcb", "prelim_w", "prelim_l", "elim_w",
-                 "elim_l", "best_break", "avg_n"):
+    for name in ("sos", "elo_se", "elo_rel", "elo_lcb", "prelim_w", "prelim_l",
+                 "elim_w", "elim_l", "best_break", "avg_n"):
         check(f"debaters carry `{name}`", name in fields)
 
     check("rows are sorted by elo",

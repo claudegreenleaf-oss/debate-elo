@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import math
 import pathlib
 import random
 
@@ -425,13 +426,9 @@ def test_elo_se_is_measured_by_split_half():
     assert fit is not None
     assert len(fit["points"]) >= 3
     assert all(p["se"] > 0 for p in fit["points"])
-    # No 1/sqrt(n) assumption is asserted here, because it is not true of Elo:
-    # a rating is an exponentially weighted filter, not an average, so it
-    # starts pinned at the base rating and its spread GROWS towards a plateau.
-    # What the fit has to do is track whatever was measured. Judged on the
-    # weighted residual rather than point by point: a bucket of fifteen
-    # debaters carries its own noise, and a smooth curve is not obliged to
-    # chase it.
+    # The fit has to track whatever was measured. Judged on the weighted
+    # residual rather than point by point: a bucket of fifteen debaters carries
+    # its own noise, and a smooth curve is not obliged to chase it.
     resid = sum(p["debaters"] * (publish.elo_se_for(fit, 2 * p["rounds"]) - p["se"]) ** 2
                 for p in fit["points"])
     weight = sum(p["debaters"] for p in fit["points"])
@@ -440,6 +437,68 @@ def test_elo_se_is_measured_by_split_half():
     # No systematic gap between the two halves: that would be a bug in the
     # split rather than an uncertainty in the rating.
     assert all(abs(p["bias"]) < p["se"] for p in fit["points"])
+
+
+def test_se_and_reliability_are_one_measurement_in_two_units():
+    """The absolute half-to-half spread is not a different quantity from the
+    reliability, and mistaking the two is how an error bar ends up inverted.
+
+    ``se_abs`` uses each bucket's OWN spread, so it grows with experience
+    simply because experienced debaters occupy a wider range of ratings.
+    ``se`` uses the population's, which is the classical standard error of
+    measurement and the one that belongs on a rating. The identity below is
+    what makes them the same measurement.
+    """
+    fit = publish.fit_elo_se(_synthetic_matches(), EloParams(),
+                             schools={}, leagues={}, speaks=None,
+                             seeds=2, min_bucket=5)
+    for p in fit["points"]:
+        # Loose here only because these buckets hold a handful of debaters and
+        # the identity is exact only when both halves have the same spread. On
+        # the real database tools/verify_numbers.py holds it to three decimals.
+        assert p["se_abs"] == pytest.approx(
+            p["sd_bucket"] * (1 - p["rho"]) ** 0.5, rel=0.2)
+        assert p["se"] == pytest.approx(
+            fit["sd_pop"] * (1 - p["rho"]) ** 0.5, abs=0.06)
+
+
+def test_elo_se_falls_as_experience_rises(conn):
+    """An error bar that grows with evidence points the reader at exactly the
+    wrong ratings, so the sign of this is the whole point of the column."""
+    fit = publish.fit_elo_se(_synthetic_matches(), EloParams(),
+                             schools={}, leagues={}, speaks=None,
+                             seeds=2, min_bucket=5)
+    xs = [math.log(r) for r in (2, 5, 10, 25, 60, 150, 400)]
+    ys = [publish.elo_se_for(fit, r) for r in (2, 5, 10, 25, 60, 150, 400)]
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    sx = sum((x - mx) ** 2 for x in xs) ** 0.5
+    sy = sum((y - my) ** 2 for y in ys) ** 0.5
+    corr = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (sx * sy)
+    assert corr < -0.3, f"corr(log rounds, elo_se) = {corr:+.3f}"
+    assert publish.elo_se_for(fit, 5) > publish.elo_se_for(fit, 200)
+
+
+def test_elo_se_is_bounded_by_the_spread_of_the_ratings_themselves():
+    """Never zero - no rating is measured perfectly - and never larger than the
+    population it lives in, since that would mean the rating carries no signal
+    at all."""
+    fit = publish.fit_elo_se(_synthetic_matches(), EloParams(),
+                             schools={}, leagues={}, speaks=None,
+                             seeds=2, min_bucket=5)
+    for rounds in (1, 3, 8, 40, 200, 1000):
+        se = publish.elo_se_for(fit, rounds)
+        assert 0 < se <= fit["sd_pop"]
+
+
+def test_reliability_is_published_alongside_the_error_bar(conn):
+    populated(conn)
+    publish.publish(conn, EloParams())
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(debater_ratings)")}
+    assert "elo_rel" in cols
+    for r in conn.execute("SELECT elo_se, elo_rel FROM debater_ratings"
+                          " WHERE elo_rel IS NOT NULL"):
+        assert 0 <= r["elo_rel"] <= 1
 
 
 def test_elo_lcb_discounts_a_thin_record_by_a_calibrated_amount():
@@ -526,14 +585,15 @@ def test_new_columns_are_added_to_an_existing_database(conn):
     publish.publish(conn, EloParams())
     cols = {r[1] for r in conn.execute("PRAGMA table_info(debater_ratings)")}
     assert {"sos", "prelim_w", "prelim_l", "elim_w", "elim_l", "best_break",
-            "elo_se", "elo_lcb"} <= cols
+            "elo_se", "elo_rel", "elo_lcb"} <= cols
 
 
 def test_v_debaters_exposes_the_new_metrics(conn):
     populated(conn)
     publish.publish(conn, EloParams())
     row = conn.execute("SELECT * FROM v_debaters LIMIT 1").fetchone()
-    for col in ("sos", "elo_se", "elo_lcb", "prelim_w", "elim_w", "best_break"):
+    for col in ("sos", "elo_se", "elo_rel", "elo_lcb", "prelim_w", "elim_w",
+                "best_break"):
         assert col in row.keys()
 
 
