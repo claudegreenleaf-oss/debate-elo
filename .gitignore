@@ -17,3 +17,6 @@ run_build.py
 # stray scratch dumps from exploring Google Sheets exports
 sv.html
 *.tmp.html
+
+# Generated: rebuild with tools/build_snapshot.py
+extension/data/snapshot.json

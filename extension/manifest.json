@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "NPDL Parli ratings",
+  "version": "0.1.0",
+  "description": "Shows debater ratings and opponent scouting on Tabroom pairing and results pages.",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": ["https://www.tabroom.com/*", "https://tabroom.com/*", "https://staging.tabroom.com/*"],
+  "background": { "service_worker": "src/background.js" },
+  "options_page": "src/options.html",
+  "action": { "default_title": "NPDL Parli ratings — settings" },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.tabroom.com/index/tourn/postings/*",
+        "https://tabroom.com/index/tourn/postings/*",
+        "https://staging.tabroom.com/index/tourn/postings/*",
+        "https://www.tabroom.com/index/tourn/results/*",
+        "https://tabroom.com/index/tourn/results/*",
+        "https://staging.tabroom.com/index/tourn/results/*"
+      ],
+      "js": ["src/match.js", "src/parse.js", "src/predict.js", "src/data.js", "src/panel.js", "src/content.js"],
+      "css": ["src/inject.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    { "resources": ["data/snapshot.json"], "matches": ["https://*.tabroom.com/*"] }
+  ]
+}

@@ -1,0 +1,84 @@
+/* Styles for everything injected into Tabroom.
+
+   Every rule is namespaced under .de- and every property that Tabroom might
+   otherwise inherit into is set explicitly, because Tabroom's own stylesheet
+   is broad and would otherwise reach into these elements. */
+
+.de-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  margin-left: 6px; padding: 1px 6px;
+  font: 600 11px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #10241c; background: #d8ece1; border: 1px solid #b6d8c6;
+  border-radius: 3px; cursor: pointer; vertical-align: middle;
+  white-space: nowrap; letter-spacing: 0;
+}
+.de-chip:hover { background: #c4e2d3; border-color: #8fc4aa; }
+.de-chip-soft { background: #f2ede0; border-color: #ddd2b4; color: #4a3f22; }
+.de-chip-soft::after { content: "?"; font-weight: 700; opacity: .6; }
+.de-chip-rank { font-weight: 400; opacity: .65; }
+
+.de-odds {
+  display: inline-block; margin-left: 6px;
+  font: 400 10.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #5c6b64; white-space: nowrap;
+}
+tr.de-close-room > td { box-shadow: inset 3px 0 0 #2f8f66; }
+tr.de-clear-room > td { box-shadow: inset 3px 0 0 #d8dedb; }
+
+/* ---- scouting panel ---- */
+#de-panel {
+  position: fixed; top: 0; right: 0; bottom: 0; width: 330px;
+  transform: translateX(100%); transition: transform .16s ease-out;
+  background: #fff; border-left: 1px solid #d6ded9;
+  box-shadow: -8px 0 26px rgba(0, 0, 0, .12);
+  z-index: 2147483000; overflow-y: auto; padding: 0 0 18px;
+  font: 400 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #16211d; text-align: left;
+}
+#de-panel.de-open { transform: translateX(0); }
+
+#de-panel .de-head {
+  display: flex; justify-content: space-between; align-items: flex-start;
+  gap: 10px; padding: 14px 16px; border-bottom: 1px solid #e8eeeb;
+  position: sticky; top: 0; background: #fff;
+}
+#de-panel .de-code { font-weight: 600; font-size: 14px; }
+#de-panel .de-close {
+  border: 0; background: none; font-size: 21px; line-height: 1;
+  cursor: pointer; color: #7d8a84; padding: 0 2px;
+}
+#de-panel .de-close:hover { color: #16211d; }
+
+#de-panel .de-person { padding: 12px 16px; border-bottom: 1px solid #f0f4f2; }
+#de-panel .de-name { font-weight: 600; }
+#de-panel .de-rating {
+  font: 600 21px/1.2 ui-serif, Georgia, serif; margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+#de-panel .de-se { font-size: 12px; font-weight: 400; color: #7d8a84; }
+#de-panel .de-rank { font-size: 12px; font-weight: 400; color: #7d8a84; margin-left: 6px; }
+#de-panel .de-sub { color: #5c6b64; font-size: 12px; margin-top: 3px; }
+#de-panel .de-rec { color: #46554e; }
+
+#de-panel .de-block { padding: 12px 16px; border-bottom: 1px solid #f0f4f2; }
+#de-panel .de-h {
+  font: 600 10px/1.4 -apple-system, sans-serif; letter-spacing: .09em;
+  text-transform: uppercase; color: #7d8a84; margin-bottom: 4px;
+}
+#de-panel .de-big {
+  font: 600 24px/1.15 ui-serif, Georgia, serif; font-variant-numeric: tabular-nums;
+}
+#de-panel .de-warn {
+  margin: 10px 16px; padding: 8px 10px; border-radius: 3px;
+  background: #fdf3e0; border: 1px solid #ecd9ab; color: #5a4517; font-size: 12px;
+}
+#de-panel .de-foot {
+  padding: 12px 16px; color: #8c9994; font-size: 11px;
+}
+
+@media (prefers-color-scheme: dark) {
+  #de-panel { background: #141a18; border-left-color: #2a3531; color: #e6ece9; }
+  #de-panel .de-head { background: #141a18; border-bottom-color: #232d2a; }
+  #de-panel .de-person, #de-panel .de-block { border-bottom-color: #1d2624; }
+  .de-chip { background: #1e3a2c; border-color: #2c5540; color: #cfe8db; }
+}

@@ -1,0 +1,1498 @@
+
+
+	<!DOCTYPE html>
+
+	<meta
+		http-equiv = "Content-Type"
+		content    = "text/html; charset=UTF-8"
+	/>
+	<meta
+		name    = "viewport"
+		content = "width=device-width, initial-scale=1"
+	>
+
+	<meta http-equiv="content-language" content="en" />
+
+	<html>
+
+		<head>
+			<link rel="stylesheet" type="text/css" href="/lib/css/reset.css">
+			<link rel="stylesheet" type="text/css" href="/lib/css/jqueryui.css">
+			<link rel="stylesheet" type="text/css" href="/lib/css/fonts/fonts.css">
+			<link rel="stylesheet" type="text/css" href="/lib/css/select2.min.css">
+			<link rel="stylesheet" type="text/css" href="/lib/css/uniform.css">
+			<link rel="stylesheet" type="text/css" href="/lib/css/alertify.min.css">
+			<link rel="stylesheet" type="text/css" href="/lib/css/alertify-bootstrap.min.css">
+				<link
+					rel  = "stylesheet"
+					type = "text/css"
+					href = "/lib/css/tabroom.css"
+				>
+
+				<link
+					rel   = "stylesheet"
+					type  = "text/css"
+					media = screen
+					href  = "/lib/css/staging.css"
+				>
+
+
+
+			<title>
+				LD R3 
+				
+				Tabroom.com
+			</title>
+				<script
+					type = "text/javascript"
+					src  = "/lib/javascript/tabroom.v48.min.js"
+				></script>
+
+			<script>
+
+				function toggleMobileMenu() {
+					$(`.menu`).toggleClass('nothidden');
+					fixVisual();
+				}
+
+				function toggleSearch() {
+					$(`#mobileSearch`).toggleClass('hidden');
+					$(`input#searchtext`).focus();
+				}
+
+				$(".alert").on('click', function(e){
+					e.preventDefault();
+					var href = this.href;
+					alertify.confirm("Are you sure?", function (e) {
+						if (e) {
+							window.location.href = href;
+						}
+					});
+				});
+
+
+					function updateLastAccess() {
+						return;
+					}
+
+				$(document).ready(function(){
+
+					updateLastAccess();
+
+					// put the focus on the first editable element.
+					$('*:input:enabled:visible:not(.notfirst):not(input[type="submit"]):first').focus();
+					$('.starthere').focus();
+
+					// Control-s gives you the search box
+					Mousetrap.bind('mod+s', function(e) {
+						$('#searchtext').focus();
+						return false;
+					});
+
+					// Sets up the little arrows to close and open the sidebars
+					$(".menu").prepend("<div class='shade openshade fa fa-forward'></div>");
+					$("#content").prepend("<div class='hidden shade closedshade fa fa-backward'></div>");
+
+					$(".shade").click( function() {
+						$(".menu").toggleClass("hidden");
+						$(".closedshade").toggleClass("hidden");
+						$(".main").toggleClass("mainfull");
+						$(".tabad_carousel").toggleClass("tabad_full");
+					});
+
+					// Scales any text to the size of its parent element that
+					// wants that
+					$(".scalefont").bigtext();
+
+					// adds zebra striping to elements, and resizes inputs to
+					// the size of their parent
+					fixVisual();
+				});
+			// Display notifications
+
+			$(document).ready(function() {
+
+				alertify.set('notifier','position', 'bottom-left');
+				alertify.defaults.transition   = "slide";
+				alertify.defaults.theme.ok     = "btn btn-primary";
+				alertify.defaults.theme.cancel = "btn btn-danger";
+				alertify.defaults.theme.input  = "form-control";
+
+
+
+
+
+
+
+
+
+			});
+			</script>
+
+
+			<meta
+				property = "og:image"
+				content  = "http://www.tabroom.com/lib/images/nsda-blue.png"
+			/>
+
+			<link rel="manifest" href="/index/manifest.mhtml"/>
+
+	</head>
+	<body>
+		<div id="overlay">
+			<div id="header">
+				<div id="headerarch">
+					<span
+						id    = "logo"
+						title = "There are 10 types of people in the world: those who understand binary, and those who don't"
+					>
+						<a
+							tabindex = "-1"
+							href     = "/index/index.mhtml"
+						>
+							<img
+								src = "/lib/images/tabroom-logo.png"
+								alt = "Tabroom.com by the National Speech and Debate Association"
+							>
+						</a>
+					</span>
+
+					<span id="toprow" class="grow">
+
+
+							<a
+								tabindex = "-1"
+								class    = "fa fa-2x fa-search loginicons smallsearch"
+								onClick  = "toggleSearch();";
+								id       = "mobile_search"
+								alt      = "Search Tournaments"
+								title    = "Search Tournaments"
+							></a>
+
+							
+	<span class="login">
+
+		<a
+			class   = "login-window"
+			onClick = "showLoginBox();"
+		>Login</a>
+
+		<div id="login-box" class="login-popup">
+
+			<div class="padbottomless marbottomless flexrow">
+				<h6 class="fivesixths semibold leftalign padleft">
+					Login to Tabroom
+				</h6>
+
+				<a
+					class="sixth close fa fa-times-circle fa-lg bluetext marright"
+					onClick = "hideLoginBox();"
+				>
+				</a>
+			</div>
+
+			<form
+				name   = "login"
+				action = "/user/login/login_save.mhtml"
+				method = "post"
+				class  = "signin"
+			>
+
+				<input
+					type  = "hidden"
+					name  = "salt"
+					value = "JLmM6qnr"
+				>
+
+				<input
+					type  = "hidden"
+					name  = "sha"
+					value = "$6$JLmM6qnr$cy/tVNCMJeWQ2Agdd6u/oeQNLO7JbYyqctx6.3.gHZNS2BFJRRouAU9Rdm5n/m6Fto3cfswOg5H6bmcadOizj."
+				>
+
+				<div class="full centeralign flexrow martop">
+					<span class="ninetenths marno padvertno padleft padright">
+						<input
+							type         = "text"
+							id           = "username"
+							name         = "username"
+							class        = "noresize full"
+							value        = ""
+							autocomplete = "on"
+							placeholder  = "Email address"
+						>
+					</span>
+				</div>
+
+				<div class="full centeralign flexrow">
+					<span class="ninetenths marno padvertno padleft padright">
+						<input
+							id          = "password"
+							name        = "password"
+							class       = "noresize full"
+							type        = "password"
+							value       = ""
+							placeholder = "Password"
+						>
+					</span>
+				</div>
+
+				<div class="full centeralign flexrow">
+					<span class="ninetenths marno padvertno padleft padright">
+						<input
+							type  = "submit"
+							value = "Login"
+							class = "noresize full"
+						>
+					</span>
+				</div>
+			</form>
+
+			<div class="full rightalign flexrow">
+				<a
+					class = "redtext italic martopmore rightalign full martopmore link-underline biggish"
+					href  = "/user/login/forgot.mhtml"
+
+				>Forgot your Password?</a>
+			</div>
+
+		</div>
+	</span>
+
+	<span class="signup">
+		<a tabindex="-1" href="/user/login/new_user.mhtml">
+			Sign Up
+		</a>
+	</span>
+
+
+
+
+							<span class='searchfilter'>
+
+								<form
+									action = "/index/search.mhtml"
+									method = "post"
+								>
+
+								<input
+									type  = "hidden"
+									name  = "tourn_id"
+									value = ""
+								>
+
+								<input
+									type  = "hidden"
+									name  = "caller"
+									value = "/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1540156"
+								>
+									<span
+										id    = "search"
+										class = "full flexrow"
+										title = "Search for tournaments"
+									>
+										<span class='grow fourfifths nospace padright'>
+											<input
+												type           = "text"
+												name           = "search"
+												placeholder    = "SEARCH TOURNAMENTS"
+												autocomplete   = "off"
+												autocorrect    = "off"
+												autocapitalize = "off"
+												spellcheck     = "false"
+												id             = "searchtext"
+												class          = "notfirst noresize"
+												tabindex       = "-1"
+											>
+										</span>
+										<span class="centeralign">
+											<button
+												type  = "submit"
+												class = "fa fa-2x fa-search loginicons smallsearch"
+											> </button>
+										</span>
+									</span>
+								</form>
+							</span>
+
+
+						<span id="helpbutton" title="Tabroom Help" class="padleft">
+							<a
+								tabindex = "-1"
+								href     = "http://docs.tabroom.com"
+								target   = "_blank"
+								class    = "fa fa-question-circle fa-2x"
+							>
+							</a>
+						</span>
+
+					</span>
+				</div>
+
+
+
+					<div
+						class = "centeralign hidden"
+						id    = "mobileSearch"
+					>
+						<div class="ninetenths leftalign">
+
+							<form
+								action="/index/search.mhtml"
+								method="post"
+							>
+
+							<input
+								type  = "hidden"
+								name  = "caller"
+								value = "/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1540156"
+							>
+								<span
+									id    = "mobile_searchbox"
+									class = "full flexrow blueborder"
+									title = "Search for tournaments"
+								>
+									<span class='grow fourfifths padright'>
+										<input
+											type           = "text"
+											name           = "search"
+											placeholder    = "Search tournaments by name"
+											autocomplete   = "off"
+											autocorrect    = "off"
+											autocapitalize = "off"
+											spellcheck     = "false"
+											id             = "mobile_searchtext"
+											class          = "notfirst"
+											tabindex       = "-1"
+										>
+									</span>
+									<span class="centeralign nospace">
+										<button
+											type  = "submit"
+											class = "fa fa-2x fa-search loginicons smallsearch"
+										>
+										</button>
+									</span>
+								</span>
+							</form>
+						</div>
+					</div>
+
+				<div class="flexrow menuright">
+
+				<span id="menus">
+						
+	<ul id="nav">
+
+		<li class="top">
+			<a
+				class = "centeralign top_link"
+				href  = "/"
+				title = "Home"
+			>
+				<span class="down text">
+					Home
+				</span>
+				<span class="down icon fa fa-home"></span>
+			</a>
+		</li>
+
+		<li class="top">
+
+			<a
+				class = "centeralign top_link"
+				href  = "/index/circuits.mhtml"
+				title = "Circuits"
+			>
+				<span class="down text">
+					Circuits
+				</span>
+				<span class="down icon fa fa-circle-o-notch"></span>
+			</a>
+		</li>
+
+		<li class="top">
+			<a
+				class = "centeralign top_link"
+				href  = "/index/results/"
+				title = "Results"
+			>
+				<span class="down text">
+					Results
+				</span>
+				<span class="down icon fa fa-trophy"></span>
+			</a>
+		</li>
+
+		<li class="top">
+			<a
+				class = "centeralign top_link"
+				href  = "/index/paradigm.mhtml"
+				title = "Results"
+			>
+				<span class="down text">
+					Paradigms
+				</span>
+				<span class="down icon fa fa-gavel"></span>
+			</a>
+		</li>
+
+		<li class="top">
+			<a
+				class = "centeralign top_link"
+				href  = "/index/help.mhtml"
+				title = "Help"
+			>
+				<span class="down text">
+					Help
+				</span>
+				<span class="down icon fa fa-info"></span>
+			</a>
+		</li>
+
+		<li class="top">
+			<a
+				class = "centeralign top_link"
+				href  = "/index/about.mhtml"
+				title = "About"
+			>
+				<span class="down text">
+					About
+				</span>
+				<span class="down icon fa fa-book"></span>
+			</a>
+		</li>
+
+	</ul>
+
+
+				</span>
+
+				<span class="hamburger">
+					<a
+						class="menuburger fa fa-xl fa-bars"
+						onClick="toggleMobileMenu();"
+					></a>
+				</span>
+
+				</div>
+
+			</div>
+
+
+
+	<div id="wrapper">
+		<div id="content">
+			
+	
+	<script>
+
+		function showEvent() {
+			const eventId = $(`#eventSelector`).val();
+			$(`.eventListing`).addClass('hidden');
+			if (eventId) {
+				$(`#${eventId}`).removeClass('hidden');
+			}
+		}
+
+		$(document).ready( () => {
+			showEvent();
+		});
+	</script>
+
+	<div class="menu">
+
+		<div class="sidenote">
+
+			<h4>Schematics</h4>
+
+			<div class="even full centeralign">
+				<select
+					name     = "eventSelector"
+					id       = "eventSelector"
+					onchange = 'showEvent();'
+				>
+					<option value=""></option>
+						<option value="386474"
+							selected="selected"
+						>Lincoln Douglas</option>
+						<option value="386475"
+							
+						>Policy</option>
+				</select>
+			</div>
+
+				<div class="padleft blueborderleft eventListing hidden" id="386474">
+
+
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539730"
+							>
+								LD
+								Round 1
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539731"
+							>
+								LD
+								Round 2
+							</a>
+							<a
+								class="dkblue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1540156"
+							>
+								LD
+								Round 3
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539732"
+							>
+								LD
+								Round 4
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539733"
+							>
+								LD
+								Round 5
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539734"
+							>
+								LD
+								Round 6
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1541259"
+							>
+								LD
+								Quarterfinals
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539735"
+							>
+								LD
+								SemiFinals
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539736"
+							>
+								LD
+								Finals
+							</a>
+
+
+				</div>
+				<div class="padleft blueborderleft eventListing hidden" id="386475">
+
+
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539737"
+							>
+								Policy
+								Round 1
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539738"
+							>
+								Policy
+								Round 2
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1540154"
+							>
+								Policy
+								Round 3
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539739"
+							>
+								Policy
+								Round 4
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539740"
+							>
+								Policy
+								Round 5
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539741"
+							>
+								Policy
+								Round 6
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1540155"
+							>
+								Policy
+								Quarterfinals
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539742"
+							>
+								Policy
+								Semifinals
+							</a>
+							<a
+								class="blue full nowrap padleft"
+								href="/index/tourn/postings/round.mhtml?tourn_id=40652&round_id=1539743"
+							>
+								Policy
+								Finals
+							</a>
+
+
+				</div>
+
+		</div>
+	</div>
+
+
+
+
+	<div class="main" title="debate 386474">
+
+		
+	<h2 class="centeralign marno">
+		GDI Tournament
+	</h2>
+
+	<h5 class="full centeralign marno">
+		2026
+		&mdash;
+		Spokane,
+		WA/US
+	</h5>
+
+
+
+
+        
+
+		<ul id="tabnav">
+
+			<li class="">
+				 <a href="/index/tourn/index.mhtml?tourn_id=40652"
+				 	>Invite</a>
+			</li>
+
+
+
+
+
+
+				<li class="selected">
+					 <a href="/index/tourn/postings/index.mhtml?tourn_id=40652"
+					 	>Pairings</a>
+				</li>
+
+				<li class="">
+					 <a href="/index/tourn/updates/index.mhtml?tourn_id=40652"
+					 	>Live Updates</a>
+				</li>
+
+
+
+		</ul>
+
+
+
+
+
+
+
+
+					
+	<div class="flexrow">
+
+		<span class="grow third">
+			<h4>LD Round 3</h4>
+		</span>
+
+		<span class="semibold half">
+			<div
+				class = "nospace flexrow"
+				style = "justify-content: center;"
+			>
+				<span class='start half grow'>
+					<div class="full centeralign smallish ltborderbottom nospace padbottomless orangetext">
+						Rounds Start
+					</div>
+
+						<div class="flexrow nospace bluetext centeralign smallish">
+							<span class="grow twothirds padleft padright">
+								Wed 6:30 PM
+							</span>
+						</div>
+				</span>
+
+			</div>
+
+		</span>
+
+		<span
+			id    = "1540156_buttonarea"
+			class = "tenth rightalign"
+		></span>
+	</div>
+
+
+	
+
+	<script type="text/javascript">
+
+        $(document).ready(function() {
+
+			$("#1540156").tablesorter({
+				cssAsc              : "sortup",
+				cssDesc             : "sortdown",
+				cssHeader           : "sortable",
+				sortInitialOrder    : "desc",
+				ignoreCase          : true,
+				saveFileName        : "1540156.csv",
+				sortLocaleCompare   : true,
+				widgets             : ['zebra', 'columns', 'stickyHeaders', 'print', 'output', 'resizable'],
+				textExtraction      : "basic",
+				textAttribute       : 'data-text',
+				initialized         : function(table) {
+					$(".focushere").focus();
+				},
+				widgetOptions : {
+					columns          : [ "primary", "secondary", "tertiary" ],
+					print_rows       : "f",
+					print_columns    : "v",
+					print_now        : true,
+					print_styleSheet : "/lib/css/print.css",
+					output_saveRows      : "visible",
+					output_delivery      : "download",
+					output_saveFileName  : "Tabroom-1540156.csv",
+					resizable            : false,
+
+				}
+			});
+
+
+				var printButtonHTML = `
+					<button
+						id       = 'print_1540156'
+						tabindex = '-1'
+						class    = 'notfirst printbutton buttonwhite redtext fa fa-sm fa-print marleft'
+					>`;
+
+				var outputButtonHTML = `
+					<button
+						id       = 'output_1540156'
+						tabindex = '-1'
+						class    = 'notfirst printbutton buttonwhite greentext fa fa-sm fa-file-excel-o marleft'
+					>`;
+
+				if ( $("#1540156_buttonarea").length) {
+
+						$("#1540156_buttonarea").append(printButtonHTML);
+
+					$("#1540156_buttonarea").append(outputButtonHTML);
+
+				} else {
+
+					var beginButtonRow = "<span id='1540156_buttonarea' class='nospace half rightalign right'>";
+					var endButtonRow = "</span>";
+
+					$("#1540156")
+						.before(beginButtonRow+outputButtonHTML+printButtonHTML+endButtonRow);
+				}
+
+				$("#1540156_buttonarea").on(
+					'click',
+					'#print_1540156',
+					function() {
+						$("#1540156").trigger("printTable");
+						return false;
+					}
+				);
+
+				$("#1540156_buttonarea").on(
+					'click',
+					'#output_1540156',
+					function() {
+
+						$(".hiddencsv").addClass('yo');
+						$(".hide_fromcsv").addClass('hiddencsv');
+						$(".yo").removeClass('hiddencsv');
+
+						$(".hidden_fromcsv .hiddencsv .yo").promise().done( function() {
+							$("#1540156").trigger("outputTable");
+						});
+
+						$(".hide_fromcsv").removeClass('hiddencsv');
+						$(".yo").addClass('hiddencsv');
+						$(".hiddencsv").removeClass('yo');
+
+						return false;
+					}
+				);
+
+			$(`table.hasResizable`).on('resize', resizeTable);
+			resizeTable();
+		});
+
+		function resizeTable() {
+			$('table').trigger('applyWidgets');
+			$('table').trigger('update', [true]);
+		}
+
+	</script>
+
+
+	<table id="1540156">
+
+		<thead>
+
+		<tr class="yellowrow smallish padless">
+
+				<th class="centeralign ">
+					Flight
+				</th>
+
+			<th class="centeralign ">
+				Room
+			</th>
+
+				<th class="smaller centeralign" title="Indicates online/hybrid rounds">
+					ONL
+				</th>
+
+
+				<th class="centeralign ">
+					Aff
+				</th>
+
+				<th class="centeralign ">
+					Neg
+				</th>
+
+				<th class="centeralign smallish">
+					Judging
+				</th>
+
+
+
+		</tr>
+		</thead>
+
+		<tbody>
+				<tr class="smallish">
+
+
+						<td class="centeralign">
+							1
+						</td>
+
+					<td class="nospace">
+
+							<div class='flexrow flexwrap padleftless padrightless hover'>
+
+								Herak 123
+
+								
+
+
+							</div>
+					</td>
+
+						<td class="centeralign" data-text="1">
+							<span class="fa greentext fa-sm fa-laptop"></span>
+						</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368489"
+								>
+									GDI26 Kiekhaefer
+								</a>
+
+					</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368490"
+								>
+									GDI26 Mudrock
+								</a>
+
+					</td>
+<td>								<a
+									class = "full white smallish padtopless padbottomless padleft
+										
+									"
+									href  = "judge.mhtml?judge_id=2866410&tourn_id=40652"
+								>
+									
+									Ney, Riley 
+								</a>
+						</td>
+
+
+				</tr>
+				<tr class="smallish">
+
+
+						<td class="centeralign">
+							2
+						</td>
+
+					<td class="nospace">
+
+							<div class='flexrow flexwrap padleftless padrightless hover'>
+
+								Herak 123
+
+								
+
+
+							</div>
+					</td>
+
+						<td class="centeralign" data-text="0">
+							
+						</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368498"
+								>
+									GDI26 Liu
+								</a>
+
+					</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368499"
+								>
+									GDI26 Maheshwari
+								</a>
+
+					</td>
+<td>								<a
+									class = "full white smallish padtopless padbottomless padleft
+										
+									"
+									href  = "judge.mhtml?judge_id=2866410&tourn_id=40652"
+								>
+									
+									Ney, Riley 
+								</a>
+						</td>
+
+
+				</tr>
+				<tr class="smallish">
+
+
+						<td class="centeralign">
+							1
+						</td>
+
+					<td class="nospace">
+
+							<div class='flexrow flexwrap padleftless padrightless hover'>
+
+								Herak 237
+
+								
+
+
+							</div>
+					</td>
+
+						<td class="centeralign" data-text="1">
+							<span class="fa greentext fa-sm fa-laptop"></span>
+						</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368493"
+								>
+									GDI26 Welty
+								</a>
+
+					</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368501"
+								>
+									GDI26 Mungra
+								</a>
+
+					</td>
+<td>								<a
+									class = "full white smallish padtopless padbottomless padleft
+										
+									"
+									href  = "judge.mhtml?judge_id=2866507&tourn_id=40652"
+								>
+									
+									Agler, Chansey 
+								</a>
+						</td>
+
+
+				</tr>
+				<tr class="smallish">
+
+
+						<td class="centeralign">
+							2
+						</td>
+
+					<td class="nospace">
+
+							<div class='flexrow flexwrap padleftless padrightless hover'>
+
+								Herak 237
+
+								
+
+
+							</div>
+					</td>
+
+						<td class="centeralign" data-text="1">
+							<span class="fa greentext fa-sm fa-laptop"></span>
+						</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368494"
+								>
+									GDI26 Satish
+								</a>
+
+					</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368502"
+								>
+									GDI26 Glover
+								</a>
+
+					</td>
+<td>								<a
+									class = "full white smallish padtopless padbottomless padleft
+										
+									"
+									href  = "judge.mhtml?judge_id=2866507&tourn_id=40652"
+								>
+									
+									Agler, Chansey 
+								</a>
+						</td>
+
+
+				</tr>
+				<tr class="smallish">
+
+
+						<td class="centeralign">
+							2
+						</td>
+
+					<td class="nospace">
+
+							<div class='flexrow flexwrap padleftless padrightless hover'>
+
+								Herak 244
+
+								
+
+
+							</div>
+					</td>
+
+						<td class="centeralign" data-text="1">
+							<span class="fa greentext fa-sm fa-laptop"></span>
+						</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368488"
+								>
+									GDI26 Brown
+								</a>
+
+					</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368491"
+								>
+									GDI26 Newman
+								</a>
+
+					</td>
+<td>								<a
+									class = "full white smallish padtopless padbottomless padleft
+										
+									"
+									href  = "judge.mhtml?judge_id=2866411&tourn_id=40652"
+								>
+									
+									Kumar, Vaden 
+								</a>
+						</td>
+
+
+				</tr>
+				<tr class="smallish">
+
+
+						<td class="centeralign">
+							1
+						</td>
+
+					<td class="nospace">
+
+							<div class='flexrow flexwrap padleftless padrightless hover'>
+
+								Herak 244
+
+								
+
+
+							</div>
+					</td>
+
+						<td class="centeralign" data-text="1">
+							<span class="fa greentext fa-sm fa-laptop"></span>
+						</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368496"
+								>
+									GDI26 Prosise
+								</a>
+
+					</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368492"
+								>
+									GDI26 Stein
+								</a>
+
+					</td>
+<td>								<a
+									class = "full white smallish padtopless padbottomless padleft
+										
+									"
+									href  = "judge.mhtml?judge_id=2866411&tourn_id=40652"
+								>
+									
+									Kumar, Vaden 
+								</a>
+						</td>
+
+
+				</tr>
+				<tr class="smallish">
+
+
+						<td class="centeralign">
+							1
+						</td>
+
+					<td class="nospace">
+
+							<div class='flexrow flexwrap padleftless padrightless hover'>
+
+								Hughes 130
+
+								
+
+
+							</div>
+					</td>
+
+						<td class="centeralign" data-text="0">
+							
+						</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368500"
+								>
+									GDI26 Pegues
+								</a>
+
+					</td>
+
+					<td class="nospace">
+
+
+								<a
+									class = "white smallish nospace padleft padright
+										
+									"
+									href  = "/index/tourn/postings/entry_record.mhtml?tourn_id=40652&entry_id=7368495"
+								>
+									GDI26 Scruggs
+								</a>
+
+					</td>
+<td>								<a
+									class = "full white smallish padtopless padbottomless padleft
+										
+									"
+									href  = "judge.mhtml?judge_id=2866447&tourn_id=40652"
+								>
+									
+									StPeter, Joshua 
+								</a>
+						</td>
+
+
+				</tr>
+		</tbody>
+	</table>
+
+	<div class="full flexrow wrap martopless padtop italic smallish marbottom semibold">
+
+			<span class="full centeralign bluetext marbottom">
+				Rooms with <span class="inline marno fa fa-tiny buttonwhite greentext invert fa-map-o"></span>
+				icons are linked to maps
+			</span>
+
+	</div>
+
+
+
+
+
+			<div class = "martopmore padtopmore bluebordertop full">
+				<p class="centeralign">
+						This round was powermatched high-low within brackets
+							 by S+OP 
+				</p>
+
+				<p
+					class = "biggish semibold centeralign"
+					title = "the Nethmin Liyanage Experience"
+				>
+					Tiebreak Protocol for this round
+				</p>
+
+					<div class="full odd ltbordertop flexrow smallish">
+						<span class="eighth semibold padleft">
+							1
+						</span>
+						<span class="fourfifths padvert">
+							
+				Winloss
+				 from prelim round(s)
+			   
+
+
+						</span>
+					</div>
+					<div class="full odd ltbordertop flexrow smallish">
+						<span class="eighth semibold padleft">
+							2
+						</span>
+						<span class="fourfifths padvert">
+							
+				Points
+				 from prelim round(s)
+			, except the 1 best &amp; worst   
+
+
+						</span>
+					</div>
+					<div class="full odd ltbordertop flexrow smallish">
+						<span class="eighth semibold padleft">
+							3
+						</span>
+						<span class="fourfifths padvert">
+							
+				Points
+				 from prelim round(s)
+			, except the 2 best &amp; worst   
+
+
+						</span>
+					</div>
+					<div class="full odd ltbordertop flexrow smallish">
+						<span class="eighth semibold padleft">
+							4
+						</span>
+						<span class="fourfifths padvert">
+							
+				Points
+				 from prelim round(s)
+			   
+
+
+						</span>
+					</div>
+					<div class="full odd ltbordertop flexrow smallish">
+						<span class="eighth semibold padleft">
+							5
+						</span>
+						<span class="fourfifths padvert">
+							
+				Opponents' avg seed
+				 from prelim round(s)
+			   
+
+
+						</span>
+					</div>
+					<div class="full odd ltbordertop flexrow smallish">
+						<span class="eighth semibold padleft">
+							6
+						</span>
+						<span class="fourfifths padvert">
+							
+				Coinflip
+				 from prelim round(s)
+			   
+
+
+						</span>
+					</div>
+			</div>
+
+	</div>
+
+
+		</div>
+	</div>
+
+			<div id="footer" class="flexrow top centeralign">
+
+				<span class="leftlinks half">
+					<a
+						tabindex = "-1"
+						href     = "https://www.speechanddebate.org/join"
+					>Join the NSDA</a>
+
+					<a
+						tabindex = "-1"
+						href     = "https://www.speechanddebate.org/mission"
+					>About</a>
+
+					<a
+						tabindex = "-1"
+						href     = "mailto:help@tabroom.com"
+					>Help</a>
+
+					<a
+						tabindex = "-1"
+						href     = "https://www.tabroom.com/index/about.mhtml"
+					>Contact</a>
+
+					<a
+						tabindex = "-1"
+						href     = "https://www.speechanddebate.org/privacy-policy"
+					>Privacy Policy</a>
+
+					<a
+						tabindex = "-1"
+						href     = "https://www.speechanddebate.org/terms-conditions"
+					>Terms</a>
+				</span>
+
+
+			</div>
+		</div>
+
+	</body>
+
+</html>
+
+
