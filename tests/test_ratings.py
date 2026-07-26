@@ -702,3 +702,59 @@ def test_a_later_elim_counts_for_more_than_an_earlier_one():
         return st.rating[1] - BASE_RATING
     final, semis, octos, triple = one(1), one(2), one(8), one(32)
     assert final > semis > octos > triple > 0
+
+
+def test_switched_off_mechanisms_are_exactly_inert():
+    """Each shipped-off parameter must change nothing at 0, and still work above it.
+
+    The hot loop short-circuits these rather than evaluating them against zero,
+    so both halves need pinning: the off case must be bit-identical to the
+    engine that never had the mechanism, and the on case must still move.
+    """
+    base = EloParams(k_init=32, k_final=32, k_tau=1)
+    # _stream() keeps the same two partners together every round, so their
+    # ratings never diverge and there is no gap for damping to act on. Mismatch
+    # damping needs a stream that actually builds one: debater 1 earns a rating
+    # alongside 9, then turns up with an untouched partner.
+    mismatch = ([mk(i, [1, 9], [3, 4], 1.0, date="2024-10-01") for i in range(1, 9)]
+                + [mk(50, [1, 2], [5, 6], 0.0, date="2024-10-02")])
+    # The motion offset is leave-one-out across the sections of one round, and
+    # _stream() gives every match its own round, so it needs a multi-room round.
+    motion = [mk(i, [i, i + 100], [i + 200, i + 300], 1.0) for i in range(1, 8)]
+    for _m in motion:
+        _m.round_id = 77
+    # Rust is measured in days idle, so the stream has to span some.
+    rusty = [mk(i, (1, 2), (3, 4), 1.0 if i % 3 else 0.0,
+                date=f"2024-{(i % 11) + 1:02d}-01") for i in range(1, 13)]
+    # Depth is normalised at semis, so it only bites in a round that is both an
+    # elim and not two rooms wide.
+    elims = [mk(i, (1, 2), (3, 4), 1.0 if i % 3 else 0.0, is_elim=1)
+             for i in range(1, 13)]
+    for _m in elims:
+        _m.elim_sections = 4
+    for name, on, ms in (("mismatch_damp", 2.0, mismatch),
+                         ("motion_shrink", 25.0, motion),
+                         ("time_k", 0.3, rusty),
+                         ("elim_depth_exp", 0.5, elims)):
+        ref, ref_p = run_elo(ms, base)
+        off, off_p = run_elo(ms, dataclasses.replace(base, **{name: 0.0}))
+        assert off.rating == ref.rating, f"{name}=0 is not inert"
+        assert [x.expected for x in off_p] == [x.expected for x in ref_p]
+        live, _ = run_elo(ms, dataclasses.replace(base, **{name: on}))
+        assert live.rating != ref.rating, f"{name}={on} does nothing"
+
+
+def test_flat_partner_alpha_is_the_plain_mean():
+    """At 0.5 team_strength must be the mean, and the fast path must not
+    reorder the arithmetic away from alpha*hi + (1-alpha)*lo."""
+    assert team_strength([1400.0, 1800.0], 0.5) == 0.5 * 1800.0 + 0.5 * 1400.0
+    assert team_strength([1800.0, 1400.0], 0.5) == team_strength([1400.0, 1800.0], 0.5)
+    # Above 0.5 the stronger partner is weighted up.
+    assert team_strength([1400.0, 1800.0], 0.8) > team_strength([1400.0, 1800.0], 0.5)
+
+
+def test_credit_weights_shortcut_matches_the_function():
+    """The hot loop substitutes a shared ones-tuple when damping is off."""
+    from npdl_elo.ratings import _ONES
+    for n in (1, 2):
+        assert list(_ONES[n]) == credit_weights([1500.0] * n, 0.0)

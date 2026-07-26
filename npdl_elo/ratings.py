@@ -8,23 +8,24 @@ season, sometimes within a tournament - so a rating attached to a partnership
 decays into noise. Each debater carries their own rating and partnership
 ratings are a derived view (see team_table).
 
-*Unequal partners.* Expectation and blame are handled separately, because they
-pull in opposite directions.
+*Unequal partners.* Two mechanisms were built here and both are now OFF,
+because an ablation across rolling windows found neither paid for itself.
 
-For the *expectation*, a team is not simply the average of its two debaters: a
-strong debater lifts a weak partner further than the mean implies, so team
-strength is ``alpha * stronger + (1 - alpha) * weaker`` with alpha fitted from
-the data.
+For the *expectation*, ``team_strength`` can weight the stronger partner above
+the mean (``partner_alpha``), on the theory that a strong debater lifts a weak
+one further than the average implies. Fitted, alpha came back to 0.5 - the flat
+mean - so the team is simply the average of its two debaters.
 
-For *blame*, a round played alongside a much weaker partner is weak evidence
-about the stronger debater - the result is largely decided by the weak link.
-A varsity debater drawn with a random novice should not be hammered for it, so
-their update is damped in proportion to the rating gap. The damping is
-symmetric across wins and losses; shielding only the losses would let strong
-debaters farm weak partners for free rating. Per-debater K decay does most of
-this work anyway: the novice with four rounds behind them moves on a far larger
-K than their partner with eighty, so the learning lands where the uncertainty
-is.
+For *blame*, ``credit_weights`` can damp the update of a debater carrying a much
+weaker partner (``mismatch_damp``), the result being largely decided by the weak
+link. That is also off. Per-debater K decay turns out to do the work already:
+the novice with four rounds behind them moves on a far larger K than their
+partner with eighty, so the learning lands where the uncertainty is without a
+separate term for it.
+
+Both parameters remain, because the cs_* sweeps in tools/ are the evidence that
+they should stay at zero, and a deleted parameter cannot be re-measured. Both
+cost nothing at runtime while they are off.
 
 *Rounds, not ballots.* A 3-judge panel is one debate, not three. The ballot
 split is used as a fractional score (3-0 -> 1.0, 2-1 -> 0.667), which keeps the
@@ -33,14 +34,16 @@ separately scales the update size, because a 3-0 and a 1-0 produce the same
 score of 1.0 but are not equally strong evidence.
 
 *Side advantage and topic imbalance.* Government and opposition do not win
-equally often, so the expected score carries a fitted side term. Beyond that,
-individual motions lean: every section of a round argues the same motion, so
-that round's aggregate result estimates its lean, shrunk toward the global side
-rate by how few rooms back it up. The correction is applied when *crediting* a
-result - winning on a broken topic should earn less - and computed
-leave-one-out so a match never helps explain away its own outcome. It is
-deliberately not applied to the forecasts the evaluator scores, since at
-prediction time nobody knows yet how a motion will break.
+equally often, so the expected score carries a fitted side term. That one is
+live.
+
+The per-motion correction on top of it (``motion_shrink``) is OFF. The idea was
+that every section of a round argues the same motion, so the round's aggregate
+result estimates that motion's lean, shrunk toward the global side rate by how
+few rooms back it up, and applied when *crediting* a result rather than when
+forecasting it - winning on a broken topic should earn less, but at prediction
+time nobody knows yet how a motion will break. It measured as worth nothing, so
+it is switched off and its per-round pre-pass no longer runs.
 
 *Seasons.* Debaters graduate and improve over a summer, so ratings are pulled
 part-way back to the mean at each season boundary; how far is a tuned
@@ -75,6 +78,12 @@ def _date(s: str):
 BASE_RATING = 1500.0
 SCALE = 400.0
 
+# Shared all-ones credit vectors, indexed by team size. With mismatch_damp off -
+# which is how it ships - credit_weights returns nothing but ones, so the hot
+# loop reaches for one of these instead of calling it and allocating a fresh
+# list for every side of every round.
+_ONES: tuple[tuple[float, ...], ...] = ((), (1.0,), (1.0, 1.0), (1.0, 1.0, 1.0))
+
 
 @dataclass(frozen=True)
 class EloParams:
@@ -85,12 +94,27 @@ class EloParams:
     panel_exp: float = 0.0      # K scales with n_ballots ** panel_exp
     season_carry: float = 0.80  # fraction of rating-above-mean kept across seasons
     elim_weight: float = 1.0    # K multiplier for elimination rounds
-    partner_alpha: float = 0.5  # weight on the STRONGER partner (0.5 = flat mean)
-    mismatch_damp: float = 0.0  # damps the update for a debater carrying a much
-                                # weaker partner (0 disables)
-    motion_shrink: float = 0.0  # pseudo-rounds of shrinkage for per-motion side bias
-                                # (0 disables the correction entirely)
-    elim_depth_exp: float = 0.0  # How much more a LATE elimination round counts
+    partner_alpha: float = 0.5  # Weight on the STRONGER partner. SHIPPED AT 0.5,
+                                # i.e. a flat mean - the carrying effect it
+                                # models did not survive measurement. Swept by
+                                # cs_partner.py, cs_bandfit.py and cs_tune.py;
+                                # free at runtime while it sits at 0.5.
+    mismatch_damp: float = 0.0  # Damps the update for a debater carrying a much
+                                # weaker partner. SHIPPED AT 0.0 (off): K decay
+                                # already puts the learning where the
+                                # uncertainty is. Swept by cs_ablate.py,
+                                # cs_partner.py, cs_bandfit.py and cs_tune.py.
+                                # At 0 the hot loop skips credit_weights
+                                # entirely rather than multiplying by ones.
+    motion_shrink: float = 0.0  # Pseudo-rounds of shrinkage for the per-motion
+                                # side bias. SHIPPED AT 0.0 (off), which also
+                                # skips the per-round pre-pass over every match.
+                                # Swept by cs_ablate.py, cs_bandfit.py and
+                                # cs_tune.py.
+    elim_depth_exp: float = 0.0  # SHIPPED AT 0.0 (off); elim_weight alone sets
+                                # what an elimination round is worth. Swept by
+                                # cs_ablate.py and cs_top.py.
+                                # How much more a LATE elimination round counts
                                 # than an early one, as (2 / rooms) ** this, so
                                 # semis is the reference, a final counts more
                                 # and a partial double-octo less. elim_weight
@@ -100,7 +124,11 @@ class EloParams:
                                 # The NSD/DebateDrills rankings weight rounds by
                                 # tournament prestige; this is the testable
                                 # version of that idea - 0 leaves it off.
-    time_k: float = 0.0         # K grows with the gap since a debater's last round:
+    time_k: float = 0.0         # SHIPPED AT 0.0 (off), so rust_mult never runs.
+                                # season_carry already handles the same idea at
+                                # a coarser grain. Swept by cs_ablate.py,
+                                # cs_bandfit.py and cs_tune.py.
+                                # K grows with the gap since a debater's last round:
                                 # multiplier (1 + days/30) ** time_k, capped by
                                 # time_cap. 0 disables it. season_carry is a
                                 # discrete stand-in for the same idea - a debater
@@ -586,11 +614,14 @@ class EloState:
         p = self.params
         if not p.speak_a:
             return r
-        n_s = self.speak_n.get(pid, 0.0)
-        if n_s <= 0:
-            return r
+        # The experience cutoff is tested before the speaks lookup: both paths
+        # return r untouched, and with speak_max_games on, every veteran's round
+        # then costs one dict lookup instead of two.
         n = self.games.get(pid, 0)
         if p.speak_max_games and n >= p.speak_max_games:
+            return r
+        n_s = self.speak_n.get(pid, 0.0)
+        if n_s <= 0:
             return r
         zbar = self.speak_sum.get(pid, 0.0) / n_s
         lam = (p.speak_a * (p.speak_ke / (n + p.speak_ke))
@@ -914,6 +945,7 @@ def run_elo(
     p_parli_w = params.judge_parli_weight
     p_field = params.field_exp
     p_damp = params.mismatch_damp
+    damp_on = p_damp > 0
     p_split = params.partner_split
     p_split_end = params.partner_split_end
     p_monotone = params.monotone_result
@@ -966,8 +998,10 @@ def run_elo(
         gov_ratings = [effective(p) for p in m.gov]
         opp_ratings = [effective(p) for p in m.opp]
         lg = leagues.get(m.tourn_id)
-        gov_home = sum(st_home_bonus(p, lg) for p in m.gov) / max(len(m.gov), 1)
-        opp_home = sum(st_home_bonus(p, lg) for p in m.opp) / max(len(m.opp), 1)
+        n_gov = len(m.gov) or 1
+        n_opp = len(m.opp) or 1
+        gov_home = sum(st_home_bonus(p, lg) for p in m.gov) / n_gov
+        opp_home = sum(st_home_bonus(p, lg) for p in m.opp) / n_opp
         r_gov = team_strength(gov_ratings, p_alpha) + gov_home
         r_opp = team_strength(opp_ratings, p_alpha) + opp_home
         actual = m.gov_score
@@ -1056,8 +1090,11 @@ def run_elo(
         # _clamp is inlined here: it is two comparisons, and the call was
         # costing more than the work.
         clamp_gov = p_monotone and won_gov != 0
-        for pid, cw, sp in zip(m.gov, credit_weights(gov_ratings, p_damp),
-                               gov_split):
+        # With damping off every weight is 1.0, so the call and its list are
+        # skipped rather than recomputed for both sides of every round.
+        gov_cw = credit_weights(gov_ratings, p_damp) if damp_on else _ONES[n_gov]
+        opp_cw = credit_weights(opp_ratings, p_damp) if damp_on else _ONES[n_opp]
+        for pid, cw, sp in zip(m.gov, gov_cw, gov_split):
             d = st_k_for(pid, today) * weight * (cw * delta + sp)
             if clamp_gov:
                 if won_gov > 0:
@@ -1068,8 +1105,7 @@ def run_elo(
             st_rating[pid] = st_rating.get(pid, BASE_RATING) + d
             if track_schools:
                 bump(pid, d)
-        for pid, cw, sp in zip(m.opp, credit_weights(opp_ratings, p_damp),
-                               opp_split):
+        for pid, cw, sp in zip(m.opp, opp_cw, opp_split):
             d = st_k_for(pid, today) * weight * (-cw * delta + sp)
             if clamp_gov:
                 if won_gov < 0:
