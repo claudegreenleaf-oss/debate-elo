@@ -51,8 +51,14 @@ const FEEDBACK_TARGET = {
    2. METRIC NOTES — units, period, method
    ================================================================ */
 const METRIC_UNITS = {
+  /* The most important sentence on the site. Elo is an exponentially weighted
+     filter, not an average: it tracks a debater who is changing rather than
+     converging on a fixed number. Every place the rating is presented as a
+     standing has to say so, or a 2018 debater at the top of an all-time table
+     reads as a mistake. */
   elo: 'Rating points; everyone starts at 1500 and the field average stays near it. '
-     + 'Covers every round in the season selected.',
+     + 'It is current form over a trailing window of rounds, not a verdict on a whole career — '
+     + 'a debater who peaked in 2018 and stopped is still carried at the form they stopped on.',
   peak_elo: 'Rating points — the highest single reading of the career, whatever season is selected.',
   perf: 'Rating points. Worked back from the ratings of the opponents actually faced '
       + 'and the share of rounds won against them, so one lucky season shows up here before it shows up in Elo.',
@@ -70,8 +76,20 @@ const METRIC_UNITS = {
 };
 /* Metrics this file adds, which the bundle has no note for. */
 const EXTRA_NOTES = {
-  se: 'The ± is one standard error on the rating, in points. Two debaters whose bands overlap are not '
-    + 'separated by the results: a 71-point gap can sit inside one error bar.',
+  se: 'The ± is how far this rating could be out, in rating points, measured by splitting the '
+    + 'debater\u2019s match record in half at random and reading how far the two halves disagree. '
+    + 'Two debaters whose bands overlap are not separated by the results: a 71-point gap can sit '
+    + 'inside one error bar. It is LARGER for experienced debaters, whose ratings range over a far '
+    + 'wider band, and that is measured rather than assumed \u2014 it is not a count of how much '
+    + 'record is behind the number. Rounds is that.',
+  rel: 'How much of this rating is signal rather than noise, from 0 to 1, measured by splitting the '
+     + 'match record in half at random and correlating the two halves. Across the whole database it '
+     + 'runs from about 0.32 to 0.58. It PEAKS at around twenty rounds and falls away on both sides, '
+     + 'so it is not a reward for turning up: a 250-round career is measured very slightly less '
+     + 'cleanly than a 40-round one, because the rating is tracking form that is genuinely moving.',
+  last_season: 'The last season this debater has a round in. 2018 means the 2018\u201319 season. '
+             + 'This table is all-time unless a season is chosen in the header, so a name at the top '
+             + 'may have stopped competing years ago.',
   rank_band: 'Where this debater could plausibly sit in the table, not where they happen to land. '
            + 'The range is every position they would hold if their rating were one standard error higher or lower, '
            + 'against the field as it stands. A wide band means the order here is not evidence.',
@@ -86,7 +104,10 @@ const EXTRA_NOTES = {
             + 'Tabroom labels elimination rounds with bare numbers, so the depth is worked out from how many '
             + 'rooms the round ran: one room is the final, two the semifinals, four the quarterfinals. '
             + 'A partial break rounds up — a three-room round is quarters.',
-  rounds: 'Number of debates on record in the current season view. Every round counts once, prelim or elim.',
+  rounds: 'Debates on record in the current season view; every round counts once, prelim or elim. '
+        + 'This is how much record is behind the rating, which is the question people usually mean '
+        + 'when they ask how well established it is \u2014 a different question from how precisely '
+        + 'it is measured, and the ± does not answer it.',
   ballots: 'Number of individual judge ballots, so a three-judge panel is three.',
 };
 function mnote(k, extra) {
@@ -109,16 +130,42 @@ const eloSE = d => {
   if (d.elo_se != null) return d.elo_se;
   return d.glicko2_rd != null ? d.glicko2_rd : null;
 };
-/* Measured, not assumed: the rating code splits the match record in half at
-   random three times and reads how far the two halves disagree. It does NOT
-   fall with rounds played — a newcomer's rating is noisy because it is mostly
-   speaker points, a veteran's because eight seasons of carry have amplified
-   every disagreement — so the tooltip must not promise that more debates make
-   the number safer. */
-const SE_NOTE = EXTRA_NOTES.se + (HAS_ELO_SE
-  ? ' Measured by splitting the match record in half at random and reading how far the halves disagree — '
-    + 'about 68 points at its narrowest, 95 at its widest. It does not shrink with rounds played.'
-  : ' Taken from the Glicko-2 rating deviation, which measures the same thing on the same scale.');
+/* Never write "more rounds, more certain" anywhere on this site. It is false
+   here, and the numbers on screen contradict it: `elo_se` RISES with experience
+   (75 points at three rounds, 100 at forty-plus) because a veteran's rating
+   ranges far more widely, while `elo_rel` PEAKS around twenty rounds and falls
+   away on both sides. Both are measured over three disjoint half-splits of the
+   real match record. The honest framing is that the rating tracks form rather
+   than converging on a fixed truth, and that rounds played — not either of
+   these — is the number that says how much record is behind it. */
+const SE_NOTE = HAS_ELO_SE ? EXTRA_NOTES.se
+  : 'The ± is Glicko-2\u2019s rating deviation, which measures how far the rating could be out, '
+  + 'in rating points, on the same scale as the rating itself.';
+
+/* The trust reading the site leads with. `elo_rel` is scale-free, so nobody has
+   to hold the rating scale in their head to read it; `elo_se` is in points and
+   is kept only as the ± beside the number it belongs to. `elo_lcb` is in the
+   bundle and is deliberately unused: C/sqrt(rounds) fits the measured error
+   worse than a flat line does, so it must not rank anything. */
+const HAS_ELO_REL = debaters.some(d => d.elo_rel != null);
+const REL_LO = 0.30, REL_HI = 0.65;
+function relCell(d) {
+  const v = d.elo_rel;
+  if (v == null) return '';
+  const t = Math.max(0, Math.min(1, (v - REL_LO) / (REL_HI - REL_LO)));
+  return `${v.toFixed(2)}<span class="rel" aria-hidden="true"><i style="width:${(t * 100).toFixed(0)}%"></i></span>`;
+}
+
+/* Rounds and last season, carried beside every rating rather than left in a
+   column somewhere off to the right. Without them a 64-round 2018 rating at the
+   top of an all-time table simply reads as broken. */
+function recordLine(d) {
+  const bits = [];
+  if (d.rounds != null) bits.push(int0(d.rounds) + ' rounds');
+  if (d.last_season != null)
+    bits.push('last ' + d.last_season + '\u2013' + String(d.last_season + 1).slice(2));
+  return bits.length ? `<span class="rk rec">${bits.join(' \u00b7 ')}</span>` : '';
+}
 
 /* A rating with its error bar. */
 function withSE(v, d, fmt = int0) {
@@ -174,8 +221,37 @@ function ratingStat(value, d, rank, total) {
   const b = rankBand(d);
   const sub = [];
   if (rank) sub.push('#' + Number(rank).toLocaleString() + (total ? ' of ' + total.toLocaleString() : ''));
-  if (b && b.best !== b.worst) sub.push(`could be #${b.best.toLocaleString()}–${b.worst.toLocaleString()}`);
-  return withSE(value, d) + (sub.length ? `<span class="rk band">${sub.join(' · ')}</span>` : '');
+  if (b && b.best !== b.worst) sub.push(`could be #${b.best.toLocaleString()}\u2013${b.worst.toLocaleString()}`);
+  return withSE(value, d) + (sub.length ? `<span class="rk band">${sub.join(' \u00b7 ')}</span>` : '')
+    + recordLine(d);
+}
+
+/* A line above a season-sensitive table saying, in words, what its rows are.
+   The season selector lives in the far corner of the header and people do not
+   see it, so an all-time table reads as a current one and a name that stopped
+   competing in 2018 sitting at the top reads as a fault. This says which table
+   you are looking at and switches between the two, which is also the quickest
+   way to notice that the selector up there does anything at all. */
+function scopeBar(host, rows) {
+  const latest = Math.max(...D.seasons);
+  const el = document.createElement('div');
+  el.className = 'scope';
+  const n = rows.length.toLocaleString();
+  el.innerHTML = SEASON === 'all'
+    ? `<b>All time</b><span>${n} debaters, every season since ${Math.min(...D.seasons)}. `
+      + `A rating is current form over a trailing window of rounds, so the top of this table `
+      + `can belong to someone who last competed years ago \u2014 the rounds and last season `
+      + `beside each rating say which.</span>`
+      + `<button class="scope-go" data-season="${latest}">show ${latest}\u2013${String(latest + 1).slice(2)} only</button>`
+    : `<b>${SEASON}\u2013${String(+SEASON + 1).slice(2)}</b><span>${n} debaters who competed that season, `
+      + `rated on where they stood at the end of it.</span>`
+      + `<button class="scope-go" data-season="all">show all time</button>`;
+  host.insertBefore(el, host.firstChild);
+  el.querySelector('.scope-go').onclick = e => {
+    const sel = document.getElementById('season');
+    sel.value = e.currentTarget.dataset.season;
+    sel.dispatchEvent(new Event('change'));
+  };
 }
 
 /* ================================================================

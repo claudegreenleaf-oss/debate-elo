@@ -559,13 +559,19 @@ function openDebater(id) {
 
   const body = show(
     `${badge(d.title)}${esc(short(d.name))}`,
+    // Seasons spelled out rather than "2017–2018", which reads as one season
+    // when it is two, and the round count sits beside them because how much
+    // record is behind a rating is the first thing anyone should see.
     `${esc(d.school_c || d.school || '')}${d.region ? ' · ' + esc(d.region) : ''} · ` +
-    `${d.first_season}–${d.last_season}${d.title ? ' · ' + TITLE_LABEL[d.title] : ''}` +
+    `${d.first_season}–${String(d.first_season + 1).slice(2)} to ` +
+    `${d.last_season}–${String(d.last_season + 1).slice(2)} · ${int0(d.rounds)} rounds` +
+    `${d.title ? ' · ' + TITLE_LABEL[d.title] : ''}` +
     `${d.milestone ? ' · ' + MILE_LABEL[d.milestone] : ''}`,
     statGrid([
       [`Rating${mtip('elo', SE_NOTE)}`,
         ratingStat(elo, d, rank, SEASON === 'all' ? D.counts.ranked : null),
-        SEASON === 'all' ? 'all time, ± one standard error' : 'that season, ± one standard error'],
+        SEASON === 'all' ? 'form when they stopped, not a career verdict' : 'where they stood that season'],
+      [`Signal${mtip('rel')}`, d.elo_rel == null ? '—' : relCell(d), 'share of it that is real'],
       [`Peak${mtip('peak_elo')}`, ranked(d.peak_elo, rankIn(debaters, 'peak_elo', d.peak_elo), debaters.length), 'career high, all time'],
       [`Performance${mtip('perf')}`, ranked(d.perf, rankIn(debaters, 'perf', d.perf), debaters.length), 'implied by results'],
       [`Opposition faced${mtip('sos')}`, int0(d.sos), 'mean opponent rating'],

@@ -9,6 +9,40 @@
 .rk.band { color: var(--muted); font-variant-numeric: tabular-nums; }
 td .rk.band { font-size: 9px; }
 
+/* ---- how much record is behind a rating ----
+   Sits under the number in the same slot the rank band uses, so a rating is
+   never read without the two facts that qualify it. */
+.rk.rec { color: var(--muted); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+td .rk.rec { font-size: 9px; }
+.grid .rk.rec { font-size: 11px; margin-top: 3px; }
+
+/* ---- signal: elo_rel, 0..1 ----
+   A bar rather than a bare decimal, because 0.50 against 0.58 means nothing
+   cold. Scaled 0.30–0.65, which is the range the whole database occupies. */
+.rel { display: block; height: 3px; margin-top: 3px; background: var(--line);
+  border-radius: 2px; overflow: hidden; }
+.rel i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+.grid .rel { height: 5px; margin-top: 6px; }
+
+/* ---- what this table is showing ----
+   The season selector is in the far corner of the header and nobody sees it,
+   so an all-time table gets read as a current one. */
+.scope { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  background: var(--raised); border: 1px solid var(--line); border-left: 3px solid var(--accent);
+  border-radius: 3px; padding: 9px 12px; margin-bottom: 11px; font-size: 12.5px; }
+.scope b { font-family: var(--mono); font-size: 10px; letter-spacing: .09em;
+  text-transform: uppercase; color: var(--accent); flex: none; }
+.scope span { color: var(--muted); min-width: 0; flex: 1 1 300px; }
+.scope-go { font-family: var(--mono); font-size: 10px; text-transform: uppercase;
+  letter-spacing: .06em; background: var(--surface); border: 1px solid var(--line);
+  color: var(--ink-soft); padding: 5px 9px; border-radius: 2px; cursor: pointer; flex: none; }
+.scope-go:hover { border-color: var(--accent); color: var(--accent); }
+
+/* The season selector itself, named so it reads as a control rather than an
+   ornament. */
+.tools .sel-lab { font-family: var(--mono); font-size: 9.5px; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--muted); }
+
 /* ---- table empty state ----
    A filter that matches nothing used to leave a header over blank space. */
 tr.empty td { text-align: center; padding: 34px 16px; color: var(--muted); }

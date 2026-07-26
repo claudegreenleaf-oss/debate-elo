@@ -86,3 +86,31 @@
   .eq { font-size: 15px; padding: 14px; }
   .mth-vals .d { display: none; }
 }
+
+/* ---- the measured reliability curve ----
+   The one table on the site that answers "why is this number not what I
+   expect", so it gets a bar and a marked peak rather than five columns of
+   decimals nobody reads. */
+table.mth-rel { border-collapse: collapse; width: 100%; font-size: 12px; margin: 10px 0 4px; }
+table.mth-rel th { font-family: var(--mono); font-size: 9px; letter-spacing: .07em;
+  text-transform: uppercase; color: var(--muted); text-align: left; font-weight: 400;
+  padding: 4px 8px; border-bottom: 1px solid var(--line); }
+table.mth-rel td { padding: 4px 8px; border-bottom: 1px solid var(--line-soft);
+  font-variant-numeric: tabular-nums; }
+table.mth-rel .r { text-align: right; font-family: var(--mono); }
+table.mth-rel td.bar { width: 34%; padding-left: 2px; }
+table.mth-rel td.bar span { display: block; height: 6px; border-radius: 3px;
+  background: var(--line); }
+table.mth-rel tr.peak td { color: var(--ink); font-weight: 600; }
+table.mth-rel tr.peak td.bar span { background: var(--accent); }
+table.mth-rel tbody tr:not(.peak) td.bar span { background: var(--accent-soft); }
+:root[data-theme="dark"] table.mth-rel tbody tr:not(.peak) td.bar span,
+  table.mth-rel tbody tr:not(.peak) td.bar span { border: 1px solid var(--line); }
+
+/* ---- parameters the engine carries but never applies ---- */
+.mth-dead { margin-top: 14px; }
+.mth-dead > summary { font-family: var(--mono); font-size: 10px; letter-spacing: .06em;
+  text-transform: uppercase; color: var(--muted); cursor: pointer; padding: 6px 0; }
+.mth-dead > summary:hover { color: var(--accent); }
+.mth-dead .val.off { color: var(--muted); }
+.mth-step .txt { margin-left: 10px; }

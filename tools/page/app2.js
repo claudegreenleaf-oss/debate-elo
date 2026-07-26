@@ -103,13 +103,23 @@ function table(host, get, cols, opts = {}) {
 }
 
 /* ---------------- panels ---------------- */
+/* Rounds and last season sit immediately after the rating, and again inside the
+   rating cell itself. That is deliberate duplication: the columns are there to
+   sort and filter on, the inline line is there because a reader looking at the
+   top of an all-time table has to be told, without going hunting, that the
+   number in front of them is 64 rounds of 2018 form. */
 function buildDebaters() {
-  table('p-debaters', debaterRows, [
+  const el = document.getElementById('p-debaters');
+  table(el, debaterRows, [
     { k: 'rank', t: '#', n: 1, h: mnote('rank_band'), f: rankCell },
     { k: 'name', t: 'Debater', f: nameCell },
     { k: 'school_c', t: 'School', f: d => esc(d.school_c || d.school || '') },
     { k: 'region', t: 'Region', h: 'The NPDL region the school is listed in. Blank where Tabroom never said.' },
-    { k: 'elo', t: 'Elo', n: 1, h: mnote('elo', SE_NOTE), f: d => withSE(d.elo, d) },
+    { k: 'elo', t: 'Elo', n: 1, h: mnote('elo', SE_NOTE), f: d => withSE(d.elo, d) + recordLine(d) },
+    { k: 'rounds', t: 'Rounds', n: 1, h: mnote('rounds'), f: d => int0(d.rounds) },
+    { k: 'last_season', t: 'Last', n: 1, h: mnote('last_season'),
+      f: d => d.last_season == null ? '' : `${d.last_season}–${String(d.last_season + 1).slice(2)}` },
+    { k: 'elo_rel', t: 'Signal', n: 1, h: mnote('rel'), f: relCell },
     { k: 'peak_elo', t: 'Peak', n: 1, h: mnote('peak_elo'), f: d => int0(d.peak_elo) },
     { k: 'perf', t: 'Perf', n: 1, h: mnote('perf'), f: d => int0(d.perf) },
     { k: 'sos', t: 'Opp faced', n: 1, h: mnote('sos'), f: d => int0(d.sos) },
@@ -118,16 +128,17 @@ function buildDebaters() {
     { k: '_elimw', t: 'Elims', n: 1, h: mnote('elim_rec'), f: elimRec },
     { k: 'form', t: 'Form', n: 1, h: mnote('form'), f: d => d.form == null ? '' : `<span class="${d.form >= 0 ? 'up' : 'dn'}">${signed(d.form)}</span>` },
     { k: 'percentile', t: 'Pct', n: 1, h: mnote('percentile'), f: d => dec1(d.percentile) },
-    { k: 'rounds', t: 'Rounds', n: 1, h: mnote('rounds'), f: d => int0(d.rounds) },
     { k: 'win_pct', t: 'Win %', n: 1, h: mnote('win_pct'), f: d => dec1(d.win_pct) },
     { k: 'z_adj_mean', t: 'Speaks', n: 1, h: mnote('z_adj_mean'), f: d => dec1(d.z_adj_mean) },
-    { k: 'last_season', t: 'Last', n: 1, h: 'The season this debater last has a round in. 2024 means the 2024–25 season.' },
-  ], { sort: 'elo', ph: 'filter debaters…', searchIn: ['name', 'school_c', 'school', 'region'],
+  ], { id: 'p-debaters', sort: 'elo', ph: 'filter debaters…',
+       searchIn: ['name', 'school_c', 'school', 'region'],
        open: d => 'd:' + d.person_id,
        ranges: [{ k: 'elo', t: 'Elo' }, { k: 'rounds', t: 'Rounds' },
+                { k: 'last_season', t: 'Last season' },
                 { k: 'win_pct', t: 'Win %' }, { k: 'peak_elo', t: 'Peak' },
                 { k: 'z_adj_mean', t: 'Speaks', step: 0.1 }, { k: 'sos', t: 'Opp faced' },
                 { k: '_elimw', t: 'Elim wins' }] });
+  scopeBar(el, debaterRows());
 }
 function buildTeams() {
   table('p-teams', () => teams, [

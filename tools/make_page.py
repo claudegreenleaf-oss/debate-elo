@@ -32,7 +32,9 @@ BODY = """<meta charset="utf-8">
 <header class="top">
   <h1>NPDL <b>Parli</b></h1>
   <div class="tools">
-    <select id="season" aria-label="season"></select>
+    <label class="sel-lab" for="season">season</label>
+    <select id="season" aria-label="season"
+      title="changes what every table on the site means"></select>
     <button class="icon" id="shuffle" title="new colour scheme">&#9673; colours</button>
     <button class="icon" id="theme" title="light or dark">&#9681;</button>
     <button class="icon" id="help" title="keyboard shortcuts" aria-label="keyboard shortcuts">?</button>
