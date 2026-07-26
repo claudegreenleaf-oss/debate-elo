@@ -135,6 +135,13 @@ class EloParams:
     speak_ke: float = 12.0      # win-record rounds at which speaks holds half
                                 # the weight it holds for a debutant
     speak_ks: float = 1.0       # scored rounds needed before speaks is trusted
+    partner_split: float = 0.0  # Zero-sum movement between partners driven by
+                                # their own speaker scores - see speak_split().
+                                # Fixes the case where a debater who got ahead
+                                # early keeps a permanent lead over a partner
+                                # they always play with, because a partnership
+                                # winning exactly as expected produces no
+                                # surprise for either of them to learn from.
     speak_in_update: bool = False  # Whether the fused rating also drives the
                                 # UPDATE, or only the forecast. Measured: only
                                 # the forecast. Feeding it into the update too
@@ -145,11 +152,13 @@ class EloParams:
                                 # scored 0.6233 against 0.6208 for the forecast
                                 # alone, so this stays off.
     speak_max_games: int = 0    # if >0, fuse ONLY for debaters below this many
-                                # rounds. Not a tuning knob - it is how the
-                                # spillover claim is isolated: with it set to
-                                # 20, no veteran's own rating is ever fused, so
-                                # any gain in the 40+ band can only have come
-                                # from their opponents being estimated better.
+                                # rounds - a hard cutoff on top of speak_ke's
+                                # smooth decay, fitted like any other parameter.
+                                # It doubles as the instrument for isolating
+                                # spillover: set to 20, no veteran's own rating
+                                # is ever fused, so any gain left in the 40+
+                                # band can only have come from their opponents
+                                # being estimated better.
     margin_weight: float = 0.0  # Blend the ballot result with the speaker-point
                                 # margin. TrueSkill 2 gains much of its edge from
                                 # in-game performance stats; speaker points are
@@ -351,6 +360,35 @@ def credit_weights(ratings: list[float], damp: float) -> list[float]:
     ]
 
 
+def speak_split(pids, speaks, match_id: int, beta: float) -> list[float]:
+    """Zero-sum rating movement between partners, from their own scores.
+
+    Who deserves the credit inside a partnership is not identified by the team
+    result: if the pair keeps winning exactly as expected, the surprise is zero
+    and neither rating moves, so whatever split the ratings started with is the
+    split they keep. A debater who got ahead early and then partnered with
+    someone weaker can stay ahead of them indefinitely on no further evidence.
+
+    Speaker points identify it, because they are awarded per debater. This term
+    moves the partner who out-scored the other toward them and the other away,
+    by an equal and opposite amount, so the pair's combined rating is untouched
+    and only the split changes.
+
+    Distinct from ``margin_weight``, which compares the TEAM's points with the
+    opponents' to decide how much the result was worth.
+    """
+    if not beta or speaks is None or len(pids) != 2:
+        return [0.0] * len(pids)
+    zs = []
+    for p in pids:
+        v = speaks.get((match_id, p))
+        if v is None:
+            return [0.0] * len(pids)
+        zs.append(v[0] if isinstance(v, tuple) else v)
+    mid = (zs[0] + zs[1]) / 2.0
+    return [beta * (z - mid) for z in zs]
+
+
 def _motion_offset(
     loo_gov_rate: float, n: float, prior_rate: float, shrink: float
 ) -> float:
@@ -378,7 +416,7 @@ class EloState:
     wins: dict[int, float] = field(default_factory=dict)
     peak: dict[int, float] = field(default_factory=dict)
     speak_sum: dict[int, float] = field(default_factory=dict)
-    speak_n: dict[int, int] = field(default_factory=dict)
+    speak_n: dict[int, float] = field(default_factory=dict)  # weighted count
     last_season: int | None = None
     history: list[tuple] = field(default_factory=list)
 
@@ -426,7 +464,7 @@ class EloState:
         p = self.params
         if not p.speak_a:
             return r
-        n_s = self.speak_n.get(pid, 0)
+        n_s = self.speak_n.get(pid, 0.0)
         if n_s <= 0:
             return r
         n = self.games.get(pid, 0)
@@ -493,8 +531,26 @@ _LEAGUE_PATTERNS = (
 )
 
 
-def load_speaks(conn, min_cell: int = 8, min_event: int = 20
-                ) -> dict[tuple[int, int], float]:
+def judge_prior_ballots(conn) -> dict[tuple[int, int], int]:
+    """(judge, tournament) -> ballots that judge had already sat before it.
+
+    Strictly prior, so using it to weight a score cannot smuggle in anything
+    about the round being weighted.
+    """
+    acc: dict[int, int] = {}
+    out: dict[tuple[int, int], int] = {}
+    for r in conn.execute(
+        "SELECT judge_id, tourn_id, ballots FROM judge_activity"
+        " WHERE judge_id IS NOT NULL ORDER BY date, tourn_id"
+    ):
+        out[(r["judge_id"], r["tourn_id"])] = acc.get(r["judge_id"], 0)
+        acc[r["judge_id"]] = acc.get(r["judge_id"], 0) + (r["ballots"] or 0)
+    return out
+
+
+def load_speaks(conn, min_cell: int = 8, min_event: int = 20,
+                judge_min: int = 0, judge_mult: float = 1.0
+                ) -> dict[tuple[int, int], float | tuple[float, float]]:
     """(match, debater) -> that debater's speaker score, standardised.
 
     Raw points are not comparable across the database: judges use different
@@ -506,13 +562,22 @@ def load_speaks(conn, min_cell: int = 8, min_event: int = 20
     Standardising inside the judge is also what makes the scale problem go
     away without having to detect which scale was in use - a judge's own mean
     and spread absorb it, whatever it was.
+
+    With ``judge_mult`` above 1, a score from a judge who has already sat at
+    least ``judge_min`` ballots counts for more, and the returned value becomes
+    ``(z, weight)`` rather than a bare z. The weight is carried through to the
+    engine's evidence count, so an experienced panel is worth more than one
+    observation and a first-timer's is worth less.
     """
     rows = list(conn.execute("""
-        SELECT b.match_id, b.judge_id, sp.person_id, sp.points, m.event_id
+        SELECT b.match_id, b.judge_id, sp.person_id, sp.points,
+               m.event_id, m.tourn_id
         FROM speaker_points sp
         JOIN ballots b ON b.ballot_id = sp.ballot_id
         JOIN matches m ON m.match_id = b.match_id
         WHERE sp.points IS NOT NULL"""))
+    weighted = judge_mult != 1.0 and judge_min >= 0
+    prior = judge_prior_ballots(conn) if weighted else {}
     by_cell: dict[tuple, list[float]] = {}
     by_event: dict[int, list[float]] = {}
     for r in rows:
@@ -526,14 +591,27 @@ def load_speaks(conn, min_cell: int = 8, min_event: int = 20
     cell = {k: stats(v) for k, v in by_cell.items() if len(v) >= min_cell}
     event = {k: stats(v) for k, v in by_event.items() if len(v) >= min_event}
 
-    acc: dict[tuple[int, int], list[float]] = {}
+    acc: dict[tuple[int, int], list[tuple[float, float]]] = {}
     for r in rows:
         ms = cell.get((r["event_id"], r["judge_id"])) or event.get(r["event_id"])
         if not ms or ms[1] <= 1e-9:
             continue
+        w = 1.0
+        if weighted:
+            n_prior = prior.get((r["judge_id"], r["tourn_id"]), 0)
+            w = judge_mult if n_prior >= judge_min else 1.0
         acc.setdefault((r["match_id"], r["person_id"]), []).append(
-            (r["points"] - ms[0]) / ms[1])
-    return {k: sum(v) / len(v) for k, v in acc.items()}
+            ((r["points"] - ms[0]) / ms[1], w))
+
+    out: dict[tuple[int, int], float | tuple[float, float]] = {}
+    for k, v in acc.items():
+        tw = sum(w for _, w in v)
+        z = sum(z_ * w for z_, w in v) / tw
+        # The round is worth the MEAN of its ballots' weights: a panel of three
+        # experienced judges is a better read than one, not three times the
+        # evidence about the debater.
+        out[k] = z if not weighted else (z, tw / len(v))
+    return out
 
 
 def load_leagues(conn) -> dict[int, str]:
@@ -707,12 +785,16 @@ def run_elo(
         # Each debater moves on their own K, so the newcomer (large K) absorbs
         # most of the learning while the established partner (small K) barely
         # shifts. Mismatch damping further shields whoever is carrying.
-        for pid, cw in zip(m.gov, credit_weights(gov_ratings, params.mismatch_damp)):
-            d = state.k_for(pid, m.date[:10]) * weight * cw * delta
+        gov_split = speak_split(m.gov, speaks, m.match_id, params.partner_split)
+        opp_split = speak_split(m.opp, speaks, m.match_id, params.partner_split)
+        for pid, cw, sp in zip(m.gov, credit_weights(gov_ratings,
+                                                     params.mismatch_damp), gov_split):
+            d = state.k_for(pid, m.date[:10]) * weight * (cw * delta + sp)
             state.rating[pid] = state.get(pid) + d
             bump(pid, d)
-        for pid, cw in zip(m.opp, credit_weights(opp_ratings, params.mismatch_damp)):
-            d = -state.k_for(pid, m.date[:10]) * weight * cw * delta
+        for pid, cw, sp in zip(m.opp, credit_weights(opp_ratings,
+                                                     params.mismatch_damp), opp_split):
+            d = state.k_for(pid, m.date[:10]) * weight * (-cw * delta + sp)
             state.rating[pid] = state.get(pid) + d
             bump(pid, d)
 
@@ -720,10 +802,11 @@ def run_elo(
             state.games[pid] = state.games.get(pid, 0) + 1
             state.last_day[pid] = m.date[:10]
             if speaks is not None:
-                z = speaks.get((m.match_id, pid))
-                if z is not None:
-                    state.speak_sum[pid] = state.speak_sum.get(pid, 0.0) + z
-                    state.speak_n[pid] = state.speak_n.get(pid, 0) + 1
+                v = speaks.get((m.match_id, pid))
+                if v is not None:
+                    z, w = v if isinstance(v, tuple) else (v, 1.0)
+                    state.speak_sum[pid] = state.speak_sum.get(pid, 0.0) + w * z
+                    state.speak_n[pid] = state.speak_n.get(pid, 0.0) + w
             if leagues:
                 _lg = leagues.get(m.tourn_id)
                 if _lg:

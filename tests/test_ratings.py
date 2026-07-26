@@ -563,3 +563,43 @@ def test_on_predict_sees_state_before_the_update():
     # The first match is predicted with nobody having any rounds behind them.
     assert seen[0] == (1, 0)
     assert seen[1] == (2, 1)
+
+
+def test_speak_split_is_zero_sum_between_partners():
+    from npdl_elo.ratings import speak_split
+    z = {(7, 1): 1.2, (7, 2): -0.4}
+    a, b = speak_split((1, 2), z, 7, 0.05)
+    assert a + b == pytest.approx(0.0)
+    assert a > 0 > b            # the higher scorer moves toward their partner
+
+
+def test_speak_split_is_silent_without_scores_for_both():
+    from npdl_elo.ratings import speak_split
+    assert speak_split((1, 2), {(7, 1): 1.0}, 7, 0.05) == [0.0, 0.0]
+    assert speak_split((1, 2), {(7, 1): 1.0, (7, 2): 0.0}, 7, 0.0) == [0.0, 0.0]
+    assert speak_split((1,), {}, 7, 0.05) == [0.0]
+
+
+def test_partner_split_moves_partners_apart_without_moving_the_pair():
+    ms = _stream()
+    z = {(m.match_id, pid): (1.0 if pid in (1, 3) else -1.0)
+         for m in ms for pid in m.gov + m.opp}
+    plain, _ = run_elo(ms, EloParams())
+    split, _ = run_elo(ms, EloParams(partner_split=0.05), speaks=z)
+    # Debater 1 out-scored partner 2 every round, so 1 ends above 2 by more.
+    assert (split.rating[1] - split.rating[2]) > (plain.rating[1] - plain.rating[2])
+    # The partnership's combined rating is untouched by the split term.
+    assert (split.rating[1] + split.rating[2]) == pytest.approx(
+        plain.rating[1] + plain.rating[2], abs=1e-6)
+
+
+def test_judge_weighted_speaks_count_for_more_evidence():
+    ms = _stream()
+    plain = {(m.match_id, pid): 1.0 for m in ms for pid in m.gov + m.opp}
+    heavy = {(m.match_id, pid): (1.0, 2.0) for m in ms for pid in m.gov + m.opp}
+    p = EloParams(speak_gamma=200.0, speak_a=1.0, speak_ke=12.0, speak_ks=4.0)
+    a, _ = run_elo(ms, p, speaks=plain)
+    b, _ = run_elo(ms, p, speaks=heavy)
+    assert b.speak_n[1] == pytest.approx(2 * a.speak_n[1])
+    # More evidence behind the same z means the fusion trusts it further.
+    assert b.speak_adj(1, 1500.0) > a.speak_adj(1, 1500.0)
