@@ -89,9 +89,15 @@ def cmd_tune(args):
     # The tuner must see exactly what production sees, or it optimises a
     # different engine from the one that ships.
     ectx = evaluate.engine_context(conn)
+    # base= matters: tune_elo builds each candidate from the search grid, and
+    # anything outside the grid would otherwise fall back to the dataclass
+    # default. Since the winner is written straight back over elo_params.json,
+    # omitting this would quietly switch off every mechanism the grid does not
+    # mention - the speaks fusion, the home-league term, monotone_result.
     best, info, top = evaluate.tune_elo(
         matches, val_start, test_start, n_samples=args.samples,
         min_games=args.min_games, division=_division(args), ctx=ectx,
+        base=_load_params(),
     )
     print(f"\nBest validation log loss: {info['val_log_loss']:.5f}  ({info['configs']} configs)")
     print("Top configurations:")
