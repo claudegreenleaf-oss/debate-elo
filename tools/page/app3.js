@@ -4,7 +4,10 @@
 const dec1 = v => v == null || v === '' ? '' : Number(v).toFixed(1);
 const int0 = v => v == null || v === '' ? '' : Math.round(v).toLocaleString();
 const signed = v => v == null ? '' : (v >= 0 ? '+' : '') + Number(v).toFixed(1);
-const tip = t => `<i class="info" data-tip="${esc(t)}">i</i>`;
+/* The ⓘ beside a metric. Focusable on purpose: it carries the definition of the
+   number next to it, and a phone has no hover, so tapping it has to work. */
+const tip = t => `<i class="info" data-tip="${esc(t)}" tabindex="0" role="note"
+  aria-label="what this number means">i</i>`;
 
 /* A competitive number carries its standing underneath. */
 function ranked(value, rank, total, fmt = int0) {
@@ -34,17 +37,31 @@ function mileBadge(code) {
 }
 
 /* ---------- numeric range filters ---------- */
-function filterBar(host, fields, onChange) {
+function filterBar(host, fields, onChange, init) {
   const el = document.createElement('div');
   el.className = 'filters';
-  el.innerHTML = `<button class="ftoggle">filters</button><div class="fbody">` +
+  el.innerHTML = `<button class="ftoggle" type="button">filters</button><div class="fbody">` +
     fields.map(f => `<label class="frange"><span>${f.t}${f.h ? tip(f.h) : ''}</span>
-      <input type="number" data-k="${f.k}" data-b="min" placeholder="min" step="${f.step || 1}">
-      <input type="number" data-k="${f.k}" data-b="max" placeholder="max" step="${f.step || 1}"></label>`).join('') +
-    `<button class="fclear">clear</button></div>`;
+      <input type="number" data-k="${f.k}" data-b="min" placeholder="min" step="${f.step || 1}" aria-label="${esc(f.t)} minimum">
+      <input type="number" data-k="${f.k}" data-b="max" placeholder="max" step="${f.step || 1}" aria-label="${esc(f.t)} maximum"></label>`).join('') +
+    `<button class="fclear" type="button">clear</button></div>`;
   host.appendChild(el);
   const body = el.querySelector('.fbody');
+  // Ranges set last time, put back the way they were left.
+  for (const f of (init || [])) {
+    const i = body.querySelector(`input[data-k="${f.k}"][data-b="${f.b}"]`);
+    if (i) i.value = f.v;
+  }
   el.querySelector('.ftoggle').onclick = () => { el.classList.toggle('open'); };
+  // Clicking anywhere else closes the popover, which otherwise sat open over
+  // the table it was filtering. Changing season rebuilds every panel, so the
+  // handler retires itself once its bar has been thrown away.
+  const outside = e => {
+    if (!el.isConnected) { document.removeEventListener('pointerdown', outside); return; }
+    if (el.classList.contains('open') && !el.contains(e.target)) el.classList.remove('open');
+  };
+  document.addEventListener('pointerdown', outside);
+  el.addEventListener('keydown', e => { if (e.key === 'Escape') el.classList.remove('open'); });
   el.querySelectorAll('input').forEach(i => i.addEventListener('input', onChange));
   el.querySelector('.fclear').onclick = () => { el.querySelectorAll('input').forEach(i => i.value = ''); onChange(); };
   return () => {
@@ -126,12 +143,18 @@ function openSchool(name) {
   const body = show(esc(name),
     `${esc(s.region || 'region unknown')} · ${s.debaters} debaters · ${s.rounds.toLocaleString()} rounds`,
     statGrid([
-      [`Top five${tip(D.notes.elo)}`, ranked(s.top5_elo, rk('top5_elo'), schools.length), 'mean of best five — programme depth'],
-      ['Mean Elo', ranked(s.avg_elo, rk('avg_elo'), schools.length), 'across rated debaters'],
-      ['Best ever', ranked(s.best_elo, rk('best_elo'), schools.length), esc(s.best_name || '')],
-      ['Win rate', s.win_pct == null ? '—' : dec1(s.win_pct) + '%', 'all rounds'],
-      ['Titled', ranked(s.titled, rk('titled'), schools.length), 'debaters holding a title'],
-      ['Rounds', int0(s.rounds), `${s.debaters} debaters`],
+      [`Top five${tip('Rating points: the mean current rating of the school’s best five debaters, all seasons. Depth of programme — one star cannot carry it.')}`,
+        ranked(s.top5_elo, rk('top5_elo'), schools.length), 'mean of best five, all time'],
+      [`Mean Elo${tip('Rating points: the mean current rating of every rated debater the school has ever had. A large programme with a long tail sits lower than a small strong one.')}`,
+        ranked(s.avg_elo, rk('avg_elo'), schools.length), 'across rated debaters'],
+      [`Best ever${tip('Rating points: the highest current rating on the roster, all seasons.')}`,
+        ranked(s.best_elo, rk('best_elo'), schools.length), esc(s.best_name || '')],
+      [`Win rate${mtip('win_pct', 'Pooled over every round every debater at the school has debated, all seasons.')}`,
+        s.win_pct == null ? '—' : dec1(s.win_pct) + '%', 'all rounds, all time'],
+      [`Titled${tip('How many of the school’s debaters hold a title. The badges are explained at the foot of the search page.')}`,
+        ranked(s.titled, rk('titled'), schools.length), 'debaters holding a title'],
+      [`Rounds${tip('Debates on record across the whole programme, all seasons. One round per debater per debate.')}`,
+        int0(s.rounds), `${s.debaters} debaters`],
     ]) +
     (series.length > 1 ? `<h4>Programme over time</h4>
       <div class="two"><div class="chart-host">${seriesChart(series, 2, 'mean rating')}</div>
@@ -215,14 +238,15 @@ function openJudge(jid) {
   show(esc(j.name),
     `${int0(j.ballots)} ballots · ${j.tournaments} tournaments · ${j.first_season}–${j.last_season}`,
     statGrid([
-      ['Ballots', ranked(j.ballots, rk('ballots'), judges.length), `${j.tournaments} tournaments`],
-      [`Government${tip("Share of this judge’s decisions that went to the government side. The field average is about 49%.")}`,
+      [`Ballots${tip(mnote('ballots', 'All seasons, across every tournament this judge has sat at.'))}`,
+        ranked(j.ballots, rk('ballots'), judges.length), `${j.tournaments} tournaments`],
+      [`Government${tip("Percent of this judge’s ballots that went to the government side, 0–100, all seasons. The field average is about 49. Far from it either way is a leaning, not an error.")}`,
         j.gov_rate == null ? '—' : dec1(j.gov_rate * 100) + '%', 'of their decisions'],
-      [`Dissent${tip("How often this judge voted against the majority on a panel. A measure of independence, not of correctness.")}`,
+      [`Dissent${tip("Percent of this judge’s panel ballots that went against the majority, 0–100. A measure of independence, not of correctness — a judge alone in a room can never dissent.")}`,
         j.dissent == null ? '—' : dec1(j.dissent * 100) + '%', j.panel_ballots ? `${j.panel_ballots} panel ballots` : 'never on a panel'],
-      [`Speaker points${tip("Mean speaker point awarded, standardised against each event’s own scale. Positive is generous.")}`,
+      [`Speaker points${tip("Standard deviations from the mean speaker score at the same tournament, so a generous scale and a harsh one are comparable. 0.0 is exactly average, +1.0 is a full deviation generous.")}`,
         j.generosity == null ? '—' : signed(j.generosity), 'z against the field'],
-      [`Elim share${tip("Share of their ballots cast in elimination rounds — a rough proxy for how much tabs trust them.")}`,
+      [`Elim share${tip("Percent of this judge’s ballots cast in elimination rounds, 0–100, all seasons. A rough proxy for how much tab trusts them.")}`,
         dec1(j.elim_share * 100) + '%', 'of ballots in elims'],
     ]) +
     (hist ? `<h4>Speaker points awarded</h4><div class="chart-host">` +
@@ -232,7 +256,7 @@ function openJudge(jid) {
     (swings.length ? `<h4>Biggest rating swings they decided</h4>` + smallTable(swings, [
       { t: 'Date', f: ([, r]) => esc(String((tourns[r[0]] || {}).date || '').slice(0, 10)) },
       { t: 'Tournament', f: ([, r]) => esc((tourns[r[0]] || {}).name || '') },
-      { t: 'Round', f: ([, r]) => esc(r[1]) + (r[2] ? ' <span class="elim">elim</span>' : '') },
+      { t: 'Round', f: ([, r]) => roundCell(r) },
       { t: 'Debater', f: ([p]) => { const d = byId.get(p); return d ? badge(d.title) + esc(short(d.name)) : ''; } },
       { t: '±', n: 1, f: ([, r]) => `<span class="${r[7] >= 0 ? 'up' : 'dn'}">${signed(r[7])}</span>` },
     ], ([p]) => 'd:' + p) : '') +
@@ -272,12 +296,16 @@ function openTourn(tid) {
   const body = show(esc(t.name),
     `${esc(String(t.date || '').slice(0, 10))} · ${esc(t.state || '')} · season ${t.season}`,
     statGrid([
-      [`Top of field${tip("Mean rating of the strongest sixteen entrants — how hard this was to win.")}`,
+      [`Top of field${tip("Rating points: the mean rating of the strongest sixteen entrants, as they stood on the day. How hard this was to win, and the fairer of the two field numbers — a big open field of novices drags the other one down.")}`,
         ranked(t.field_top, rankIn(tourns, 'field_top', t.field_top), tourns.length), 'strongest 16'],
-      ['Field', int0(t.field_elo), 'mean rating entered'],
-      ['Debaters', int0(t.debaters), `${t.events} event${t.events === 1 ? '' : 's'}`],
-      ['Debates', int0(t.matches), `${elims.length ? Math.round(elims.length / 2) : 0} elimination rounds`],
-      ['Broke', int0(perf.filter(p => p.elim).length), 'reached elims'],
+      [`Field${tip("Rating points: the mean rating of everyone entered, as they stood on the day.")}`,
+        int0(t.field_elo), 'mean rating entered'],
+      [`Debaters${tip("Distinct debaters with at least one round here.")}`,
+        int0(t.debaters), `${t.events} event${t.events === 1 ? '' : 's'}`],
+      [`Debates${tip("Rooms debated, prelim and elim together. One debate, not one ballot.")}`,
+        int0(t.matches), `${elims.length ? Math.round(elims.length / 2) : 0} elimination rounds`],
+      [`Broke${tip("Debaters who debated at least one elimination round here.")}`,
+        int0(perf.filter(p => p.elim).length), 'reached elims'],
     ]) +
     `<h4>Explore a team's rounds</h4><div class="slot tsearch"><input type="search" id="tq" placeholder="search a debater at this tournament…"><div class="ac" id="tac"></div></div><div id="tteam"></div>` +
     `<h4>Biggest rating gains</h4>` + swingTable(swings.slice(0, 5)) +
@@ -311,7 +339,7 @@ function openTourn(tid) {
 function swingTable(rows) {
   return smallTable(rows, [
     { t: 'Debater', f: ([p]) => { const d = byId.get(p); return d ? nameCell(d) : ''; } },
-    { t: 'Round', f: ([, r]) => esc(r[1]) + (r[2] ? ' <span class="elim">elim</span>' : '') },
+    { t: 'Round', f: ([, r]) => roundCell(r) },
     { t: 'Side', f: ([, r]) => r[3] ? 'Opp' : 'Gov' },
     { t: 'Result', f: ([, r]) => r[4] > .5 ? '<span class="w">W</span>' : r[4] < .5 ? '<span class="l">L</span>' : '<span class="s">½</span>' },
     { t: 'Opponents', f: ([, r]) => r[5].map(o => byId.get(o)).filter(Boolean).map(o => esc(short(o.name))).join(' & ') },
@@ -323,7 +351,7 @@ function showTeamRounds(d, tidx) {
   document.getElementById('tteam').innerHTML =
     `<div class="teamhead">${badge(d.title)}<b>${esc(short(d.name))}</b> <span class="muted">${esc(d.school_c || '')}</span></div>` +
     smallTable(rows, [
-      { t: 'Round', f: r => esc(r[1]) + (r[2] ? ' <span class="elim">elim</span>' : '') },
+      { t: 'Round', f: r => roundCell(r) },
       { t: 'Side', f: r => r[3] ? 'Opp' : 'Gov' },
       { t: 'Opponents', f: r => r[5].map(o => byId.get(o)).filter(Boolean).map(o => badge(o.title) + esc(short(o.name))).join(' & ') },
       { t: 'Result', f: r => (r[4] > .5 ? '<span class="w">W</span>' : r[4] < .5 ? '<span class="l">L</span>' : '<span class="s">½</span>') + (r[8] > 1 ? `<span class="bal">${r[9]}j</span>` : '') },
@@ -344,7 +372,7 @@ function bracket(elims) {
   const order = [...byRound.keys()];
   return `<div class="bracket">` + order.map(k => {
     const pairs = [...byRound.get(k).values()];
-    return `<div class="bcol"><h5>${esc(k)}</h5>` + pairs.map(({ pid, r }) => {
+    return `<div class="bcol"><h5>${esc(elimHeading(pairs[0] ? pairs[0].r[0] : -1, k))}</h5>` + pairs.map(({ pid, r }) => {
       const me = byId.get(pid), opps = r[5].map(o => byId.get(o)).filter(Boolean);
       if (!me || !opps.length) return '';
       const mine = me.elo, theirs = opps.reduce((a, b) => a + b.elo, 0) / opps.length;

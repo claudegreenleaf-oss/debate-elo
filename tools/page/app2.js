@@ -1,19 +1,42 @@
 /* tabs, tables, head-to-head, network — part two */
 
-/* ---------------- generic table ---------------- */
+/* ---------------- generic table ----------------
+   Sort, direction, filter text and numeric ranges are remembered per table and
+   survive a reload: coming back to the site and finding the sort you left is
+   the difference between a tool and a demonstration. `opts.id` names the slot;
+   it defaults to the host element's id.
+
+   Column help used to be a `title` attribute, which appears after a second,
+   cannot be read on a phone at all, and is invisible until you happen to rest
+   the pointer on the right word. It is now the same ⓘ mark the rest of the
+   page uses. */
+const PAGE_STEP = 250;
 function table(host, get, cols, opts = {}) {
   const el = typeof host === 'string' ? document.getElementById(host) : host;
-  let sortKey = opts.sort || cols[0].k, desc = opts.desc !== false, q = '';
-  el.innerHTML = `<div class="controls"><input type="search" placeholder="${opts.ph || 'filter…'}">
+  const key = 'tbl.' + (opts.id || (typeof host === 'string' ? host : el.id) || cols.map(c => c.k).join('.'));
+  const saved = store.get(key, null) || {};
+  let sortKey = saved.sort || opts.sort || cols[0].k;
+  let desc = typeof saved.desc === 'boolean' ? saved.desc : opts.desc !== false;
+  let q = typeof saved.q === 'string' ? saved.q : '';
+  let cap = PAGE_STEP;
+  // A stored sort that no longer names a column would leave the table in an
+  // order nothing explains, so it falls back rather than being trusted.
+  if (!cols.some(c => c.k === sortKey)) { sortKey = opts.sort || cols[0].k; desc = opts.desc !== false; }
+
+  el.innerHTML = `<div class="controls"><input type="search" placeholder="${opts.ph || 'filter…'}"
+      value="${esc(q)}" aria-label="${opts.ph || 'filter'}">
     ${opts.extra || ''}</div>
     <div class="scroll"><table><thead><tr>${cols.map(c =>
-      `<th class="${c.n ? 'num' : ''}" data-k="${c.k}" title="${c.h || ''}">${c.t}</th>`).join('')}</tr></thead>
+      `<th class="${c.n ? 'num' : ''}" data-k="${c.k}">${c.t}${c.h ? tip(c.h) : ''}</th>`).join('')}</tr></thead>
     <tbody></tbody></table></div><div class="count"></div>`;
   const inp = el.querySelector('input'), tb = el.querySelector('tbody'), cnt = el.querySelector('.count');
   let readFilters = () => [];
-  if (opts.ranges) readFilters = filterBar(el.querySelector('.controls'), opts.ranges, () => draw());
+  if (opts.ranges) readFilters = filterBar(el.querySelector('.controls'), opts.ranges,
+    () => { cap = PAGE_STEP; draw(); }, saved.f);
+
   function draw() {
-    let r = get();
+    const all = get();
+    let r = all;
     if (q) r = filterRows(r, q, opts.searchIn || ['name']);
     const fs = readFilters();
     if (fs.length) r = r.filter(x => passesFilters(x, fs));
@@ -22,15 +45,44 @@ function table(host, get, cols, opts = {}) {
       if (x == null) return 1; if (y == null) return -1;
       return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y))) * (desc ? -1 : 1);
     });
-    tb.innerHTML = r.slice(0, 250).map((x, i) =>
-      `<tr class="row" style="--i:${Math.min(i, 24)}" ${opts.open ? `data-open="${opts.open(x)}"` : ''}>` +
-      cols.map(c => `<td class="${c.n ? 'num' : ''}">${c.f ? c.f(x) : esc(x[c.k] ?? '')}</td>`).join('') + '</tr>').join('');
+    if (!r.length) {
+      // Say which of the two things emptied it, and offer to undo that one.
+      const why = q && fs.length ? 'the filter box and the range filters'
+                : q ? `“${esc(q)}”` : fs.length ? 'the range filters' : 'this season';
+      tb.innerHTML = `<tr class="empty"><td colspan="${cols.length}">
+        <b>Nothing matches ${why}.</b>
+        ${all.length.toLocaleString()} rows are here without it.
+        ${q || fs.length ? '<button class="more" data-reset>clear the filters</button>' : ''}</td></tr>`;
+    } else {
+      tb.innerHTML = r.slice(0, cap).map((x, i) =>
+        `<tr class="row" style="--i:${Math.min(i, 24)}" ${opts.open ? `data-open="${opts.open(x)}"` : ''}>` +
+        cols.map(c => `<td class="${c.n ? 'num' : ''}">${c.f ? c.f(x) : esc(x[c.k] ?? '')}</td>`).join('') + '</tr>').join('');
+    }
     wireOpens();
     el.querySelectorAll('th').forEach(th => {
       if (th.dataset.k === sortKey) th.setAttribute('aria-sort', desc ? 'descending' : 'ascending');
       else th.removeAttribute('aria-sort');
     });
-    cnt.textContent = `${r.length.toLocaleString()} rows${r.length > 250 ? ' — showing first 250' : ''}`;
+    // The row cap used to be a dead end: "showing first 250" and no way to see
+    // the 251st short of thinking up a cleverer filter.
+    cnt.innerHTML = `${r.length.toLocaleString()} rows` + (r.length > cap
+      ? ` — <span class="shown">showing the first ${cap.toLocaleString()}</span>`
+        + `<button class="more" data-more>show ${Math.min(PAGE_STEP, r.length - cap).toLocaleString()} more</button>`
+        + (r.length > cap + PAGE_STEP ? `<button class="more" data-all>show all ${r.length.toLocaleString()}</button>` : '')
+      : '');
+    const more = cnt.querySelector('[data-more]'), all2 = cnt.querySelector('[data-all]');
+    if (more) more.onclick = () => { cap += PAGE_STEP; draw(); };
+    if (all2) all2.onclick = () => { cap = r.length; draw(); };
+    const reset = tb.querySelector('[data-reset]');
+    if (reset) reset.onclick = () => {
+      inp.value = ''; q = '';
+      const fc = el.querySelector('.fclear'); if (fc) fc.click(); else draw();
+    };
+    // Filters hidden inside a popover are easy to leave on by accident, so the
+    // button says how many are set.
+    const ft = el.querySelector('.ftoggle');
+    if (ft) ft.innerHTML = 'filters' + (fs.length ? `<span class="fon">${fs.length}</span>` : '');
+    store.set(key, { sort: sortKey, desc, q, f: fs });
   }
   // Sorting the whole table and writing 250 rows of HTML costs more than the
   // filter does, so a fast typist gets one redraw per frame rather than one per
@@ -40,50 +92,61 @@ function table(host, get, cols, opts = {}) {
     if (pending) return;
     pending = requestAnimationFrame(() => { pending = 0; draw(); });
   };
-  inp.addEventListener('input', () => { q = inp.value.trim(); redraw(); });
-  el.querySelectorAll('th').forEach(th => th.onclick = () => {
-    const k = th.dataset.k; if (k === sortKey) desc = !desc; else { sortKey = k; desc = true; } draw();
+  inp.addEventListener('input', () => { q = inp.value.trim(); cap = PAGE_STEP; redraw(); });
+  el.querySelectorAll('th').forEach(th => th.onclick = e => {
+    if (e.target.closest('.info')) return;          // reading the note is not sorting
+    const k = th.dataset.k;
+    if (k === sortKey) desc = !desc; else { sortKey = k; desc = true; }
+    cap = PAGE_STEP; draw();
   });
   el._draw = draw; draw();
 }
 
 /* ---------------- panels ---------------- */
 function buildDebaters() {
-  table('p-debaters', currentDebaters, [
-    { k: 'rank', t: '#', n: 1, f: d => int0(d.rank) },
+  table('p-debaters', debaterRows, [
+    { k: 'rank', t: '#', n: 1, h: mnote('rank_band'), f: rankCell },
     { k: 'name', t: 'Debater', f: nameCell },
     { k: 'school_c', t: 'School', f: d => esc(d.school_c || d.school || '') },
-    { k: 'region', t: 'Region' },
-    { k: 'elo', t: 'Elo', n: 1, h: D.notes.elo, f: d => ranked(d.elo, d.rank, null) },
-    { k: 'peak_elo', t: 'Peak', n: 1, h: D.notes.peak_elo, f: d => int0(d.peak_elo) },
-    { k: 'perf', t: 'Perf', n: 1, h: D.notes.perf, f: d => int0(d.perf) },
-    { k: 'sos', t: 'Opp faced', n: 1, h: D.notes.sos, f: d => int0(d.sos) },
-    { k: 'form', t: 'Form', n: 1, h: D.notes.form, f: d => d.form == null ? '' : `<span class="${d.form >= 0 ? 'up' : 'dn'}">${signed(d.form)}</span>` },
-    { k: 'percentile', t: 'Pct', n: 1, h: D.notes.percentile, f: d => dec1(d.percentile) },
-    { k: 'rounds', t: 'Rounds', n: 1, f: d => int0(d.rounds) },
-    { k: 'win_pct', t: 'Win %', n: 1, h: D.notes.win_pct, f: d => dec1(d.win_pct) },
-    { k: 'z_adj_mean', t: 'Speaks', n: 1, h: D.notes.z_adj_mean, f: d => dec1(d.z_adj_mean) },
-    { k: 'last_season', t: 'Last', n: 1 },
+    { k: 'region', t: 'Region', h: 'The NPDL region the school is listed in. Blank where Tabroom never said.' },
+    { k: 'elo', t: 'Elo', n: 1, h: mnote('elo', SE_NOTE), f: d => withSE(d.elo, d) },
+    { k: 'peak_elo', t: 'Peak', n: 1, h: mnote('peak_elo'), f: d => int0(d.peak_elo) },
+    { k: 'perf', t: 'Perf', n: 1, h: mnote('perf'), f: d => int0(d.perf) },
+    { k: 'sos', t: 'Opp faced', n: 1, h: mnote('sos'), f: d => int0(d.sos) },
+    { k: '_break', t: 'Best break', h: mnote('best_break'), f: d => esc(bestBreak(d)) },
+    { k: '_prelimw', t: 'Prelims', n: 1, h: mnote('prelim_rec'), f: prelimRec },
+    { k: '_elimw', t: 'Elims', n: 1, h: mnote('elim_rec'), f: elimRec },
+    { k: 'form', t: 'Form', n: 1, h: mnote('form'), f: d => d.form == null ? '' : `<span class="${d.form >= 0 ? 'up' : 'dn'}">${signed(d.form)}</span>` },
+    { k: 'percentile', t: 'Pct', n: 1, h: mnote('percentile'), f: d => dec1(d.percentile) },
+    { k: 'rounds', t: 'Rounds', n: 1, h: mnote('rounds'), f: d => int0(d.rounds) },
+    { k: 'win_pct', t: 'Win %', n: 1, h: mnote('win_pct'), f: d => dec1(d.win_pct) },
+    { k: 'z_adj_mean', t: 'Speaks', n: 1, h: mnote('z_adj_mean'), f: d => dec1(d.z_adj_mean) },
+    { k: 'last_season', t: 'Last', n: 1, h: 'The season this debater last has a round in. 2024 means the 2024–25 season.' },
   ], { sort: 'elo', ph: 'filter debaters…', searchIn: ['name', 'school_c', 'school', 'region'],
        open: d => 'd:' + d.person_id,
        ranges: [{ k: 'elo', t: 'Elo' }, { k: 'rounds', t: 'Rounds' },
                 { k: 'win_pct', t: 'Win %' }, { k: 'peak_elo', t: 'Peak' },
-                { k: 'z_adj_mean', t: 'Speaks', step: 0.1 }, { k: 'sos', t: 'Opp faced' }] });
+                { k: 'z_adj_mean', t: 'Speaks', step: 0.1 }, { k: 'sos', t: 'Opp faced' },
+                { k: '_elimw', t: 'Elim wins' }] });
 }
 function buildTeams() {
   table('p-teams', () => teams, [
     { k: 'team', t: 'Partnership' }, { k: 'school', t: 'School' },
     { k: 'pair_elo', t: 'Pair Elo', n: 1,
-      h: 'The partnership rated as its own competitor: it starts at 1500 and earns its rating from the pair\u2019s results, inheriting nothing from either member.',
+      h: 'Rating points. The partnership rated as its own competitor: it starts at 1500 and earns its rating from the pair\u2019s results, inheriting nothing from either member. Covers every round the two debated together.',
       f: t => ranked(t.pair_elo, rankIn(teams, 'pair_elo', t.pair_elo), null) },
-    { k: 'pair_peak', t: 'Pair peak', n: 1, f: t => int0(t.pair_peak) },
-    { k: 'team_elo', t: 'Members', n: 1, h: 'Mean of the two individual ratings, for comparison.', f: t => int0(t.team_elo) },
+    { k: 'pair_peak', t: 'Pair peak', n: 1,
+      h: 'Rating points \u2014 the highest the pair rating ever reached while these two were partners.',
+      f: t => int0(t.pair_peak) },
+    { k: 'team_elo', t: 'Members', n: 1,
+      h: 'Rating points: the mean of the two individual all-time ratings, for comparison with the pair rating beside it.',
+      f: t => int0(t.team_elo) },
     { k: 'synergy', t: 'Together', n: 1,
-      h: 'Pair rating minus the mean of its members. Positive means the two are worth more together than apart.',
+      h: 'Rating points: the pair rating minus the mean of its members. Positive means the two are worth more together than apart. Small numbers are noise \u2014 a pair needs a good many rounds before this means anything.',
       f: t => t.synergy == null ? '' : `<span class="${t.synergy >= 0 ? 'up' : 'dn'}">${signed(t.synergy)}</span>` },
-    { k: 'rounds', t: 'Rounds', n: 1, f: t => int0(t.rounds) },
-    { k: 'win_pct', t: 'Win %', n: 1, f: t => dec1(t.win_pct) },
-    { k: 'seasons', t: 'Seasons' },
+    { k: 'rounds', t: 'Rounds', n: 1, h: 'Debates these two have on record as a pair.', f: t => int0(t.rounds) },
+    { k: 'win_pct', t: 'Win %', n: 1, h: mnote('win_pct'), f: t => dec1(t.win_pct) },
+    { k: 'seasons', t: 'Seasons', h: 'Seasons in which the pair debated together.' },
   ], { sort: 'pair_elo', ph: 'filter partnerships…', searchIn: ['team', 'school'],
        open: t => 'd:' + t.person_a,
        ranges: [{ k: 'pair_elo', t: 'Pair Elo' }, { k: 'synergy', t: 'Together' },
@@ -91,40 +154,54 @@ function buildTeams() {
 }
 function buildSchools() {
   table('p-schools', () => schools, [
-    { k: 'school', t: 'School' }, { k: 'region', t: 'Region' },
-    { k: 'avg_elo', t: 'Mean Elo', n: 1, h: 'mean of rated debaters' },
-    { k: 'top5_elo', t: 'Top 5', n: 1, h: 'mean rating of the best five — depth of programme' },
-    { k: 'best_elo', t: 'Best ever', n: 1 },
-    { k: 'best_name', t: 'Best debater' },
-    { k: 'titled', t: 'Titled', n: 1, h: 'debaters holding a title', f: s => int0(s.titled) },
-    { k: 'debaters', t: 'Debaters', n: 1, f: s => int0(s.debaters) },
-    { k: 'win_pct', t: 'Win %', n: 1, f: s => dec1(s.win_pct) },
-    { k: 'rounds', t: 'Rounds', n: 1, f: s => int0(s.rounds) },
+    { k: 'school', t: 'School' },
+    { k: 'region', t: 'Region', h: 'The NPDL region this school is listed in. Blank where Tabroom never said.' },
+    { k: 'avg_elo', t: 'Mean Elo', n: 1,
+      h: 'Rating points: the mean current rating of every rated debater the school has ever had, all seasons. A big programme with a long tail sits lower than a small strong one.' },
+    { k: 'top5_elo', t: 'Top 5', n: 1,
+      h: 'Rating points: the mean rating of the school’s best five debaters all-time. Depth of programme — one star cannot carry it.' },
+    { k: 'best_elo', t: 'Best ever', n: 1, h: 'Rating points: the single highest current rating on the roster, all-time.' },
+    { k: 'best_name', t: 'Best debater', h: 'Who that rating belongs to.' },
+    { k: 'titled', t: 'Titled', n: 1, h: 'How many of the school’s debaters hold a title. See the badges on the search page.', f: s => int0(s.titled) },
+    { k: 'debaters', t: 'Debaters', n: 1, h: 'Distinct debaters on record for this school, all seasons.', f: s => int0(s.debaters) },
+    { k: 'win_pct', t: 'Win %', n: 1, h: mnote('win_pct', 'Pooled over every round every debater at the school has debated.'), f: s => dec1(s.win_pct) },
+    { k: 'rounds', t: 'Rounds', n: 1, h: 'Debates on record across the whole programme, all seasons.', f: s => int0(s.rounds) },
   ], { sort: 'top5_elo', ph: 'filter schools…', searchIn: ['school', 'region'], open: s => 's:' + s.school,
        ranges: [{ k: 'top5_elo', t: 'Top 5' }, { k: 'debaters', t: 'Debaters' }, { k: 'win_pct', t: 'Win %' }] });
 }
 function buildTourns() {
   table('p-tournaments', () => (SEASON === 'all' ? tourns : tourns.filter(t => t.season === +SEASON)), [
-    { k: 'date', t: 'Date', f: t => esc(String(t.date || '').slice(0, 10)) },
-    { k: 'name', t: 'Tournament' }, { k: 'season', t: 'Season', n: 1 },
-    { k: 'state', t: 'State' },
-    { k: 'field_top', t: 'Top field', n: 1, h: 'mean rating of the strongest 16 entrants — how hard it was to win' },
-    { k: 'field_elo', t: 'Field', n: 1, h: 'mean rating of everyone entered' },
-    { k: 'debaters', t: 'Debaters', n: 1, f: t => int0(t.debaters) },
-    { k: 'matches', t: 'Debates', n: 1, f: t => int0(t.matches) },
+    { k: 'date', t: 'Date', h: 'First day of the tournament.', f: t => esc(String(t.date || '').slice(0, 10)) },
+    { k: 'name', t: 'Tournament' },
+    { k: 'season', t: 'Season', n: 1, h: 'Start year of the season. 2024 is the 2024–25 season.' },
+    { k: 'state', t: 'State', h: 'Where it was held, as Tabroom lists it.' },
+    { k: 'field_top', t: 'Top field', n: 1,
+      h: 'Rating points: the mean rating of the strongest sixteen entrants, as they stood on the day. This is how hard the tournament was to win, and it is the fairer of the two field numbers — a big open field of novices drags the other one down.' },
+    { k: 'field_elo', t: 'Field', n: 1,
+      h: 'Rating points: the mean rating of everyone entered, as they stood on the day.' },
+    { k: 'debaters', t: 'Debaters', n: 1, h: 'Distinct debaters with at least one round here.', f: t => int0(t.debaters) },
+    { k: 'matches', t: 'Debates', n: 1, h: 'Rooms debated, prelim and elim together. One debate, not one ballot.', f: t => int0(t.matches) },
   ], { sort: 'field_top', ph: 'filter tournaments…', searchIn: ['name', 'state'], open: t => 't:' + t.tourn_id,
        ranges: [{ k: 'field_top', t: 'Top field' }, { k: 'debaters', t: 'Debaters' }, { k: 'matches', t: 'Debates' }] });
 }
 function buildJudges() {
   table('p-judges', () => judges, [
     { k: 'name', t: 'Judge' },
-    { k: 'ballots', t: 'Ballots', n: 1, f: j => int0(j.ballots) },
-    { k: 'tournaments', t: 'Tourns', n: 1, f: j => int0(j.tournaments) },
-    { k: 'gov_rate', t: 'Gov %', n: 1, h: 'share of decisions for government', f: j => j.gov_rate == null ? '' : dec1(j.gov_rate * 100) },
-    { k: 'dissent', t: 'Dissent %', n: 1, h: 'how often they voted against the panel majority', f: j => j.dissent == null ? '' : dec1(j.dissent * 100) },
-    { k: 'generosity', t: 'Speaks', n: 1, h: 'speaker points awarded, z against the field', f: j => j.generosity == null ? '' : signed(j.generosity) },
-    { k: 'elim_share', t: 'Elim %', n: 1, h: 'share of their ballots in elimination rounds', f: j => dec1(j.elim_share * 100) },
-    { k: 'last_season', t: 'Last', n: 1 },
+    { k: 'ballots', t: 'Ballots', n: 1, h: mnote('ballots', 'All seasons.'), f: j => int0(j.ballots) },
+    { k: 'tournaments', t: 'Tourns', n: 1, h: 'Distinct tournaments judged, all seasons.', f: j => int0(j.tournaments) },
+    { k: 'gov_rate', t: 'Gov %', n: 1,
+      h: 'Percent of this judge’s ballots that went to the government side, 0–100, all seasons. The field average is about 49. Far from it either way is a leaning, not an error.',
+      f: j => j.gov_rate == null ? '' : dec1(j.gov_rate * 100) },
+    { k: 'dissent', t: 'Dissent %', n: 1,
+      h: 'Percent of this judge’s panel ballots that went against the majority, 0–100. Independence, not correctness. Blank for a judge who has never sat on a panel.',
+      f: j => j.dissent == null ? '' : dec1(j.dissent * 100) },
+    { k: 'generosity', t: 'Speaks', n: 1,
+      h: 'Standard deviations from the mean speaker score at the same tournament. 0.0 is exactly average, +1.0 is a full deviation generous.',
+      f: j => j.generosity == null ? '' : signed(j.generosity) },
+    { k: 'elim_share', t: 'Elim %', n: 1,
+      h: 'Percent of this judge’s ballots cast in elimination rounds, 0–100, all seasons. A rough proxy for how much tab trusts them.',
+      f: j => dec1(j.elim_share * 100) },
+    { k: 'last_season', t: 'Last', n: 1, h: 'The season this judge last has a ballot in. 2024 means the 2024–25 season.' },
   ], { sort: 'ballots', ph: 'filter judges…', searchIn: ['name'], open: j => 'j:' + j.judge_id,
        ranges: [{ k: 'ballots', t: 'Ballots' }, { k: 'gov_rate', t: 'Gov rate', step: 0.01 },
                 { k: 'dissent', t: 'Dissent', step: 0.01 }] });
@@ -185,7 +262,15 @@ const expectedScore = (g, o) => 1 / (1 + Math.pow(10, (o - g - P.side_adv) / SCA
 
 function predict() {
   const v = document.getElementById('verdict');
-  if (!picked.gov.length || !picked.opp.length) { v.className = 'verdict empty'; v.innerHTML = ''; return; }
+  const tools = document.getElementById('vs-tools');
+  if (tools) tools.hidden = !(picked.gov.length || picked.opp.length);
+  if (!picked.gov.length || !picked.opp.length) {
+    // An empty panel used to vanish entirely, which read as a broken tab.
+    v.className = 'verdict empty';
+    v.innerHTML = `<p class="muted small">Put a debater on each side and this works out who wins,
+      from their ratings alone. Two a side for a full round; one a side compares two people.</p>`;
+    return;
+  }
   const g = teamStrength(picked.gov.map(d => d.elo)), o = teamStrength(picked.opp.map(d => d.elo));
   const p = expectedScore(g, o), pg = Math.round(p * 1000) / 10;
   let met = { n: 0, w: 0 };
@@ -198,11 +283,20 @@ function predict() {
     <span class="o" style="width:${100 - pg}%">${pg < 86 ? (100 - pg).toFixed(1) + '%' : ''}</span></div>
     <div class="bar-note"><span>${esc(picked.gov.map(d => short(d.name)).join(' & '))}</span>
     <span>${esc(picked.opp.map(d => short(d.name)).join(' & '))}</span></div>` +
+    `<p class="muted small">Chance of each side winning, from the ratings alone. A pair is rated at
+      ${Math.round(P.partner_alpha * 100)}% of the stronger member plus ${Math.round((1 - P.partner_alpha) * 100)}% of
+      the weaker, and the government side is worth ${Math.abs(P.side_adv).toFixed(0)} points
+      ${P.side_adv >= 0 ? 'more' : 'less'} than the opposition. Nothing about the motion, the judge or
+      the day is in this.</p>` +
     statGrid([
-      ['Government', Math.round(g), picked.gov.map(d => d.elo).join(' / ')],
-      ['Opposition', Math.round(o), picked.opp.map(d => d.elo).join(' / ')],
-      ['Gap', (g - o >= 0 ? '+' : '') + Math.round(g - o), ''],
-      ['Met before', met.n ? `${met.w}–${met.n - met.w}` : '—', met.n ? 'government side' : ''],
+      [`Government${tip('Rating points: the government side rated as one competitor, from the two members’ current ratings.')}`,
+        Math.round(g), picked.gov.map(d => d.elo).join(' / ')],
+      [`Opposition${tip('Rating points: the opposition side rated as one competitor, from the two members’ current ratings.')}`,
+        Math.round(o), picked.opp.map(d => d.elo).join(' / ')],
+      [`Gap${tip('Rating points between the two sides, government minus opposition. A hundred points is about a 64% chance of winning.')}`,
+        (g - o >= 0 ? '+' : '') + Math.round(g - o), ''],
+      [`Met before${tip('Rounds these debaters have actually played against each other, won–lost from the government side’s point of view. Every pairing of one side against the other is counted.')}`,
+        met.n ? `${met.w}–${met.n - met.w}` : '—', met.n ? 'government side' : 'never met'],
     ]);
 }
 
@@ -1069,10 +1163,25 @@ function buildSearch() {
   const inp = document.getElementById('q'), res = document.getElementById('results');
   let cur = [], idx = -1;
   const run = () => {
-    cur = searchAll(inp.value.trim()); idx = -1;
+    const q = inp.value.trim();
+    cur = searchAll(q); idx = -1;
+    // An empty box and a box that found nothing look identical if neither says
+    // anything, so both now do.
+    if (!cur.length) {
+      res.innerHTML = q.length >= 2
+        ? `<p class="muted small">Nothing called “${esc(q)}”. Spelling is forgiven — Smyth finds Smith —
+           so a blank here usually means the name is not in Tabroom's published results.</p>`
+        : q.length ? '<p class="muted small">Two letters is the shortest search.</p>'
+        : `<p class="muted small">${(D.counts.debaters || 0).toLocaleString()} debaters,
+           ${(schools.length || 0).toLocaleString()} schools, ${(tourns.length || 0).toLocaleString()} tournaments
+           and ${(judges.length || 0).toLocaleString()} judges. Type a name, or press
+           <kbd>?</kbd> for the keyboard.</p>`;
+      return;
+    }
     res.innerHTML = cur.map((r, i) =>
       `<button class="res" data-i="${i}" style="--i:${Math.min(i, 18)}">${resultRow(r)}</button>`).join('');
   };
+  run();
   // One delegated handler instead of re-binding forty of them per keystroke.
   res.addEventListener('click', e => {
     const b = e.target.closest('.res');
@@ -1094,21 +1203,36 @@ function buildSearch() {
 const TABS = [['search', 'Search'], ['debaters', 'Debaters'], ['h2h', 'Head to head'],
   ['teams', 'Partnerships'], ['schools', 'Schools'], ['tournaments', 'Tournaments'],
   ['judges', 'Judges'], ['network', 'Network'], ['circuits', 'Circuits'],
-  ['rivalries', 'Rivalries'], ['eras', 'Eras'], ['methodology', 'Methodology']];
+  ['rivalries', 'Rivalries'], ['eras', 'Eras'], ['methodology', 'Methodology'],
+  ['feedback', 'Feedback']];
+// Tabs that walk the whole round history before they can draw anything. They
+// used to freeze on the click with the old tab still on screen, which reads as
+// a broken button; now the panel is on screen saying so before the work starts.
+const HEAVY = new Set(['network', 'circuits', 'rivalries', 'eras', 'debaters']);
 const nav = document.getElementById('tabs');
-nav.innerHTML = TABS.map(([k, t], i) => `<button data-k="${k}" aria-selected="${i === 0}">${t}</button>`).join('');
+nav.innerHTML = TABS.map(([k, t], i) => `<button data-k="${k}" role="tab" aria-selected="${i === 0}">${t}</button>`).join('');
 const built = new Set();
 function showTab(k) {
   nav.querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b.dataset.k === k));
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('on', p.id === 'p-' + k));
-  if (!built.has(k)) {
-    built.add(k);
-    ({ debaters: buildDebaters, teams: buildTeams, schools: buildSchools,
-       tournaments: buildTourns, judges: buildJudges, network: buildNetwork,
-       circuits: buildCircuits, rivalries: buildRivalries, eras: buildEras,
-       methodology: buildMethodology }[k] || (() => {}))();
-  }
-  if (k === 'network') layoutNet();
+  if (built.has(k)) { if (k === 'network') layoutNet(); return; }
+  built.add(k);
+  const build = { debaters: buildDebaters, teams: buildTeams, schools: buildSchools,
+     tournaments: buildTourns, judges: buildJudges, network: buildNetwork,
+     circuits: buildCircuits, rivalries: buildRivalries, eras: buildEras,
+     methodology: buildMethodology, feedback: buildFeedback }[k] || (() => {});
+  const run = () => { build(); if (k === 'network') layoutNet(); };
+  if (!HEAVY.has(k)) { run(); return; }
+  const panel = document.getElementById('p-' + k);
+  panel.innerHTML = '<div class="working">working out the numbers</div>';
+  // Two frames, so the message is painted before the main thread is taken.
+  // A backgrounded tab stops firing frames altogether, which would leave the
+  // panel saying "working" forever, so a timer races the frames and whichever
+  // arrives first does the build.
+  let ran = false;
+  const once = () => { if (ran) return; ran = true; run(); };
+  requestAnimationFrame(() => requestAnimationFrame(once));
+  setTimeout(once, 60);
 }
 nav.querySelectorAll('button').forEach(b => b.onclick = () => showTab(b.dataset.k));
 

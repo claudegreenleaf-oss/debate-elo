@@ -563,16 +563,23 @@ function openDebater(id) {
     `${d.first_season}–${d.last_season}${d.title ? ' · ' + TITLE_LABEL[d.title] : ''}` +
     `${d.milestone ? ' · ' + MILE_LABEL[d.milestone] : ''}`,
     statGrid([
-      [`Rating${tip(D.notes.elo)}`, ranked(elo, rank, SEASON === 'all' ? D.counts.ranked : null),
-        SEASON === 'all' ? 'all time' : 'that season'],
-      [`Peak${tip(D.notes.peak_elo)}`, ranked(d.peak_elo, rankIn(debaters, 'peak_elo', d.peak_elo), debaters.length), 'career high'],
-      [`Performance${tip(D.notes.perf)}`, ranked(d.perf, rankIn(debaters, 'perf', d.perf), debaters.length), 'implied by results'],
-      [`Opposition faced${tip(D.notes.sos)}`, int0(d.sos), 'mean opponent rating'],
-      [`Form${tip(D.notes.form)}`, d.form == null ? '—' : signed(d.form), 'last ten rounds'],
-      [`Record${tip(D.notes.win_pct)}`, dec1(sr ? sr.win_pct : d.win_pct) + '%', `${rows.length} rounds`],
-      [`Speaks${tip(D.notes.z_adj_mean)}`, d.z_adj_mean == null ? '—' : dec1(d.z_adj_mean),
-        d.ballots ? `${d.ballots} ballots` : ''],
-      [`Percentile${tip(D.notes.percentile)}`, d.percentile == null ? '—' : dec1(d.percentile), 'of rated debaters'],
+      [`Rating${mtip('elo', SE_NOTE)}`,
+        ratingStat(elo, d, rank, SEASON === 'all' ? D.counts.ranked : null),
+        SEASON === 'all' ? 'all time, ± one standard error' : 'that season, ± one standard error'],
+      [`Peak${mtip('peak_elo')}`, ranked(d.peak_elo, rankIn(debaters, 'peak_elo', d.peak_elo), debaters.length), 'career high, all time'],
+      [`Performance${mtip('perf')}`, ranked(d.perf, rankIn(debaters, 'perf', d.perf), debaters.length), 'implied by results'],
+      [`Opposition faced${mtip('sos')}`, int0(d.sos), 'mean opponent rating'],
+      [`Best break${mtip('best_break')}`, esc(bestBreak(d)) || '—', 'deepest elim reached'],
+      [`Form${mtip('form')}`, d.form == null ? '—' : signed(d.form), 'last ten rounds'],
+      [`Record${mtip('win_pct')}`, dec1(sr ? sr.win_pct : d.win_pct) + '%', `${rows.length} rounds`],
+      [`Prelims${mtip('prelim_rec')}`, prelimRec(d) || '—', 'won–lost'],
+      [`Elims${mtip('elim_rec')}`, elimRec(d) || '—', 'won–lost'],
+      // The n beside a speaker average is the ballots that average was taken
+      // over, which is z_n — not `ballots`, which counts every ballot the
+      // debater was ever on, scored or not.
+      [`Speaks${mtip('z_adj_mean')}`, d.z_adj_mean == null ? '—' : dec1(d.z_adj_mean),
+        (d.z_n ?? d.ballots) ? `${(d.z_n ?? d.ballots).toLocaleString()} ballots` : 'no ballots published'],
+      [`Percentile${mtip('percentile')}`, d.percentile == null ? '—' : dec1(d.percentile), 'of rated debaters'],
     ]) +
     `<h4>Rating over time</h4><div class="chart-host">${ratingChart(rows)}</div>` +
     `<h4>Tournaments</h4>${brkTable(brk)}` +
@@ -603,9 +610,14 @@ function openDebater(id) {
 }
 function roundsTable(rows) {
   if (!rows.length) return '<p class="muted">No rounds in this season.</p>';
-  return `<div class="scroll"><table><thead><tr><th>Date</th><th>Tournament</th><th>Round</th>
-    <th>Side</th><th>Result</th><th>Opponents</th><th class="num">Opp Elo</th>
-    <th class="num">Elo</th><th class="num">±</th></tr></thead><tbody>` +
+  return `<div class="scroll"><table><thead><tr><th>Date</th><th>Tournament</th>
+    <th>Round${tip('Which round of the tournament. An elimination round is named from how many debaters were in it: four or fewer is the final, eight the semifinals, sixteen the quarterfinals.')}</th>
+    <th>Side${tip('Government proposed the motion, opposition opposed it. Government wins about 51% of rounds, which the rating already allows for.')}</th>
+    <th>Result${tip('W, L, or ½ where the panel split evenly. The tag beside it counts the judges on the panel.')}</th>
+    <th>Opponents</th>
+    <th class="num">Opp Elo${tip('Rating points: the mean rating of the opponents as they stood on the day of this round, not as they stand now.')}</th>
+    <th class="num">Elo${tip('Rating points: this debater’s rating immediately after the round.')}</th>
+    <th class="num">±${tip('Rating points won or lost from this one round. A big number means the result was a surprise, or the debater was still new enough that little was known about them.')}</th></tr></thead><tbody>` +
     rows.map(r => {
       const t = tourns[r[0]] || {};
       const res = r[4] > .5 ? '<span class="w">W</span>' : r[4] < .5 ? '<span class="l">L</span>' : '<span class="s">½</span>';
@@ -613,7 +625,7 @@ function roundsTable(rows) {
       return `<tr data-p="${opps[0] ? opps[0].person_id : ''}">
         <td>${esc(String(t.date || '').slice(0, 10))}</td>
         <td class="tn">${esc(t.name || '')}</td>
-        <td>${esc(r[1])}${r[2] ? ' <span class="elim">elim</span>' : ''}</td>
+        <td>${roundCell(r)}</td>
         <td>${r[3] ? 'Opp' : 'Gov'}</td><td>${res}${r[8] > 1 ? `<span class="bal">${r[9]}j</span>` : ''}</td>
         <td>${opps.map(o => badge(o.title) + esc(short(o.name))).join(' & ')}</td>
         <td class="num">${int0(r[10])}</td>

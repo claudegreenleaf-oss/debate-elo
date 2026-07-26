@@ -17,10 +17,10 @@ OUT = Path(sys.argv[2])
 data = json.loads(BUNDLE.read_text())
 css = "\n".join((HERE / f).read_text()
                 for f in ("style.css", "page4.css", "page5.css", "page6.css",
-                          "page7.css"))
+                          "page7.css", "page8.css"))
 js = "\n".join((HERE / f).read_text()
                for f in ("app.js", "app2.js", "app3.js", "app4.js", "app5.js",
-                         "app6.js", "app7.js"))
+                         "app6.js", "app7.js", "app8.js"))
 
 # The hosted copy gets a <head> from the publisher, but a file opened directly
 # or served by http.server declares nothing — and Chrome then falls back to
@@ -35,6 +35,7 @@ BODY = """<meta charset="utf-8">
     <select id="season" aria-label="season"></select>
     <button class="icon" id="shuffle" title="new colour scheme">&#9673; colours</button>
     <button class="icon" id="theme" title="light or dark">&#9681;</button>
+    <button class="icon" id="help" title="keyboard shortcuts" aria-label="keyboard shortcuts">?</button>
   </div>
 </header>
 <nav id="tabs" role="tablist"></nav>
@@ -54,6 +55,10 @@ BODY = """<meta charset="utf-8">
     <div class="vs-mid">versus</div>
     <div class="side opp"><h2>Opposition</h2><div id="opp-slots"></div></div>
   </div>
+  <div class="vs-tools" id="vs-tools" hidden>
+    <button class="icon" id="vs-swap">&#8646; swap sides</button>
+    <button class="icon" id="vs-clear">clear both</button>
+  </div>
   <div id="verdict" class="verdict empty"></div>
 </section>
 
@@ -66,6 +71,7 @@ BODY = """<meta charset="utf-8">
 <section class="panel" id="p-rivalries"></section>
 <section class="panel" id="p-eras"></section>
 <section class="panel" id="p-methodology"></section>
+<section class="panel" id="p-feedback"></section>
 </div>
 
 <dialog id="dl">
