@@ -560,13 +560,15 @@ function openDebater(id) {
   const body = show(
     `${badge(d.title)}${esc(short(d.name))}`,
     // Seasons spelled out rather than "2017–2018", which reads as one season
-    // when it is two, and the round count sits beside them because how much
-    // record is behind a rating is the first thing anyone should see.
+    // when it is two. The round count is NOT repeated here: the milestone badge
+    // is itself named after a round count ("50 rounds"), and the two side by
+    // side read as a contradiction. It sits under the rating instead, where it
+    // qualifies the number it belongs to.
     `${esc(d.school_c || d.school || '')}${d.region ? ' · ' + esc(d.region) : ''} · ` +
     `${d.first_season}–${String(d.first_season + 1).slice(2)} to ` +
-    `${d.last_season}–${String(d.last_season + 1).slice(2)} · ${int0(d.rounds)} rounds` +
+    `${d.last_season}–${String(d.last_season + 1).slice(2)}` +
     `${d.title ? ' · ' + TITLE_LABEL[d.title] : ''}` +
-    `${d.milestone ? ' · ' + MILE_LABEL[d.milestone] : ''}`,
+    `${d.milestone ? ' · ' + MILE_LABEL[d.milestone] + ' played' : ''}`,
     statGrid([
       [`Rating${mtip('elo', SE_NOTE)}`,
         ratingStat(elo, d, rank, SEASON === 'all' ? D.counts.ranked : null),
