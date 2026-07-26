@@ -23,6 +23,8 @@
   color: #5c6b64; white-space: nowrap;
 }
 tr.de-close-room > td { box-shadow: inset 3px 0 0 #2f8f66; }
+tr.de-upset-row > td { box-shadow: inset 3px 0 0 #b4552f; }
+.de-odds.de-upset { color: #b4552f; font-weight: 700; }
 tr.de-clear-room > td { box-shadow: inset 3px 0 0 #d8dedb; }
 
 /* ---- scouting panel ---- */

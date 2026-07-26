@@ -68,6 +68,33 @@
     return out;
   }
 
+  /* Did one side win, on a results page?
+
+     Tabroom marks a decided round in several ways depending on the view, and I
+     have not yet been able to save a results page with real results on it - the
+     staging tournament used for the other fixtures has none. So this checks the
+     patterns Tabroom is known to use and returns null when it recognises none,
+     which means "no verdict shown" rather than "nobody won". Everything that
+     depends on reading a result funnels through here, so when a real results
+     page is available this is the single function to correct.
+
+     Returns 'gov', 'opp', or null. */
+  function winner(pairing) {
+    const probe = (cell) => {
+      if (!cell) return false;
+      const cls = (cell.className || '') + ' ' +
+                  Array.from(cell.querySelectorAll ? cell.querySelectorAll('span, b, strong') : [])
+                    .map(e => e.className || '').join(' ');
+      if (/\b(win|winner|won)\b/i.test(cls)) return true;
+      const t = text(cell);
+      return /(^|\s)(W|WIN|Winner)(\s|$)/.test(t);
+    };
+    const g = probe(pairing.gov && pairing.gov.cell);
+    const o = probe(pairing.opp && pairing.opp.cell);
+    if (g === o) return null;                 // both or neither: no verdict
+    return g ? 'gov' : 'opp';
+  }
+
   /* Tournament id from the URL, which is how the season is worked out. */
   function tournId(href) {
     const m = /[?&]tourn_id=(\d+)/.exec(href || '');
@@ -78,7 +105,7 @@
     return /\/results\//.test(href || '');
   }
 
-  root.DEParse = { pairings, columns, tournId, isResultsPage, text };
+  root.DEParse = { pairings, columns, winner, tournId, isResultsPage, text };
 })(typeof self !== 'undefined' ? self : globalThis);
 
 if (typeof module !== 'undefined' && module.exports) {

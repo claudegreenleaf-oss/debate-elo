@@ -105,12 +105,26 @@
           p.gov.people.length && p.opp.people.length) {
         const r = DEPredict.winProbRange(p.gov.people, p.opp.people);
         if (r && r.p != null) {
-          const close = Math.abs(r.p - 0.5) < 0.08;
-          p.row.classList.add(close ? 'de-close-room' : 'de-clear-room');
+          const won = DEParse.winner(p);
           const tag = document.createElement('span');
-          tag.className = 'de-odds';
-          tag.textContent = `${(100 * r.p).toFixed(0)}% gov`;
-          tag.title = close ? 'Close room' : 'One side clearly favoured';
+          if (won) {
+            // Round already decided: say how surprising it was, which is more
+            // use after the fact than a forecast nobody can act on.
+            const chance = won === 'gov' ? r.p : 1 - r.p;
+            tag.className = 'de-odds' + (chance < 0.3 ? ' de-upset' : '');
+            tag.textContent = chance < 0.3
+              ? `upset · ${(100 * chance).toFixed(0)}%`
+              : `${(100 * chance).toFixed(0)}% expected`;
+            tag.title = `The model gave the winning side a `
+              + `${(100 * chance).toFixed(0)}% chance beforehand`;
+            if (chance < 0.3) p.row.classList.add('de-upset-row');
+          } else {
+            const close = Math.abs(r.p - 0.5) < 0.08;
+            p.row.classList.add(close ? 'de-close-room' : 'de-clear-room');
+            tag.className = 'de-odds';
+            tag.textContent = `${(100 * r.p).toFixed(0)}% gov`;
+            tag.title = close ? 'Close room' : 'One side clearly favoured';
+          }
           p.gov.cell.appendChild(tag);
         }
       }
