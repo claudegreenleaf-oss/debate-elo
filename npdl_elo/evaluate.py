@@ -17,7 +17,8 @@ import math
 import random
 from dataclasses import asdict
 
-from .ratings import EloParams, GlickoParams, Match, Pred, run_elo, run_glicko
+from .ratings import (EloParams, GlickoParams, Match, Pred, load_leagues,
+                      load_schools, load_speaks, run_elo, run_glicko)
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +124,7 @@ def tune_elo(
     min_games: int = 3,
     seed: int = 11,
     division: str | None = None,
+    ctx: dict | None = None,
 ) -> tuple[EloParams, dict, list[tuple[float, EloParams]]]:
     """Random search over the Elo hyperparameters, scored on the validation era."""
     rng = random.Random(seed)
@@ -147,7 +149,7 @@ def tune_elo(
     scored: list[tuple[float, EloParams]] = []
     for i, combo in enumerate(combos, 1):
         params = EloParams(**combo)
-        _, preds = run_elo(matches, params, predict_from=val_start)
+        _, preds = run_elo(matches, params, predict_from=val_start, **(ctx or {}))
         preds = [p for p in preds if p.match.date[:10] < val_end]
         stats = metrics(preds, min_games=min_games, division=division)
         if stats["n"]:
@@ -166,9 +168,10 @@ def evaluate_final(
     test_start: str,
     min_games: int = 3,
     division: str | None = None,
+    ctx: dict | None = None,
 ) -> dict:
     """Score the chosen configuration on the untouched test era."""
-    _, preds = run_elo(matches, params, predict_from=test_start)
+    _, preds = run_elo(matches, params, predict_from=test_start, **(ctx or {}))
     out = {
         "params": asdict(params),
         "division": division or "all",
@@ -191,8 +194,9 @@ def compare_engines(
     test_start: str,
     min_games: int = 3,
     division: str | None = None,
+    ctx: dict | None = None,
 ) -> dict:
-    _, elo_preds = run_elo(matches, elo_params, predict_from=test_start)
+    _, elo_preds = run_elo(matches, elo_params, predict_from=test_start, **(ctx or {}))
 
     best_g, best_stats = None, None
     for side in (elo_params.side_adv, 0.0):
@@ -263,3 +267,14 @@ def evaluate_whr(
         model.add(block)
         model.fit(iterations=warm_iters)
     return preds
+
+
+def engine_context(conn) -> dict:
+    """The side inputs run_elo needs to behave as it does in production.
+
+    Tuning against a stripped-down engine and shipping a fitted one is a way to
+    get parameters that are optimal for a model nobody runs. Everything the
+    published ratings are built with goes through here.
+    """
+    return {"schools": load_schools(conn), "leagues": load_leagues(conn),
+            "speaks": load_speaks(conn)}

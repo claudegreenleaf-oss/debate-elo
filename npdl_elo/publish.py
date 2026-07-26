@@ -21,8 +21,8 @@ import sqlite3
 from . import report, speaks
 from .config import REPORTS
 from .ratings import (EloParams, GlickoParams, glicko_rating, load_matches,
-                      load_schools,
-    load_leagues, run_elo, run_glicko)
+                      load_schools, load_speaks,
+                      load_leagues, run_elo, run_glicko)
 
 log = logging.getLogger(__name__)
 
@@ -287,7 +287,11 @@ def publish(conn: sqlite3.Connection, params: EloParams) -> dict:
     if not matches:
         raise SystemExit("No matches to publish - run `build` first.")
 
-    state, _ = run_elo(matches, params, schools=load_schools(conn), leagues=load_leagues(conn))
+    # speaks= is not optional: without it the fusion parameters sit in
+    # elo_params.json doing nothing, which is how home_league_adj nearly
+    # shipped inert.
+    state, _ = run_elo(matches, params, schools=load_schools(conn),
+                       leagues=load_leagues(conn), speaks=load_speaks(conn))
     players, _ = run_glicko(matches, GlickoParams(side_adv=params.side_adv))
     glicko = {pid: glicko_rating(g) for pid, g in players.items()}
 
@@ -311,7 +315,8 @@ def publish(conn: sqlite3.Connection, params: EloParams) -> dict:
     }
 
     conn.execute("DELETE FROM debater_ratings")
-    for pid, rating in state.rating.items():
+    for pid in state.rating:
+        rating = state.display(pid)
         person = people.get(pid)
         games = state.games.get(pid, 0)
         wins = state.wins.get(pid, 0.0)

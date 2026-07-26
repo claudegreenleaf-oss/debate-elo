@@ -1,0 +1,88 @@
+/* Methodology — the rating written out, with every symbol hoverable. */
+
+#p-methodology { max-width: 860px; }
+
+.mth-lede { font-family: var(--display); font-size: 17px; line-height: 1.55;
+  color: var(--ink-soft); margin: 0 0 26px; }
+.mth-lede b { color: var(--ink); font-weight: 600; }
+
+.mth-step { margin: 0 0 30px; }
+.mth-step > h3 { font-family: var(--body); font-size: 11px; letter-spacing: .09em;
+  text-transform: uppercase; color: var(--muted); font-weight: 600;
+  margin: 0 0 10px; display: flex; align-items: baseline; gap: 8px; }
+.mth-step > h3 .n { font-family: var(--mono); color: var(--accent);
+  font-size: 11px; letter-spacing: 0; }
+.mth-note { font-size: 13.5px; line-height: 1.6; color: var(--ink-soft);
+  margin: 10px 0 0; }
+.mth-note code { font-family: var(--mono); font-size: 12px; color: var(--ink); }
+
+/* ---- the equation slab ---- */
+.eq { background: var(--surface); border: 1px solid var(--line-soft);
+  border-radius: 4px; padding: 18px 20px; overflow-x: auto;
+  font-family: var(--display); font-size: 18px; line-height: 1;
+  color: var(--ink); display: flex; align-items: center; flex-wrap: wrap;
+  gap: 0; min-height: 30px; }
+.eq + .eq { margin-top: 8px; }
+.eq .op { padding: 0 .34em; color: var(--ink-soft); }
+.eq .pun { padding-right: .3em; }
+.eq .num0 { font-family: var(--mono); font-size: 15px; }
+.eq .paren { color: var(--muted); font-size: 1.25em; padding: 0 .05em; }
+.eq .txt { font-family: var(--body); font-size: 12.5px; color: var(--muted);
+  padding-left: .6em; }
+
+/* fraction: a flex column with a rule between, which is the one piece of
+   layout plain inline HTML cannot do */
+.frac { display: inline-flex; flex-direction: column; text-align: center;
+  vertical-align: middle; margin: 0 .18em; font-size: .92em; }
+.frac > span { padding: 1px .4em; }
+.frac > span:first-child { border-bottom: 1px solid currentColor; }
+
+.sup { font-size: .68em; vertical-align: super; line-height: 0; }
+.sub { font-size: .68em; vertical-align: sub; line-height: 0; }
+
+/* ---- hoverable symbol ----
+   The tooltip is a single fixed-position element parented to <body>, not a
+   pseudo-element on the symbol. An equation is a horizontally scrollable box,
+   and anything absolutely positioned inside one gets clipped by it; going
+   fixed at the body escapes every overflow and stacking context on the page. */
+.sym { font-style: italic; cursor: help;
+  border-bottom: 1px dotted var(--muted); padding-bottom: 1px; }
+.sym:hover, .sym:focus-visible { color: var(--accent); border-bottom-color: var(--accent);
+  outline: none; }
+.sym .v { font-family: var(--mono); font-style: normal; }
+
+#mth-tip { position: fixed; z-index: 2147483000; background: var(--ink);
+  color: var(--paper); font-family: var(--body); font-style: normal;
+  font-size: 11.5px; line-height: 1.5; padding: 9px 11px; border-radius: 3px;
+  width: 250px; text-align: left; pointer-events: none; opacity: 0;
+  transition: opacity .12s; font-weight: 400; letter-spacing: 0;
+  box-shadow: 0 6px 20px rgb(0 0 0 / .22); }
+#mth-tip.on { opacity: 1; }
+#mth-tip .val { display: block; margin-top: 6px; font-family: var(--mono);
+  font-size: 11px; color: var(--accent-soft); }
+
+/* ---- values table ---- */
+.mth-vals { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+.mth-vals th { text-align: left; font-family: var(--body); font-size: 10.5px;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+  font-weight: 600; padding: 12px 10px 6px; border-bottom: 1px solid var(--line); }
+.mth-vals th.r, .mth-vals td.r { text-align: right; }
+.mth-vals td { padding: 7px 10px; border-bottom: 1px solid var(--line-soft);
+  vertical-align: top; }
+.mth-vals tr:hover td { background: var(--raised); }
+.mth-vals .s { font-family: var(--display); font-style: italic; font-size: 15px;
+  white-space: nowrap; }
+.mth-vals .k { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.mth-vals .val { font-family: var(--mono); font-size: 13px; color: var(--ink);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mth-vals .off { color: var(--muted); }
+.mth-vals .d { color: var(--ink-soft); line-height: 1.5; }
+.mth-grp td { background: var(--raised); font-family: var(--body); font-size: 10.5px;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+  font-weight: 600; padding: 8px 10px; }
+.mth-grp:hover td { background: var(--raised); }
+
+@media (max-width: 620px) {
+  .eq { font-size: 15px; padding: 14px; }
+  .mth-vals .d { display: none; }
+}

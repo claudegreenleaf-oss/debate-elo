@@ -86,9 +86,12 @@ def cmd_tune(args):
         sys.exit("Not enough history to split eras.")
     print(f"{len(matches)} matches | validation from {val_start} | test from {test_start}")
 
+    # The tuner must see exactly what production sees, or it optimises a
+    # different engine from the one that ships.
+    ectx = evaluate.engine_context(conn)
     best, info, top = evaluate.tune_elo(
         matches, val_start, test_start, n_samples=args.samples,
-        min_games=args.min_games, division=_division(args),
+        min_games=args.min_games, division=_division(args), ctx=ectx,
     )
     print(f"\nBest validation log loss: {info['val_log_loss']:.5f}  ({info['configs']} configs)")
     print("Top configurations:")
@@ -101,7 +104,8 @@ def cmd_tune(args):
     print(f"\nSaved tuned parameters -> {PARAMS_PATH}")
 
     final = evaluate.evaluate_final(matches, best, test_start,
-                                    min_games=args.min_games, division=_division(args))
+                                    min_games=args.min_games,
+                                    division=_division(args), ctx=ectx)
     (REPORTS / "evaluation.json").write_text(json.dumps(final, indent=1), encoding="utf-8")
     _print_eval(final)
 
@@ -111,12 +115,15 @@ def cmd_eval(args):
     matches = _matches(conn, args)
     params = _load_params()
     _, test_start = evaluate.split_eras(matches)
+    ectx = evaluate.engine_context(conn)
     final = evaluate.evaluate_final(matches, params, test_start,
-                                    min_games=args.min_games, division=_division(args))
+                                    min_games=args.min_games,
+                                    division=_division(args), ctx=ectx)
     _print_eval(final)
     print("\nEngine comparison (test era, experienced debaters)")
     comp = evaluate.compare_engines(matches, params, test_start,
-                                    min_games=args.min_games, division=_division(args))
+                                    min_games=args.min_games,
+                                    division=_division(args), ctx=ectx)
     for name in ("elo", "glicko2"):
         s = comp[name]
         if s and s.get("n"):

@@ -135,6 +135,45 @@ class EloParams:
     speak_ke: float = 12.0      # win-record rounds at which speaks holds half
                                 # the weight it holds for a debutant
     speak_ks: float = 1.0       # scored rounds needed before speaks is trusted
+    monotone_result: bool = False  # Never let a debater lose rating in a round
+                                # their side won, or gain in one they lost.
+                                # margin_weight blends the speaker-point margin
+                                # into the update target, so a team that takes
+                                # the ballot while being outspoken can end up
+                                # with a target below its own expectation;
+                                # partner_split can do the same to whichever
+                                # partner scored lower. Both are defensible as
+                                # estimation and indefensible as something to
+                                # show a competitor, who reads "I won and lost
+                                # rating" as the system being broken.
+    # --- experience ramps ---------------------------------------------------
+    # Swept band by band, these two are the only CONSTANTS whose best value
+    # moves cleanly and monotonically with experience (partner_split 0.25 for a
+    # thin record down to 0.07 for a veteran; season_carry 1.35 down to 1.00).
+    # Everything else that looked band-dependent was either already a function
+    # of n - k_init, k_tau, speak_ke - or non-monotone enough to be noise.
+    # Ramps rather than steps, because a step function makes a debater's
+    # behaviour jump at a threshold, which cost real accuracy when
+    # speak_max_games did it.
+    partner_split_end: float = -1.0  # value approached at high experience;
+                                # negative means "no ramp, hold partner_split"
+    partner_split_tau: float = 12.0  # rounds at which it is halfway there
+    season_carry_end: float = -1.0   # likewise for season_carry. Novices
+                                # improve over a summer far more than veterans,
+                                # and one regression is currently applied to
+                                # everybody.
+    season_carry_tau: float = 12.0
+    sos_adj: float = 0.0        # Rating points per 100 points of strength of
+                                # schedule above the field's. Elo transmits
+                                # information through the opponent graph, so a
+                                # debater who only ever plays a weak local pool
+                                # is pinned against that pool and nothing else.
+                                # Measured: the team with the tougher prior
+                                # schedule beats its own forecast by 0.090 of
+                                # win probability per 100 points of schedule
+                                # difference, CONTROLLING for rating difference
+                                # (t = 8.89, n = 11,403), and the effect is
+                                # monotone across quintiles.
     partner_split: float = 0.0  # Zero-sum movement between partners driven by
                                 # their own speaker scores - see speak_split().
                                 # Fixes the case where a debater who got ahead
@@ -417,6 +456,9 @@ class EloState:
     peak: dict[int, float] = field(default_factory=dict)
     speak_sum: dict[int, float] = field(default_factory=dict)
     speak_n: dict[int, float] = field(default_factory=dict)  # weighted count
+    sos_sum: dict[int, float] = field(default_factory=dict)  # opponents faced
+    sos_n: dict[int, int] = field(default_factory=dict)
+    sos_pop: list = field(default_factory=lambda: [0.0, 0])  # running field mean
     last_season: int | None = None
     history: list[tuple] = field(default_factory=list)
 
@@ -475,6 +517,50 @@ class EloState:
                * (n_s / (n_s + p.speak_ks)))
         return r + lam * ((BASE_RATING + p.speak_gamma * zbar) - r)
 
+    def _ramp(self, start: float, end: float, tau: float, n: int) -> float:
+        """Move from `start` at no experience toward `end` as rounds accumulate."""
+        if end < 0:
+            return start
+        w = n / (n + max(tau, 1e-9))
+        return start + (end - start) * w
+
+    def split_for(self, pid: int) -> float:
+        p = self.params
+        return self._ramp(p.partner_split, p.partner_split_end,
+                          p.partner_split_tau, self.games.get(pid, 0))
+
+    def carry_for(self, pid: int) -> float:
+        p = self.params
+        return self._ramp(p.season_carry, p.season_carry_end,
+                          p.season_carry_tau, self.games.get(pid, 0))
+
+    def sos_bonus(self, pid: int) -> float:
+        """Correction for how strong the opposition behind a rating was.
+
+        Beating a weak pool every weekend earns the same rating points as
+        beating a strong one, because Elo only knows what its opponents are
+        rated - and in a corner of the graph that never touches the rest, those
+        opponents are themselves only pinned locally. This charges the gap.
+        """
+        p = self.params
+        n = self.sos_n.get(pid, 0)
+        if not p.sos_adj or n < 5 or self.sos_pop[1] < 100:
+            return 0.0
+        field_mean = self.sos_pop[0] / self.sos_pop[1]
+        return p.sos_adj * ((self.sos_sum[pid] / n) - field_mean) / 100.0
+
+    def display(self, pid: int) -> float:
+        """The rating a debater is SHOWN at, as opposed to carried at.
+
+        ``rating`` stays the pure result-driven number, because that is what
+        the update arithmetic has to be consistent with. What gets published is
+        the fused estimate, which is the better one: split-half reliability for
+        a debater with a handful of rounds is 0.16 raw against 0.36 fused, so
+        the raw figure is close to noise for exactly the people most likely to
+        be looking themselves up.
+        """
+        return self.speak_adj(pid, self.get(pid))
+
     def rust_mult(self, pid: int, today: str) -> float:
         """How much less we should trust a rating that has been sitting idle.
 
@@ -497,24 +583,31 @@ class EloState:
     def _roll_season(self, season: int) -> None:
         if self.last_season is None:
             self.last_season = season
-            self.start_of_season[season] = dict(self.rating)
+            self.start_of_season[season] = {
+                pid: self.display(pid) for pid in self.rating}
             return
         if season == self.last_season:
             return
         # Freeze the finished season before any between-season regression, so
-        # the snapshot is what debaters actually earned that year.
-        self.end_of_season[self.last_season] = dict(self.rating)
-        carry = self.params.season_carry
+        # the snapshot is what debaters actually earned that year. Snapshots
+        # hold DISPLAY values - they exist to be shown, and freezing the raw
+        # number would leave season tables saying something different from the
+        # all-time table for the same debater.
+        self.end_of_season[self.last_season] = {
+            pid: self.display(pid) for pid in self.rating}
         gap = max(1, season - self.last_season)
         for pid, r in self.rating.items():
+            carry = self.carry_for(pid)
             self.rating[pid] = BASE_RATING + (r - BASE_RATING) * (carry**gap)
         self.last_season = season
-        self.start_of_season[season] = dict(self.rating)
+        self.start_of_season[season] = {
+            pid: self.display(pid) for pid in self.rating}
 
     def finish(self) -> None:
         """Close the final season so it has a snapshot like every other."""
         if self.last_season is not None:
-            self.end_of_season[self.last_season] = dict(self.rating)
+            self.end_of_season[self.last_season] = {
+                pid: self.display(pid) for pid in self.rating}
 
 
 def _logistic(x: float) -> float:
@@ -712,6 +805,9 @@ def run_elo(
         lg = (leagues or {}).get(m.tourn_id)
         gov_home = sum(state.home_bonus(p, lg) for p in m.gov) / max(len(m.gov), 1)
         opp_home = sum(state.home_bonus(p, lg) for p in m.opp) / max(len(m.opp), 1)
+        if params.sos_adj:
+            gov_home += sum(state.sos_bonus(p) for p in m.gov) / max(len(m.gov), 1)
+            opp_home += sum(state.sos_bonus(p) for p in m.opp) / max(len(m.opp), 1)
         r_gov = team_strength(gov_ratings, params.partner_alpha) + gov_home
         r_opp = team_strength(opp_ratings, params.partner_alpha) + opp_home
         actual = m.gov_score
@@ -785,18 +881,46 @@ def run_elo(
         # Each debater moves on their own K, so the newcomer (large K) absorbs
         # most of the learning while the established partner (small K) barely
         # shifts. Mismatch damping further shields whoever is carrying.
-        gov_split = speak_split(m.gov, speaks, m.match_id, params.partner_split)
-        opp_split = speak_split(m.opp, speaks, m.match_id, params.partner_split)
+        # The split strength is that PAIR's, taken at their mean experience:
+        # the term is zero-sum between two partners, so it needs one strength.
+        def _ps(team):
+            if params.partner_split_end < 0 or len(team) != 2:
+                return params.partner_split
+            return sum(state.split_for(q) for q in team) / 2.0
+        gov_split = speak_split(m.gov, speaks, m.match_id, _ps(m.gov))
+        opp_split = speak_split(m.opp, speaks, m.match_id, _ps(m.opp))
+        # +1 for the side that took the round, -1 for the side that lost it,
+        # 0 when the panel actually split evenly and nobody did either.
+        won_gov = 0 if actual == 0.5 else (1 if actual > 0.5 else -1)
+
+        def _clamp(d: float, sign: int) -> float:
+            """Hold the update to the sign of the result, if asked."""
+            if not params.monotone_result or sign == 0:
+                return d
+            return max(d, 0.0) if sign > 0 else min(d, 0.0)
+
         for pid, cw, sp in zip(m.gov, credit_weights(gov_ratings,
                                                      params.mismatch_damp), gov_split):
-            d = state.k_for(pid, m.date[:10]) * weight * (cw * delta + sp)
+            d = _clamp(state.k_for(pid, m.date[:10]) * weight * (cw * delta + sp),
+                       won_gov)
             state.rating[pid] = state.get(pid) + d
             bump(pid, d)
         for pid, cw, sp in zip(m.opp, credit_weights(opp_ratings,
                                                      params.mismatch_damp), opp_split):
-            d = state.k_for(pid, m.date[:10]) * weight * (-cw * delta + sp)
+            d = _clamp(state.k_for(pid, m.date[:10]) * weight * (-cw * delta + sp),
+                       -won_gov)
             state.rating[pid] = state.get(pid) + d
             bump(pid, d)
+
+        # Who each side just faced, at the ratings they carried into the round.
+        _gm = sum(gov_ratings) / max(len(gov_ratings), 1)
+        _om = sum(opp_ratings) / max(len(opp_ratings), 1)
+        for _side, _faced in ((m.gov, _om), (m.opp, _gm)):
+            for pid in _side:
+                state.sos_sum[pid] = state.sos_sum.get(pid, 0.0) + _faced
+                state.sos_n[pid] = state.sos_n.get(pid, 0) + 1
+                state.sos_pop[0] += _faced
+                state.sos_pop[1] += 1
 
         for pid in m.gov + m.opp:
             state.games[pid] = state.games.get(pid, 0) + 1
@@ -812,11 +936,11 @@ def run_elo(
                 if _lg:
                     k = (pid, _lg)
                     state.league_rounds[k] = state.league_rounds.get(k, 0) + 1
-            state.peak[pid] = max(state.peak.get(pid, BASE_RATING), state.rating[pid])
+            state.peak[pid] = max(state.peak.get(pid, BASE_RATING), state.display(pid))
             key = (m.season, pid)
             state.season_games[key] = state.season_games.get(key, 0) + 1
             state.season_peak[key] = max(
-                state.season_peak.get(key, BASE_RATING), state.rating[pid]
+                state.season_peak.get(key, BASE_RATING), state.display(pid)
             )
         for pid in m.gov:
             state.wins[pid] = state.wins.get(pid, 0.0) + actual
@@ -832,7 +956,7 @@ def run_elo(
         if record_history:
             state.history.append(
                 (m.date, m.match_id, m.gov, m.opp, exp_gov, actual,
-                 [state.rating[p] for p in m.gov + m.opp])
+                 [state.display(p) for p in m.gov + m.opp])
             )
 
     state.finish()

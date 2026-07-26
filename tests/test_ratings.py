@@ -1,6 +1,7 @@
 """Elo / Glicko mechanics."""
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import pytest
@@ -603,3 +604,67 @@ def test_judge_weighted_speaks_count_for_more_evidence():
     assert b.speak_n[1] == pytest.approx(2 * a.speak_n[1])
     # More evidence behind the same z means the fusion trusts it further.
     assert b.speak_adj(1, 1500.0) > a.speak_adj(1, 1500.0)
+
+
+# --- what gets published -----------------------------------------------------
+
+
+def test_display_is_the_raw_rating_when_the_fusion_is_off():
+    ms = _stream()
+    st, _ = run_elo(ms, EloParams())
+    for pid in (1, 2, 3, 4):
+        assert st.display(pid) == st.rating[pid]
+
+
+def test_display_is_fused_and_the_carried_rating_is_not():
+    ms = _stream()
+    z = {(m.match_id, pid): 1.5 for m in ms for pid in m.gov + m.opp}
+    p = EloParams(speak_gamma=260.0, speak_a=1.0, speak_ke=12.0, speak_ks=2.0)
+    st, _ = run_elo(ms, p, speaks=z)
+    # Everyone scored well above the field, so every published figure is lifted
+    # while the result-driven number underneath is untouched.
+    assert all(st.display(pid) > st.rating[pid] for pid in (1, 2, 3, 4))
+    plain, _ = run_elo(ms, EloParams(**{**dataclasses.asdict(p), "speak_a": 0.0}),
+                       speaks=z)
+    assert st.rating == plain.rating
+
+
+def test_season_snapshots_and_peak_hold_display_values():
+    a = mk(1, (1, 2), (3, 4), 1.0, season=2023, date="2023-10-01")
+    b = mk(2, (1, 2), (3, 4), 1.0, season=2024, date="2024-10-01")
+    z = {(m.match_id, pid): 2.0 for m in (a, b) for pid in m.gov + m.opp}
+    p = EloParams(speak_gamma=260.0, speak_a=1.0, speak_ke=12.0, speak_ks=0.5)
+    st, _ = run_elo([a, b], p, speaks=z)
+    # A season table showing raw numbers beside an all-time table showing fused
+    # ones would disagree with itself for the same debater.
+    assert st.end_of_season[2023][1] != pytest.approx(1500.0)
+    assert st.end_of_season[2023][1] > 1500.0
+    assert st.peak[1] >= st.display(1) - 1e-9
+
+
+def test_sos_is_inert_when_the_correction_is_off():
+    ms = _stream()
+    a, pa = run_elo(ms, EloParams())
+    b, pb = run_elo(ms, EloParams(sos_adj=0.0))
+    assert a.rating == b.rating
+    assert [x.expected for x in pa] == [x.expected for x in pb]
+
+
+def test_sos_records_who_was_actually_faced():
+    ms = [mk(1, (1, 2), (3, 4), 1.0)]
+    st, _ = run_elo(ms, EloParams())
+    # Everyone starts level, so one round against the base rating is recorded
+    # for all four, and the running field mean is that same figure.
+    assert st.sos_n[1] == 1
+    assert st.sos_sum[1] == pytest.approx(BASE_RATING)
+    assert st.sos_pop[1] == 4
+
+
+def test_sos_bonus_needs_a_record_and_a_populated_field():
+    p = EloParams(sos_adj=40.0)
+    st, _ = run_elo(_stream(), p)
+    st.sos_sum[1], st.sos_n[1] = 5 * 1700.0, 5      # tough schedule
+    st.sos_pop = [1500.0 * 500, 500]                # field average is 1500
+    assert st.sos_bonus(1) == pytest.approx(40.0 * 200.0 / 100.0)
+    st.sos_n[1] = 4                                 # too thin to judge
+    assert st.sos_bonus(1) == 0.0
