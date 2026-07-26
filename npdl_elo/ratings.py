@@ -76,6 +76,12 @@ class EloParams:
                                 # weaker partner (0 disables)
     motion_shrink: float = 0.0  # pseudo-rounds of shrinkage for per-motion side bias
                                 # (0 disables the correction entirely)
+    elim_depth_exp: float = 0.0  # How much more a LATE elimination round counts
+                                # than an early one, as (2 / rooms) ** this, so
+                                # semis is the reference, a final counts more
+                                # and a partial double-octo less. elim_weight
+                                # sets the level for elims as a whole; this
+                                # sets the gradient through the bracket.
     field_exp: float = 0.0      # K scales with (field size / 32) ** field_exp.
                                 # The NSD/DebateDrills rankings weight rounds by
                                 # tournament prestige; this is the testable
@@ -247,6 +253,10 @@ class Match:
     gov: tuple[int, ...]
     opp: tuple[int, ...]
     sort_key: str
+    elim_sections: int = 0    # rooms in this round: 1 = final, 2 = semis,
+                              # 4 = quarters. How deep an elim is, without
+                              # relying on a label - Tabroom's round names are
+                              # just ordinals.
 
 
 def load_matches(conn: sqlite3.Connection, divisions: tuple[str, ...] | None = None) -> list[Match]:
@@ -261,6 +271,8 @@ def load_matches(conn: sqlite3.Connection, divisions: tuple[str, ...] | None = N
                t.season, t.start AS date, e.division, r.is_elim,
                (SELECT COUNT(*) FROM entries en WHERE en.event_id = m.event_id)
                    AS field_size,
+               (SELECT COUNT(*) FROM matches m2 WHERE m2.round_id = m.round_id)
+                   AS elim_sections,
                m.gov_points, m.opp_points
         FROM matches m
         JOIN tournaments t USING (tourn_id)
@@ -317,6 +329,7 @@ def load_matches(conn: sqlite3.Connection, divisions: tuple[str, ...] | None = N
                 margin_z=_margin_z(row, scale), judge_exp=0.0, judge_exp_parli=0.0,
                 gov_score=row["gov_score"], gov=gov, opp=opp,
                 sort_key=row["sort_key"],
+                elim_sections=row["elim_sections"] or 0,
             )
         )
     # A judge's experience is their whole Tabroom workload up to that date -
@@ -907,6 +920,9 @@ def run_elo(
         weight = (m.n_ballots ** params.panel_exp) if params.panel_exp else 1.0
         if m.is_elim:
             weight *= params.elim_weight
+            if params.elim_depth_exp and m.elim_sections:
+                # Normalised at semis, so elim_weight keeps its meaning.
+                weight *= (2.0 / m.elim_sections) ** params.elim_depth_exp
         if params.judge_exp_weight:
             # Parli rounds can be worth more than rounds in other formats.
             other = max(m.judge_exp - m.judge_exp_parli, 0.0)

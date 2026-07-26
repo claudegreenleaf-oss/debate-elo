@@ -700,3 +700,24 @@ def test_sos_bonus_needs_a_record_and_a_populated_field():
     assert st.sos_bonus(1) == pytest.approx(40.0 * 200.0 / 100.0)
     st.sos_n[1] = 4                                 # too thin to judge
     assert st.sos_bonus(1) == 0.0
+
+
+def test_elim_depth_is_inert_at_zero():
+    a = mk(1, (1, 2), (3, 4), 1.0, is_elim=1)
+    a.elim_sections = 4
+    b = mk(2, (1, 2), (3, 4), 1.0, is_elim=1)
+    x, _ = run_elo([a], EloParams(elim_weight=0.5))
+    y, _ = run_elo([b], EloParams(elim_weight=0.5, elim_depth_exp=0.0))
+    assert x.rating == y.rating
+
+
+def test_a_later_elim_counts_for_more_than_an_earlier_one():
+    """Depth comes from rooms, so it works for any break size - triple octos
+    through to a final - without relying on a round label."""
+    def one(sections):
+        m = mk(1, (1, 2), (3, 4), 1.0, is_elim=1)
+        m.elim_sections = sections
+        st, _ = run_elo([m], EloParams(elim_weight=1.0, elim_depth_exp=0.5))
+        return st.rating[1] - BASE_RATING
+    final, semis, octos, triple = one(1), one(2), one(8), one(32)
+    assert final > semis > octos > triple > 0
