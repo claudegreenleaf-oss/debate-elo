@@ -106,7 +106,13 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--raised);
    go. Both open downward instead. Wider, too: these notes now carry units and
    method rather than three words. */
 th .info::after, .grid .info::after { bottom: auto; top: calc(100% + 7px); }
-.info::after { width: 264px; }
+/* `th` is white-space: nowrap so the column heading never breaks, and the
+   bubble was inheriting it: a two-sentence note came out as one 3000px line
+   running off the side of the page. It has its own wrapping. */
+.info::after { width: 264px; white-space: normal; overflow-wrap: break-word; }
+/* Header bubbles hang to the left of their icon, which puts the first column's
+   off the side of the page. That one hangs the other way. */
+th:first-child .info::after { left: -4px; right: auto; }
 
 /* ---- small screens ----
    Everything above assumes a desk. These are the rules that keep the page
