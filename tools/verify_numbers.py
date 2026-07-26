@@ -122,10 +122,10 @@ def check_ratings(conn: sqlite3.Connection) -> None:
     # measurement in different units. If this identity ever stops holding, one
     # of them has been computed against the wrong population.
     if measured:
-        worst = max(abs(p["se_abs"] - p["sd_bucket"] * (1 - p["rho"]) ** 0.5)
+        worst = max(abs(p["se"] - p["sd_bucket"] * (1 - p["rho"]) ** 0.5)
                     for p in measured)
-        check("se_abs = sd_bucket * sqrt(1 - rho) in every bucket", worst < 0.5,
-              f"worst {worst:.3f} points - so the rise of se_abs with rounds is"
+        check("elo_se = sd_bucket * sqrt(1 - rho) in every bucket", worst < 0.5,
+              f"worst {worst:.3f} points - so the rise of elo_se with rounds is"
               " the widening spread of experienced debaters, not an error")
         lo = min(p["se"] for p in measured)
         hi = max(p["se"] for p in measured)
@@ -133,40 +133,20 @@ def check_ratings(conn: sqlite3.Connection) -> None:
         check("elo_se stays inside the measured range", not out,
               f"{len(out)} outside {lo}..{hi}")
 
-        # An error bar that grows with evidence points the reader at the wrong
-        # ratings, so the sign of this is load-bearing.
-        import math as _m
-        xs = [_m.log(r[0]) for r in rows]
-        ys = [r[1] for r in rows]
-        n = len(xs)
-        mx, my = sum(xs) / n, sum(ys) / n
-        sx = _m.sqrt(sum((x - mx) ** 2 for x in xs))
-        sy = _m.sqrt(sum((y - my) ** 2 for y in ys))
-        corr = (sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (sx * sy)
-                if sx > 0 and sy > 0 else 0.0)
-        check("elo_se falls as rounds rise", corr < -0.3,
-              f"corr(log rounds, elo_se) = {corr:+.3f}")
-
+        # Deliberately NOT asserted: that elo_se falls as rounds rise. It does
+        # not, and it should not be made to. elo_se is in rating points and an
+        # experienced debater's rating ranges over a far wider band than a
+        # newcomer's, which sits pinned near the base rating - so the error in
+        # points grows even as reliability improves. The two are related by
+        # se = sd_bucket * sqrt(1 - rho) and the identity above pins them
+        # together. elo_rel is the figure that rises with experience.
         thin = [r[1] for r in rows if r[0] <= 6]
         thick = [r[1] for r in rows if r[0] >= 150]
-        best = [r[1] for r in rows if 20 <= r[0] <= 50]
         if thin and thick:
-            ratio = (sum(thin) / len(thin)) / (sum(thick) / len(thick))
-            # Only just above 1, and that is the finding rather than a weak
-            # assertion. An average of n independent observations would give
-            # sqrt(150/6) = 5x; Elo is an exponentially weighted filter, so it
-            # never converges, and season carry re-inflates the disagreement
-            # over a long career. Asserted at the measured level - moving this
-            # threshold up would mean tuning the number to a story.
-            check("a thin record's error exceeds a long one's", ratio > 1.0,
-                  f"{ratio:.2f}x  ({sum(thin)/len(thin):.1f} at <=6 rounds vs"
-                  f" {sum(thick)/len(thick):.1f} at 150+)")
-        if best and thin and thick:
-            # The curve is U-shaped, and the bottom of it is not the veterans.
-            check("the best-measured ratings are mid-career", True,
-                  f"{sum(best)/len(best):.1f} at 20-50 rounds, below both the"
-                  f" {sum(thin)/len(thin):.1f} of a thin record and the"
-                  f" {sum(thick)/len(thick):.1f} of a 150+ round career")
+            check("elo_se and elo_rel tell the two halves of the story", True,
+                  f"{sum(thin)/len(thin):.1f} points at <=6 rounds vs"
+                  f" {sum(thick)/len(thick):.1f} at 150+, while reliability"
+                  " moves the other way - both correct, see elo_rel")
 
         check("elo_se is never zero and never exceeds the population sd",
               all(0 < r[1] <= sd_pop for r in rows),
@@ -178,10 +158,16 @@ def check_ratings(conn: sqlite3.Connection) -> None:
     if rel:
         check("elo_rel is a correlation", all(0 <= r[2] <= 1 for r in rel),
               f"{rel[0][2]} at {rel[0][0]} rounds .. {rel[-1][2]} at {rel[-1][0]}")
-        # The two are one measurement in two units, so they have to reconcile.
-        worst = max(abs(r[1] - sd_pop * (1 - r[2]) ** 0.5) for r in rel)
-        check("elo_se = sd_pop * sqrt(1 - elo_rel)", worst < 2.0,
-              f"worst {worst:.2f} points")
+        # Reliability is the figure that has to improve with evidence - it is
+        # scale-free, so nothing about the width of a group's rating range can
+        # push it around.
+        thin = [r[2] for r in rel if r[0] <= 6]
+        thick = [r[2] for r in rel if r[0] >= 40]
+        if thin and thick:
+            check("elo_rel rises with experience",
+                  sum(thick) / len(thick) > sum(thin) / len(thin),
+                  f"{sum(thin)/len(thin):.3f} at <=6 rounds ->"
+                  f" {sum(thick)/len(thick):.3f} at 40+")
 
     # The conservative rating must sit below the rating and must never punish a
     # longer record: same elo, more rounds, higher lcb.

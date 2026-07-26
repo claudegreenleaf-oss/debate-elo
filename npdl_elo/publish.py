@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS debater_ratings (
     elim_w      REAL,
     elim_l      REAL,
     best_break  TEXT,     -- deepest elimination round reached, e.g. 'quarters'
-    elo_se      REAL,     -- standard error of measurement, in rating points
+    elo_se      REAL,     -- split-half standard error of `elo`, in rating points
     elo_rel     REAL,     -- split-half reliability at this many rounds, 0..1
     elo_lcb     REAL      -- elo - C/sqrt(rounds); a rating discounted for a thin record
 );
@@ -321,24 +321,26 @@ def fit_elo_se(
     fused rating the site actually publishes - because that is what the error
     bar is for.
 
-    Two quantities fall out, and they are NOT interchangeable:
+    Two quantities fall out, and they are NOT interchangeable. Confusing them
+    is how an error bar ends up looking inverted, so both are published:
+
+    ``se = sd(A - B) / sqrt(2)`` is the standard error in rating points: how
+    far this debater's number would actually move had we seen the other half of
+    the results. This is what a plus-or-minus printed beside a rating means,
+    and it is ``elo_se``.
 
     ``rho``, the correlation between the two halves, is reliability: the share
-    of the spread in published ratings that is signal. It is scale-free.
+    of the spread in ratings that is signal rather than noise. It is
+    scale-free, and it is ``elo_rel``.
 
-    ``se``, the standard error of measurement, is ``sd_pop * sqrt(1 - rho)`` -
-    reliability expressed in rating points on the published scale. This is the
-    classical definition and it is what an error bar should say.
-
-    A third number, ``se_abs = sd(A - B) / sqrt(2)``, is how far this
-    particular debater's rating would physically move between the two halves.
-    It is the same measurement again - on this database ``se_abs`` equals
-    ``sd_bucket * sqrt(1 - rho)`` to three decimal places in every bucket - but
-    it uses each bucket's OWN spread rather than the population's, so it grows
-    with experience simply because experienced debaters are spread over a wider
-    range of ratings. It is kept in the bucket table for the record, and it is
-    not what gets published, because a newcomer's small ``se_abs`` says their
-    rating is pinned near 1500, not that it is trustworthy.
+    They are one measurement in two units, related by
+    ``se = sd_bucket * sqrt(1 - rho)`` - an identity that holds here to three
+    decimal places in every bucket. Because ``sd_bucket`` differs enormously by
+    group, the two can and do move in opposite directions: an experienced
+    debater's ratings range far more widely than a newcomer's clustered near
+    1500, so they can carry both a LARGER error in points and a HIGHER
+    reliability, with no contradiction. Read ``se`` for "how precise is this
+    number" and ``rho`` for "how much of this ranking is real".
 
     Bucketing by rounds gives both curves, and a smooth function is fitted
     through each so a debater's value moves continuously in rounds rather than
@@ -394,23 +396,32 @@ def fit_elo_se(
             "debaters": len(diffs),
             "rho": round(rho, 3),
             "rho_raw": round(rho_raw, 3),
-            "se": round(sd_pop * math.sqrt(1.0 - rho), 1),
-            "se_abs": round(statistics.pstdev(diffs) / math.sqrt(2), 1),
+            # The published error bar: rating points, this bucket's own spread.
+            "se": round(statistics.pstdev(diffs) / math.sqrt(2), 1),
+            # The same thing rescaled onto the whole field's spread, which is
+            # the classical standard error of measurement. Kept for reference
+            # because it answers a different question and the two get confused.
+            "se_pop_scale": round(sd_pop * math.sqrt(1.0 - rho), 1),
             "sd_bucket": round(statistics.pstdev(left_r + right_r), 1),
             "bias": round(statistics.fmean(diffs), 1),
         })
     if len(points) < 2:
         return None
 
-    # Neither curve is a decaying 1/sqrt(n). Reliability climbs from 0.32 at one
-    # round to about 0.62 by twenty, and then FALLS BACK to 0.53 for the
-    # heaviest competitors: a season_carry above 1 multiplies a long career's
-    # distance from the base rating every season boundary, and multiplies the
-    # disagreement between the two halves along with it. Elo is a filter, not an
-    # average, so it does not converge. Forcing a/sqrt(n)+c through that shape
-    # returns a near-constant and throws away the only interesting thing the
-    # measurement found, so the smooth function is a quadratic in log rounds,
-    # which can bend either way.
+    # Neither curve is a decaying 1/sqrt(n), so neither is fitted as one.
+    # The error in points RISES with experience, from about 75 at three rounds
+    # to about 100 at forty, because experienced debaters' ratings occupy a much
+    # wider range. Reliability rises with experience too, 0.32 to about 0.62.
+    # Both are true at once and the identity above is why.
+    #
+    # Season carry contributes to the shape but is not the main driver: taking
+    # it from 0.90 to 1.25 moves reliability at 20+ rounds only from 0.611 to
+    # 0.588. Mostly this is just what an exponentially weighted filter does -
+    # Elo never converges the way a mean over n observations would.
+    #
+    # A quadratic in log rounds is used because it can bend either way; forcing
+    # a/sqrt(n)+c through these shapes returns a near-constant and throws the
+    # measurement away.
     deg = 2 if len(points) >= 3 else 1
     xs = [math.log(p["rounds"]) for p in points]
     ys = [p["se"] for p in points]
@@ -511,10 +522,14 @@ def se_formula(fit: dict | None) -> str:
 
 
 def elo_se_for(fit: dict | None, rounds: int) -> float | None:
-    """The standard error of measurement for a debater with this many rounds.
+    """The standard error of the published rating, in rating points.
 
-    ``sd_pop * sqrt(1 - reliability)``: how many rating points of this
-    debater's published position are noise, on the scale the site displays.
+    How far this debater's number would actually move had the other half of
+    the results been the ones we saw. It RISES with experience, and that is
+    correct rather than inverted: an experienced debater's rating ranges over a
+    far wider band than a newcomer's, which sits pinned near the base rating.
+    ``elo_rel`` is the companion figure that answers "how much of this is
+    signal", and it rises with experience too.
 
     The curve was measured on ratings built from HALF the record, so it is read
     at half this debater's rounds - that is how much evidence each of the two

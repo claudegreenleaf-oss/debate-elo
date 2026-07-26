@@ -144,7 +144,7 @@ Added to `debater_ratings` and shipped in the `debaters` table. Expanded by
 | field | meaning |
 |---|---|
 | `sos` | Mean rating of the opposition faced, taken at the rating each opponent **carried into the round**. Populated for everyone with a round. |
-| `elo_se` | Standard error of measurement for `elo`, in rating points. Falls as rounds rise. |
+| `elo_se` | Split-half standard error of `elo`, in rating points. **Rises** with experience — see below. |
 | `elo_rel` | Split-half reliability at that round count, 0..1. The share of the rating that is signal. |
 | `prelim_w` / `prelim_l` | Preliminary-round record. |
 | `elim_w` / `elim_l` | Elimination-round record. |
@@ -167,30 +167,29 @@ because then it will not match `win_pct`.
 labels elimination rounds with bare ordinals. Partial breaks round up: a
 3-room round is `quarters`, a 7-room round is `octos`.
 
-**`elo_se` is the classical standard error of measurement**, `sd_pop x
-sqrt(1 - reliability)`, where reliability is the correlation between two
-ratings of the same debater built from disjoint random halves of the whole
-match record (3 splits). It falls with experience but only gently: **111 rating
-points at one round to 92 at the top**, because measured reliability rises from
-0.32 to about 0.62 by twenty rounds and then *falls back* to 0.53 for the
-heaviest competitors. Elo is an exponentially weighted filter, not an average,
-so it never converges the way a mean over n observations does.
+**`elo_se` is in rating points and it RISES with experience.** That is not a
+bug and it must not be "corrected" in the UI. Measured by three disjoint random
+half-splits of the whole match record: ~75 points at three career rounds, ~100
+at forty-plus. An experienced debater's rating ranges over a far wider band,
+while a newcomer's is pinned near the base rating and barely moves — so the
+veteran's number is less *precise* in points even though more of it is real.
 
-Do not present this as a shrinking confidence interval or imply a 250-round
-rating is several times better pinned down than a 60-round one. It is about
-20% better pinned down. `elo_se_fit.points` carries the whole measured table -
-`rho`, `se`, `se_abs`, `sd_bucket` per bucket - so a tooltip can show it.
+**`elo_rel` is the figure that improves with experience** — 0.32 at one round
+rising to about 0.62 — because it is scale-free. The two are one measurement in
+two units, `elo_se = sd_group x sqrt(1 - elo_rel)`, and the group spread is
+what makes them move in opposite directions.
 
-**`elo_rel` is the better trust signal for UI purposes** because it is
-scale-free: 0.32 at a handful of rounds versus 0.62 at twenty says plainly how
-much of the number is real, without a reader having to hold the rating scale in
-their head to interpret a +/- in points.
+So: use `elo_se` for a +/- printed beside a rating ("this number is good to
+about +/-90"), and `elo_rel` for anything that ranks or gates on trust ("how
+much of this is signal"). Do not write copy claiming a smaller `elo_se` means a
+better-established debater — the opposite is closer to true. `elo_se_fit.points`
+carries the full measured table (`rho`, `se`, `se_pop_scale`, `sd_bucket`,
+`debaters` per bucket) if you want to show the working.
 
-One caveat worth stating if you surface the curve: reliability is measured
-*within* a rounds bucket, and thin-record debaters occupy a narrower rating
-range, which attenuates their correlation. Correcting for that would raise
-their reliability and flatten the curve further, so the gap shown between thin
-and thick records is, if anything, generous.
+One caveat if you surface the curve: reliability is measured *within* a rounds
+bucket, and thin records occupy a narrower rating range, which attenuates their
+correlation. Correcting for that would raise their reliability, so the gap shown
+between thin and thick records is, if anything, generous.
 
 **`sos` changed meaning.** It used to average each opponent's *final* rating,
 which read the future — a schedule looked hard because the people on it got
@@ -226,23 +225,58 @@ against the split-half curve. `data_quality.elo_lcb_c` (and the same value in
 `elo_se_fit`) carries `C`, whether it was calibrated or chosen, and the R² of
 the `C/√n` form against what was actually measured.
 
-**Read the R² before you label this column.** The measured error falls only
-gently with rounds (see `elo_se` above), so a single `C/√rounds` curve fits it
-poorly and the calibrated `C` is small. `elo_lcb` is a *preference for a proven
-record*, not a confidence bound — label it "discounted for record length", not
-"lower bound" and not with any % confidence.
+**This column is close to useless as a ranking instrument, and `C` stays at the
+calibrated 153.** `C/√rounds` has an R² of **-27** against the measured curve —
+it describes the data worse than a horizontal line, because the measured error
+does not have that shape at all. At the calibrated `C` the all-time top 25
+barely moves (12 sub-80-round debaters becomes 11). Label it "discounted for
+record length" if you show it at all, never "lower bound" and never with a %
+confidence.
 
-For scale: the calibrated `C` barely reorders the all-time top 25. At `C=700`
-it goes from 12 sub-80-round debaters to 8, which is several measured standard
-errors of discount. `C` is a single argument to `publish()`, so the level is a
-product decision — just do not present whichever is chosen as uncertainty.
+**Prefer `elo - elo_se` for anything uncertainty-shaped.** That is a bound that
+follows the measurement, and both fields are already in the bundle.
 
-If you want a bound that does follow the measurement, `elo − elo_se` is
-computable from fields already in the bundle.
 
-**The `elo_se` curve is U-shaped.** Its minimum is around 30 career rounds, not
-at the top. On the current data: ~112 points at 1-2 rounds, ~87 at 30, ~96 at
-150+. So the best-measured ratings on the site belong to mid-career debaters,
-and a 250-round veteran's rating is measured very slightly *less* precisely
-than a 30-round one's. Do not build UI copy that says "more rounds, more
-certain" — it is false here, and `elo_se` will contradict it on screen.
+---
+
+## The page's own layer (`app8.js`, `page8.css`)
+
+Loaded last, so everything above is already defined when it runs. It wraps
+rather than edits: `showTab`, `openDebater`, `openSchool`, `openTourn` and
+`openJudge` are replaced with versions that also update the address bar, so no
+call site has to remember to.
+
+**Numbers.** `mnote(key, extra)` composes a full explanation of a metric —
+`D.notes[key]` says what it is, `METRIC_UNITS[key]` (or `EXTRA_NOTES[key]`)
+adds the units, the period and the method. `mtip(key, extra)` is that wrapped
+in `tip()`. Use these, not `tip(D.notes.x)`: a note without units is half a
+note. Table columns take the text in `c.h` and render the ⓘ themselves.
+
+**Uncertainty.** `eloSE(d)` is `elo_se`, falling back to `glicko2_rd`.
+`withSE(v, d)` renders a rating with its ±. `rankBand(d)` returns
+`{best, worst, n}` — the places a debater would hold if their rating were one
+standard error either way. `rankCell(d)` and `ratingStat(v, d, rank, total)`
+are the two ways the page shows a standing without claiming false precision.
+Never print a bare ordinal for a rating-derived rank.
+
+**Records.** `prelimRec(d)`, `elimRec(d)`, `bestBreak(d)` prefer the bundle's
+fields and otherwise fold the round history up themselves, so they work on an
+older bundle. Sorting needs a number, so `decorateDebaters()` writes `_prelimw`,
+`_elimw` and `_break` onto the row objects once per season; the debaters table
+reads through `debaterRows()`, which keeps that fresh.
+
+**Round labels.** `roundName(r)` turns the bare ordinal Tabroom ships into
+`Round 3` or, for an elimination round, `Quarters` — worked out from how many
+debaters were in that round at that tournament. `roundCell(r)` is that plus the
+`elim` tag on the ones it could not name. Do not print `r[1]` directly.
+
+**Routing.** The hash is `#tab=…&season=…&open=d:12345`. `writeRoute(patch)`
+sets keys (null deletes), `applyRoute()` puts the page back. Anything that
+changes what is on screen should go through one of the wrapped functions rather
+than writing the hash itself.
+
+**Tables** persist sort, direction, filter text and numeric ranges under
+`store` key `tbl.<host id>`; pass `opts.id` if one element hosts two tables.
+
+**Feedback** lives behind `FEEDBACK_TARGET` at the top of `app8.js` — one
+constant, with a comment on swapping the GitHub-issue URL for a POST endpoint.
