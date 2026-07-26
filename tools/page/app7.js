@@ -254,16 +254,29 @@ function buildMethodology() {
      in with experience because a newcomer's speaker points describe the judge's scale
      more than the debater.`));
 
-  // 8. credit and the partner split
+  // 8. credit, and why speaker points are not used inside a partnership
   html.push(step('08', 'Who gets the credit',
     eq(`${S('ci')} ${O('=')} ${F('1', `1 ${O('+')} ${S('delta')} ${O('·')} max<span class="paren">(</span>0, ${S('Ri')} ${O('−')} ${S('Rj')}<span class="paren">)</span> ${O('/')} ${S('S400')}`)}`) +
-    eq(`${S('sig')} ${O('=')} ${S('beta')} <span class="paren">(</span>${S('zi')} ${O('−')} ${F(`${S('zi')} ${O('+')} ${S('zj')}`, '2')}<span class="paren">)</span>`),
-    `A partnership that keeps winning exactly as expected produces no surprise for either
-     debater to learn from, so whatever split they started with is the split they keep —
-     which is how someone who got ahead early stays permanently ahead of a partner they
-     always play with. Speaker points break that tie, because they are individual. The
-     second term is equal and opposite across the pair, so it moves the split without
-     moving the partnership's combined rating.`));
+    (P.partner_split
+      ? eq(`${S('sig')} ${O('=')} ${S('beta')} <span class="paren">(</span>${S('zi')} ${O('−')} ${F(`${S('zi')} ${O('+')} ${S('zj')}`, '2')}<span class="paren">)</span>`)
+      : ''),
+    P.partner_split
+      ? `Speaker points are used to settle who inside a partnership earned the result,
+         equal and opposite across the pair.`
+      : `A round played beside a much weaker partner is weak evidence about the stronger
+         one, so their update is damped — symmetrically, since shielding only the losses
+         would let strong debaters farm weak partners for free rating.
+         <br><br>
+         Nothing here splits a partnership by its members' speaker points, and that is
+         deliberate. Parliamentary debate has a first and a second speaker: the first
+         speech is largely scripted and easy to score well in, the second is on-the-fly
+         response and is not. Partnerships rarely swap those roles and Tabroom records
+         speech position nowhere, so the speaks gap between two partners mostly measures
+         which chair they sit in. A version that used it predicted slightly better —
+         a fixed role is genuinely predictive — and was dropped anyway, because it was
+         charging a role to skill. Speaker points still count for everything in step 03,
+         where a debater is compared against the field rather than against the person
+         sitting next to them.`));
 
   // 9. seasons
   html.push(step('09', 'Between seasons',

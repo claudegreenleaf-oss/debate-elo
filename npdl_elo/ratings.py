@@ -176,11 +176,24 @@ class EloParams:
                                 # monotone across quintiles.
     partner_split: float = 0.0  # Zero-sum movement between partners driven by
                                 # their own speaker scores - see speak_split().
-                                # Fixes the case where a debater who got ahead
-                                # early keeps a permanent lead over a partner
-                                # they always play with, because a partnership
-                                # winning exactly as expected produces no
-                                # surprise for either of them to learn from.
+                                # OFF, and it should stay off. Parli has a first
+                                # and a second speaker; the first speech is
+                                # largely scripted and easy to score well in,
+                                # the second is on-the-fly response and is not.
+                                # Partnerships almost never swap those roles,
+                                # and Tabroom records speech position nowhere -
+                                # confirmed here: the order speaker points
+                                # arrive in is not position (slot consistency
+                                # within a partnership is 0.728, where fixed
+                                # roles would give ~0.95). So the speaks
+                                # difference BETWEEN two partners is mostly a
+                                # role artefact, and this term would charge it
+                                # to skill. It scored +0.25pp because a stable
+                                # role is genuinely predictive - which is the
+                                # trap, not a defence. Speaker points remain
+                                # sound for comparing a debater against the
+                                # field, where roles are mixed; that is what
+                                # speak_a does and it stays on.
     speak_in_update: bool = False  # Whether the fused rating also drives the
                                 # UPDATE, or only the forecast. Measured: only
                                 # the forecast. Feeding it into the update too
