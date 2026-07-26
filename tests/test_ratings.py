@@ -523,6 +523,31 @@ def test_missing_margin_falls_back_to_the_ballot():
 
 
 def _stream():
+    """A plain twelve-round stream between two fixed partnerships.
+
+    WARNING - read this before using it to test a parameter.
+
+    This fixture is deliberately simple, and that makes it silently unable to
+    exercise several mechanisms. A test that switches one of them on here will
+    PASS while proving nothing, because the mechanism is inert for reasons that
+    have nothing to do with the parameter:
+
+      * The same two debaters partner every round, so their ratings never
+        diverge and there is no gap for `mismatch_damp` to damp.
+      * Every match gets its own `round_id`, so a round is never more than one
+        room and the leave-one-out `motion_shrink` correction has no other
+        section to learn from.
+      * No match is an elimination round and `elim_sections` is 0, so
+        `elim_weight` and `elim_depth_exp` never apply.
+      * Every match is on the same date, so `time_k` sees no idle days.
+      * One season throughout, so `season_carry` never fires.
+
+    All of these were found the hard way: an "is it inert at zero?" test built
+    on this stream passed for every parameter, including the ones that were
+    genuinely broken. If you are testing a mechanism, build a fixture that can
+    actually trigger it - see test_switched_off_mechanisms_are_exactly_inert
+    for one of each.
+    """
     return [mk(i, (1, 2), (3, 4), 1.0 if i % 3 else 0.0) for i in range(1, 13)]
 
 
@@ -822,3 +847,28 @@ def test_round_record_reports_the_side_and_opponents_faced():
     assert by_pid[1].opp_mean == pytest.approx(BASE_RATING)
     # The winning side gained, the losing side lost.
     assert by_pid[1].delta > 0 and by_pid[3].delta < 0
+
+
+def test_judge_parli_weight_does_nothing_while_its_gate_is_shut():
+    """The shipped params set judge_parli_weight to 3.0, and it is unreachable.
+
+    It is only read inside `if judge_exp_weight:`, which ships at 0.0, so the
+    3.0 in elo_params.json has never moved a published number. Pinned so that
+    the day someone opens the gate, they find out here that this value starts
+    doing something.
+    """
+    ms = _stream()
+    shut = EloParams(k_init=32, k_final=32, k_tau=1, judge_exp_weight=0.0)
+    a, _ = run_elo(ms, shut)
+    b, _ = run_elo(ms, dataclasses.replace(shut, judge_parli_weight=8.0))
+    assert a.rating == b.rating, "judge_parli_weight moved a rating with its gate shut"
+
+    # With the gate open it must actually bite, or the parameter is simply dead.
+    # judge_exp / judge_exp_parli are per-match, so the stream needs them set.
+    live = [mk(i, (1, 2), (3, 4), 1.0 if i % 3 else 0.0) for i in range(1, 13)]
+    for _m in live:
+        _m.judge_exp, _m.judge_exp_parli = 40.0, 30.0
+    open_gate = dataclasses.replace(shut, judge_exp_weight=0.3)
+    c, _ = run_elo(live, open_gate)
+    d, _ = run_elo(live, dataclasses.replace(open_gate, judge_parli_weight=8.0))
+    assert c.rating != d.rating, "gate open but judge_parli_weight still inert"

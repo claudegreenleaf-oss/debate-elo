@@ -157,7 +157,18 @@ class EloParams:
                                 # so a newcomer is rated as their programme and
                                 # an established debater purely on their record.
                                 # 0 disables the pooling entirely.
-    judge_parli_weight: float = 1.0  # How much a judge's *parli* rounds count
+    judge_parli_weight: float = 1.0  # INERT AS SHIPPED, and the one parameter
+                                # here whose file value misleads: elo_params.json
+                                # sets it to 3.0, but it is read only inside
+                                # `if judge_exp_weight:`, which is 0.0. It has
+                                # therefore never affected a published number.
+                                # KEPT rather than deleted because cs_tune.py
+                                # sweeps it and refine.py sweeps it jointly with
+                                # its gate - the pair is what gets measured, and
+                                # this one alone means nothing. Do not read the
+                                # 3.0 as a live weighting; it is a parked value
+                                # waiting on judge_exp_weight.
+                                # How much a judge's *parli* rounds count
                                 # toward their experience relative to their
                                 # rounds in other formats. 1.0 treats a policy
                                 # round as worth the same as a parli round;
