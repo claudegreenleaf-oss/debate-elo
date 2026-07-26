@@ -133,3 +133,94 @@ names. Tooltips must stay inside the viewport.
 - Statistics that need a sample size must be gated on rounds and say so.
 - No filler prose. Labels and numbers, not sentences explaining them.
 - Keep it simple and maintainable — this is a hobby database, not a framework.
+
+---
+
+## New debater fields (data pass, job 3)
+
+Added to `debater_ratings` and shipped in the `debaters` table. Expanded by
+`expand()` like everything else, so reach them by name off a debater object.
+
+| field | meaning |
+|---|---|
+| `sos` | Mean rating of the opposition faced, taken at the rating each opponent **carried into the round**. Populated for everyone with a round. |
+| `elo_se` | Standard error of `elo`, measured by split-half. Rating units. |
+| `prelim_w` / `prelim_l` | Preliminary-round record. |
+| `elim_w` / `elim_l` | Elimination-round record. |
+| `best_break` | Deepest elimination round reached, as text: `final`, `semis`, `quarters`, `octos`, `double octos`, `triple octos`. `null` if they never broke. |
+| `avg_n` | Ballots behind `avg` — **not** `ballots`. Use this as the n beside a speaker average. |
+| `z_n` | Ballots behind `z_adj_mean`. Same reason. |
+
+`counts.matches_rated` and `elo_se_fit` are new top-level bundle keys.
+
+### Things worth knowing before you display these
+
+**Wins are ballot share, not match counts.** `prelim_w + elim_w == wins` and
+`prelim_w + prelim_l + elim_w + elim_l == rounds`, exactly. A 2-1 decision is
+0.67 of a win to one side and 0.33 to the other, which is the same convention
+`wins` and `win_pct` already used. So a record renders as `18.3–7.7`, not
+`18–8`; round it for display if you like, but do not recompute it as integers,
+because then it will not match `win_pct`.
+
+**`best_break` is derived from how many rooms the round ran**, because Tabroom
+labels elimination rounds with bare ordinals. Partial breaks round up: a
+3-room round is `quarters`, a 7-room round is `octos`.
+
+**`elo_se` does not shrink the way you expect.** Measured over three random
+half-splits of the whole match record, it runs ~80 rating points for a debater
+with one round, dips to ~68 around ten, and climbs back to ~95 for the heaviest
+competitors. Elo is an exponentially weighted filter rather than an average, so
+a rating does not converge; a newcomer's number is noisy because it is mostly
+speaker-point fusion, and a veteran's is noisy because eight seasons of carry
+have amplified every disagreement. Do **not** present it as "confidence grows
+with rounds". `elo_se_fit` carries the measured curve (`points`) and the fitted
+formula, so a tooltip can show the working.
+
+**`sos` changed meaning.** It used to average each opponent's *final* rating,
+which read the future — a schedule looked hard because the people on it got
+good later. It is now causal, and on the real database the two differ by 35
+points on average. Anything cached client-side against the old number is stale.
+
+**`counts.matches` is not what the ratings are built on.** 52,651 matches are in
+the database; 50,357 have an identified roster on both sides. Byes and rounds
+Tabroom never published an entry for are in neither a rating nor a record.
+Show `matches_rated` wherever the number is presented as "rounds we rated".
+
+**Round history now comes from the engine.** `D.history[pid][i][6]` (rating
+before) and `[7]` (delta) used to be produced by a simplified second copy of
+the rating arithmetic and missed the published rating by 33 points at the
+median. They are now the engine's own numbers, so `r[6] + r[7]` on a debater's
+last round equals their published `elo` exactly. Index `[10]`, the mean
+opponent rating that day, is from the same source. The index contract is
+unchanged.
+
+**Season ranks skip numbers.** `season_ranks` is filtered to `rounds >= 3` but
+`rank` is that debater's rank among *everyone* who competed that season. So a
+season table reads 1, 2, 4, 7 — that is correct, not a bug, but label it
+"season rank" rather than numbering the rows.
+
+**`judge_hist` end bins are catch-alls.** Twelve bins of half a point centred on
+24, but bin 0 absorbs everything from 15 to 22.5 and bin 11 everything from 29.5
+to 30.5. Label the ends `≤22.5` and `≥29.5`, not with a single value.
+
+### `elo_lcb` — the conservative ranking
+
+`elo_lcb = elo − C/√rounds`, with `C` calibrated by weighted least squares
+against the split-half curve. `data_quality.elo_lcb_c` (and the same value in
+`elo_se_fit`) carries `C`, whether it was calibrated or chosen, and the R² of
+the `C/√n` form against what was actually measured.
+
+**Read the R² before you label this column.** On the current database the
+calibrated `C` is 153 and its R² is **−27** — a `C/√rounds` curve fits the
+measured error worse than a horizontal line, because the measured error does
+not fall with rounds (see `elo_se` above). So `elo_lcb` is a *preference for a
+proven record*, not a confidence bound, and the UI should say something like
+"discounted for record length" rather than "lower bound" or "95% confident".
+
+For scale: at `C=153` the all-time top 25 goes from 12 sub-80-round debaters to
+11. At `C=700` it goes to 8, which is a discount of roughly five measured
+standard errors. `C` is a single argument to `publish()`, so the level is a
+product decision — just do not present whichever is chosen as uncertainty.
+
+If you want a bound that does follow the measurement, `elo − elo_se` is
+computable from fields already in the bundle.

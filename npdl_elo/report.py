@@ -85,7 +85,10 @@ def leaderboard(
             "name": (person["display_name"] if person else None) or f"Debater {pid}",
             "school": (person["school"] if person else None) or "",
             "elo": round(rating, 1),
-            "peak_elo": round(state.peak.get(pid, BASE_RATING), 1),
+            # Someone whose peak was never recorded has only ever been at their
+            # current rating; defaulting to BASE_RATING instead used to show a
+            # peak BELOW the rating next to it.
+            "peak_elo": round(state.peak.get(pid, rating), 1),
             "glicko2": round(g_rating, 1) if g_rating == g_rating else None,
             "glicko2_rd": round(g_rd, 1) if g_rd == g_rd else None,
             "rounds": games,
@@ -156,7 +159,7 @@ def season_leaderboard(
             "change": round(finish - began, 1),
             "peak": round(state.season_peak.get((season, pid), finish), 1),
             "rounds": games,
-            "wins": round(wins, 1),
+            "wins": round(wins, 2),
             "win_pct": round(100 * wins / games, 1),
             "divisions": ",".join(sorted(divisions.get(pid, ()))),
         })
@@ -212,7 +215,10 @@ def team_table(
                        if pair[0] in people else "") or "",
             "team_elo": round(rating, 1),
             "rounds": e["rounds"],
-            "wins": round(e["wins"], 1),
+            # Two decimals, not one: win_pct is computed from the unrounded sum,
+            # so storing wins to 0.1 left 998 partnerships whose published
+            # wins/rounds did not reproduce their published win_pct.
+            "wins": round(e["wins"], 2),
             "win_pct": round(100 * e["wins"] / e["rounds"], 1),
             "seasons": ", ".join(str(s) for s in sorted(e["seasons"])),
             "person_ids": list(pair),

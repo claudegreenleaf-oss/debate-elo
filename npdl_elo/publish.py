@@ -14,14 +14,18 @@ After this, answering "who were the best debaters in 2024" is one SELECT.
 """
 from __future__ import annotations
 
+import json
 import logging
+import math
+import random
 import re
 import sqlite3
+import statistics
 
 from . import report, speaks
 from .config import REPORTS
-from .ratings import (EloParams, GlickoParams, glicko_rating, load_matches,
-                      load_schools, load_speaks,
+from .ratings import (EloParams, GlickoParams, Match, glicko_rating,
+                      load_matches, load_schools, load_speaks,
                       load_leagues, run_elo, run_glicko)
 
 log = logging.getLogger(__name__)
@@ -50,7 +54,15 @@ CREATE TABLE IF NOT EXISTS debater_ratings (
     last_season  INTEGER,
     seasons     INTEGER,
     divisions   TEXT,
-    name_certain INTEGER
+    name_certain INTEGER,
+    sos         REAL,     -- mean opponent rating, at the rating they carried in
+    prelim_w    REAL,     -- ballot share won in prelims; prelim_w + elim_w = wins
+    prelim_l    REAL,
+    elim_w      REAL,
+    elim_l      REAL,
+    best_break  TEXT,     -- deepest elimination round reached, e.g. 'quarters'
+    elo_se      REAL,     -- split-half standard error of `elo` at this many rounds
+    elo_lcb     REAL      -- elo - C/sqrt(rounds); a rating discounted for a thin record
 );
 
 CREATE TABLE IF NOT EXISTS season_ratings (
@@ -78,8 +90,10 @@ CREATE TABLE IF NOT EXISTS debater_speaks (
     avg          REAL,
     avg_trimmed  REAL,
     best         REAL,
-    ballots      INTEGER,
-    dropped      INTEGER
+    ballots      INTEGER,   -- valid ballots; NOT the denominator of avg or z
+    dropped      INTEGER,
+    avg_n        INTEGER,   -- ballots on `scale`, which is what avg/best average
+    z_n          INTEGER    -- ballots that produced a z, the n behind z_adj_mean
 );
 
 CREATE TABLE IF NOT EXISTS partnerships (
@@ -109,11 +123,14 @@ CREATE INDEX IF NOT EXISTS ix_season_rank ON season_ratings(season, rank);
 VIEWS = """
 DROP VIEW IF EXISTS v_debaters;
 CREATE VIEW v_debaters AS
-SELECT r.person_id, r.name, r.school, r.elo, r.peak_elo, r.glicko2, r.glicko2_rd,
-       r.rounds, r.wins, r.win_pct, r.first_season, r.last_season, r.seasons,
+SELECT r.person_id, r.name, r.school, r.elo, r.peak_elo, r.elo_se, r.elo_lcb,
+       r.glicko2,
+       r.glicko2_rd, r.rounds, r.wins, r.win_pct, r.sos,
+       r.prelim_w, r.prelim_l, r.elim_w, r.elim_l, r.best_break,
+       r.first_season, r.last_season, r.seasons,
        r.divisions, r.name_certain,
        s.z_adj_mean AS speaks_z, s.avg AS speaks_avg, s.scale AS speaks_scale,
-       s.ballots AS speaks_ballots
+       s.ballots AS speaks_ballots, s.avg_n AS speaks_avg_n
 FROM debater_ratings r
 LEFT JOIN debater_speaks s USING (person_id);
 
@@ -202,6 +219,318 @@ GROUP BY school;
 """
 
 
+# --- derived per-debater metrics ---------------------------------------------
+
+# How deep a break was is not in the round label - Tabroom's elimination rounds
+# are bare ordinals ("7", "8") whose meaning depends on how many prelims came
+# first. What does say it is how many rooms the round ran. Partial breaks are
+# common (a 3-room quarterfinal, a 7-room octofinal), so the room count is
+# rounded UP to the next power of two: a partial octofinal is still an octofinal.
+BREAK_ROUNDS = ((1, "final"), (2, "semis"), (4, "quarters"), (8, "octos"),
+                (16, "double octos"), (32, "triple octos"))
+
+
+def break_label(sections: int | None) -> str | None:
+    """Name the elimination round that ran ``sections`` rooms."""
+    if not sections or sections < 1:
+        return None
+    for rooms, label in BREAK_ROUNDS:
+        if sections <= rooms:
+            return label
+    return None
+
+
+def split_records(matches: list[Match]) -> dict[int, list]:
+    """Prelim and elimination record per debater, and the deepest break.
+
+    Wins are ballot share, exactly as ``debater_ratings.wins`` is, so
+    ``prelim_w + elim_w`` is that column to the last decimal and there is never
+    a second definition of "a win" on the site to reconcile. A 2-1 decision is
+    0.67 of a win to one side and 0.33 to the other; a genuinely split panel is
+    half a win each. Byes and forfeits never appear here at all - an entry with
+    nobody identified on one side is dropped by ``load_matches``, so it is in
+    neither the round count nor the record.
+
+    Returns ``pid -> [prelim_w, prelim_l, elim_w, elim_l, fewest_rooms]``.
+    """
+    out: dict[int, list] = {}
+    for m in matches:
+        for pids, score in ((m.gov, m.gov_score), (m.opp, 1.0 - m.gov_score)):
+            for pid in pids:
+                rec = out.setdefault(pid, [0.0, 0.0, 0.0, 0.0, None])
+                if m.is_elim:
+                    rec[2] += score
+                    rec[3] += 1.0 - score
+                    if m.elim_sections:
+                        rec[4] = (m.elim_sections if rec[4] is None
+                                  else min(rec[4], m.elim_sections))
+                else:
+                    rec[0] += score
+                    rec[1] += 1.0 - score
+    return out
+
+
+def strength_of_schedule(state) -> dict[int, float]:
+    """Mean rating of the opposition faced, as it stood before each round.
+
+    The engine already accumulates this causally - every round adds the other
+    side's team mean at the rating it carried INTO the round - so this reads
+    that accumulator rather than making a second, subtly different pass.
+
+    Doing it from final ratings instead, which is what the bundle used to ship,
+    leaks the future: a schedule looks strong because the opponents got good
+    afterwards. On the real database the two differ by 35 points on average.
+    """
+    return {pid: state.sos_sum[pid] / n
+            for pid, n in state.sos_n.items() if n}
+
+
+# Buckets for the split-half measurement below. Log-ish, because reliability
+# moves fast over the first few rounds and slowly after that.
+SE_BUCKETS = ((1, 1), (2, 2), (3, 3), (4, 5), (6, 8), (9, 13), (14, 20),
+              (21, 30), (31, 45), (46, 70), (71, 10 ** 9))
+
+
+def _se_bucket(n: int) -> int:
+    for i, (lo, hi) in enumerate(SE_BUCKETS):
+        if lo <= n <= hi:
+            return i
+    return len(SE_BUCKETS) - 1
+
+
+def fit_elo_se(
+    matches: list[Match],
+    params: EloParams,
+    *,
+    schools: dict | None = None,
+    leagues: dict | None = None,
+    speaks: dict | None = None,
+    seeds: int = 3,
+    min_bucket: int = 30,
+) -> dict | None:
+    """How far a published rating would move if we had seen a different half.
+
+    Split the match record into two disjoint random halves and rate everybody
+    twice, from scratch, on each. For a debater who appears in both, the two
+    ratings are independent estimates of the same quantity, so
+    ``sd(A - B) / sqrt(2)`` is the standard error of one of them. That is
+    measured, not assumed: nothing here is a prior or a guess at how noisy Elo
+    ought to be.
+
+    The numbers compared are ``display`` values - the fused rating the site
+    actually publishes - because that is the number the error bar is for.
+
+    Bucketing by rounds gives the curve, and a smooth function is fitted
+    through it so a debater's value moves continuously in rounds rather than
+    jumping at a bucket edge.
+
+    Returns the fit and the bucket table it came from, or None if the record is
+    too thin to measure anything (which is the case in the unit-test fixtures).
+    """
+    obs: dict[int, list[tuple[int, float]]] = {}
+    for seed in range(max(seeds, 0)):
+        rng = random.Random(seed)
+        left, right = [], []
+        for m in matches:
+            (left if rng.random() < 0.5 else right).append(m)
+        # Both halves keep the chronological order of the full list, so each is
+        # a legitimate history in its own right rather than a shuffled one.
+        state_l, _ = run_elo(left, params, schools=schools, leagues=leagues,
+                             speaks=speaks)
+        state_r, _ = run_elo(right, params, schools=schools, leagues=leagues,
+                             speaks=speaks)
+        for pid in state_l.rating:
+            if pid not in state_r.rating:
+                continue
+            n = min(state_l.games.get(pid, 0), state_r.games.get(pid, 0))
+            if n < 1:
+                continue
+            obs.setdefault(_se_bucket(n), []).append(
+                (n, state_l.display(pid) - state_r.display(pid)))
+
+    points = []
+    for i, (lo, hi) in enumerate(SE_BUCKETS):
+        vals = obs.get(i, [])
+        if len(vals) < min_bucket:
+            continue
+        diffs = [d for _, d in vals]
+        rounds = [n for n, _ in vals]
+        sd = statistics.pstdev(diffs)
+        points.append({
+            "band": f"{lo}-{hi}" if hi < 10 ** 9 else f"{lo}+",
+            "rounds": round(statistics.fmean(rounds), 1),
+            "debaters": len(diffs),
+            "se": round(sd / math.sqrt(2), 1),
+            "bias": round(statistics.fmean(diffs), 1),
+        })
+    if len(points) < 2:
+        return None
+
+    # The measured curve is NOT a decaying 1/sqrt(n): on this database it falls
+    # from 80 points at one round to 68 at ten, and then climbs back to 95 for
+    # the heaviest competitors. That is not noise in the measurement - it is
+    # what a season_carry above 1 does to a long career, since every season
+    # boundary multiplies a debater's distance from the base rating, and it
+    # multiplies the disagreement between the two halves with it. Forcing
+    # a/sqrt(n)+c through that shape returns a near-constant and throws away the
+    # only interesting thing the measurement found, so the smooth function is a
+    # quadratic in log rounds, which can bend either way.
+    deg = 2 if len(points) >= 3 else 1
+    xs = [math.log(p["rounds"]) for p in points]
+    ys = [p["se"] for p in points]
+    ws = [float(p["debaters"]) for p in points]
+    coef = _wpolyfit(xs, ys, ws, deg)
+    if coef is None:
+        return None
+
+    # C for the conservative rating below, calibrated rather than chosen: the
+    # weighted least-squares C for which C/sqrt(rounds) best reproduces the
+    # measured curve. Buckets are in rounds per half, so the career-rounds
+    # equivalent of bucket n is 2n.
+    num = den = 0.0
+    for p in points:
+        x = 1.0 / math.sqrt(2 * p["rounds"])
+        num += p["debaters"] * x * p["se"]
+        den += p["debaters"] * x * x
+    lcb_c = num / den if den else 0.0
+    # How badly a single C fits: 1.0 would mean C/sqrt(n) explains the measured
+    # curve exactly, 0 that it explains none of its variation.
+    mean_se = sum(p["debaters"] * p["se"] for p in points) / sum(ws)
+    ss_res = sum(p["debaters"] * (lcb_c / math.sqrt(2 * p["rounds"]) - p["se"]) ** 2
+                 for p in points)
+    ss_tot = sum(p["debaters"] * (p["se"] - mean_se) ** 2 for p in points)
+    return {
+        "coef": [round(c, 4) for c in coef],
+        "n_lo": min(p["rounds"] for p in points),
+        "n_hi": max(p["rounds"] for p in points),
+        "se_lo": min(ys), "se_hi": max(ys),
+        "lcb_c": round(lcb_c, 1),
+        "lcb_r2": round(1 - ss_res / ss_tot, 3) if ss_tot else None,
+        "seeds": int(seeds), "matches": len(matches), "points": points,
+    }
+
+
+def _wpolyfit(xs: list[float], ys: list[float], ws: list[float],
+              deg: int) -> list[float] | None:
+    """Weighted least squares polynomial, by normal equations and elimination.
+
+    Small and self-contained on purpose: publishing should not need a linear
+    algebra stack to draw one curve through eleven points.
+    """
+    n = deg + 1
+    a = [[sum(w * x ** (i + j) for x, w in zip(xs, ws)) for j in range(n)]
+         + [sum(w * y * x ** i for x, y, w in zip(xs, ys, ws))] for i in range(n)]
+    for col in range(n):
+        piv = max(range(col, n), key=lambda r: abs(a[r][col]))
+        if abs(a[piv][col]) < 1e-12:
+            return None
+        a[col], a[piv] = a[piv], a[col]
+        for r in range(n):
+            if r == col:
+                continue
+            f = a[r][col] / a[col][col]
+            for c in range(col, n + 1):
+                a[r][c] -= f * a[col][c]
+    return [a[i][n] / a[i][i] for i in range(n)]
+
+
+def se_formula(fit: dict | None) -> str:
+    if not fit:
+        return "insufficient data"
+    terms = ["%+.1f" % fit["coef"][0]]
+    for i, c in enumerate(fit["coef"][1:], 1):
+        terms.append("%+.1f*ln(n)%s" % (c, f"^{i}" if i > 1 else ""))
+    return (f"se(n) = {' '.join(terms)}, n = rounds/2, "
+            f"measured {fit['n_lo']}..{fit['n_hi']} rounds per half")
+
+
+def elo_se_for(fit: dict | None, rounds: int) -> float | None:
+    """The measured standard error for a debater with this many rounds.
+
+    The curve was measured on ratings built from HALF the record, so it is read
+    at half this debater's rounds - that is how much evidence each of the two
+    ratings being compared actually had. The real rating has twice as much, so
+    this is an upper bound on its error rather than a point estimate, which is
+    the right way round for something drawn as an error bar.
+
+    It is never extrapolated: outside the range that was measured, and outside
+    the range of values that were measured, it is clamped. An error bar
+    invented by a polynomial running off the end of its data is worse than no
+    error bar.
+    """
+    if not fit or rounds < 1:
+        return None
+    n = min(max(rounds / 2.0, fit["n_lo"]), fit["n_hi"])
+    u = math.log(n)
+    val = sum(c * u ** i for i, c in enumerate(fit["coef"]))
+    return round(min(max(val, fit["se_lo"]), fit["se_hi"]), 1)
+
+
+def elo_lcb_for(fit: dict | None, elo: float, rounds: int) -> float | None:
+    """A conservative rating: what a record is worth at least, given its length.
+
+    ``elo - C / sqrt(rounds)``, so a thin record is discounted more than a long
+    one and the two can be ranked on the same axis.
+
+    ``C`` is calibrated, not chosen: it is the value for which ``C/sqrt(n)``
+    best reproduces the split-half curve that was actually measured. On this
+    database that comes out around 150, which discounts a 64-round career by
+    about 19 points and a 250-round one by about 10 - a difference of roughly 9
+    points between them, so this reorders very little.
+
+    That is the honest answer and it is worth saying plainly: the measurement
+    does not support a large length penalty, because a long record's rating is
+    NOT more reproducible than a short one's. The split-half error runs ~80
+    points at one round, bottoms out near 68 around ten, and climbs back to ~95
+    for the heaviest competitors, since eight seasons of carry amplify every
+    disagreement between the two halves. A C large enough to visibly reorder the
+    all-time table (~700) is about five standard errors of discount, which is a
+    deliberate editorial preference for proven volume, not a confidence bound.
+    If that is what is wanted it is one constant, but it should not be labelled
+    as uncertainty.
+    """
+    if not fit or elo is None or rounds < 1:
+        return None
+    return round(elo - fit.get("lcb_c", 0.0) / math.sqrt(rounds), 1)
+
+
+def _speaks_denominators(conn: sqlite3.Connection) -> dict[int, int]:
+    """How many ballots actually stand behind ``avg`` - which is not ``ballots``.
+
+    ``speaks.by_debater`` counts every valid award in ``ballots``, but averages
+    only the ones on the debater's dominant scale, because a career that mixes
+    a 30-point tournament with a 100-point one has no meaningful mean. For
+    anyone with a mixed record those two numbers differ, and showing the larger
+    one beside the average overstates the evidence behind it.
+
+    The judge fit is skipped here: it only ever touches ``z_adj``, never which
+    awards are valid or what scale they were on.
+    """
+    per: dict[int, dict[str, int]] = {}
+    for a in speaks.collect(conn, adjust_judges=False):
+        if not a["valid"]:
+            continue
+        counts = per.setdefault(a["person_id"], {})
+        counts[a["scale"]] = counts.get(a["scale"], 0) + 1
+    return {pid: max(counts.values()) for pid, counts in per.items() if counts}
+
+
+def _ensure_columns(conn: sqlite3.Connection, table: str,
+                    columns: dict[str, str]) -> list[str]:
+    """Add any column the schema has grown since this database was created.
+
+    ``CREATE TABLE IF NOT EXISTS`` silently leaves an existing table alone, so
+    a new column would otherwise only appear on a database built from scratch.
+    """
+    have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+    added = []
+    for name, decl in columns.items():
+        if name not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+            added.append(name)
+    return added
+
+
 # --- cleaning ---------------------------------------------------------------
 
 def clean(conn: sqlite3.Connection) -> dict:
@@ -280,20 +609,43 @@ def clean(conn: sqlite3.Connection) -> dict:
 
 # --- materialisation --------------------------------------------------------
 
-def publish(conn: sqlite3.Connection, params: EloParams) -> dict:
+def publish(conn: sqlite3.Connection, params: EloParams,
+            se_seeds: int = 3, se_min_bucket: int = 30,
+            lcb_c: float | None = None) -> dict:
     """Compute ratings and speaker summaries, and write them into the database."""
     conn.executescript(CLEAN_SCHEMA)
+    _ensure_columns(conn, "debater_ratings", {
+        "sos": "REAL", "prelim_w": "REAL", "prelim_l": "REAL", "elim_w": "REAL",
+        "elim_l": "REAL", "best_break": "TEXT", "elo_se": "REAL",
+        "elo_lcb": "REAL"})
+    _ensure_columns(conn, "debater_speaks", {"avg_n": "INTEGER", "z_n": "INTEGER"})
     matches = load_matches(conn)
     if not matches:
         raise SystemExit("No matches to publish - run `build` first.")
 
     # speaks= is not optional: without it the fusion parameters sit in
     # elo_params.json doing nothing, which is how home_league_adj nearly
-    # shipped inert.
-    state, _ = run_elo(matches, params, schools=load_schools(conn),
-                       leagues=load_leagues(conn), speaks=load_speaks(conn))
+    # shipped inert. The same three arguments have to reach every run_elo in
+    # this module, including the split-half fit below - a rating measured
+    # under different parameters is not an error bar for this one.
+    schools, leagues = load_schools(conn), load_leagues(conn)
+    speak_z = load_speaks(conn)
+    state, _ = run_elo(matches, params, schools=schools,
+                       leagues=leagues, speaks=speak_z)
     players, _ = run_glicko(matches, GlickoParams(side_adv=params.side_adv))
     glicko = {pid: glicko_rating(g) for pid, g in players.items()}
+
+    sos = strength_of_schedule(state)
+    records = split_records(matches)
+    se_fit = fit_elo_se(matches, params, schools=schools, leagues=leagues,
+                        speaks=speak_z, seeds=se_seeds, min_bucket=se_min_bucket)
+    if se_fit and lcb_c is not None:
+        # An explicit C is an editorial choice about how much a long record is
+        # worth, which is a legitimate thing to want and a different thing from
+        # the measurement. Recorded as such, so the two never get confused.
+        se_fit = {**se_fit, "lcb_c": float(lcb_c), "lcb_source": "chosen"}
+    elif se_fit:
+        se_fit = {**se_fit, "lcb_source": "calibrated"}
 
     seasons: dict[int, set[int]] = {}
     divisions: dict[int, set[str]] = {}
@@ -322,8 +674,13 @@ def publish(conn: sqlite3.Connection, params: EloParams) -> dict:
         wins = state.wins.get(pid, 0.0)
         display = (person["display_name"] if person else None) or f"Debater {pid}"
         g_rating, g_rd = glicko.get(pid, (None, None))
+        pw, pl, ew, el, rooms = records.get(pid, (0.0, 0.0, 0.0, 0.0, None))
         conn.execute(
-            "INSERT OR REPLACE INTO debater_ratings VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO debater_ratings (person_id, name, last_name,"
+            " school, elo, peak_elo, glicko2, glicko2_rd, rounds, wins, win_pct,"
+            " first_season, last_season, seasons, divisions, name_certain, sos,"
+            " prelim_w, prelim_l, elim_w, elim_l, best_break, elo_se, elo_lcb)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, display, person["last_name"] if person else None,
              (person["school"] if person else None) or entry_school.get(pid),
              round(rating, 1), round(state.peak.get(pid, rating), 1),
@@ -333,7 +690,11 @@ def publish(conn: sqlite3.Connection, params: EloParams) -> dict:
              min(seasons.get(pid, {0})), max(seasons.get(pid, {0})),
              len(seasons.get(pid, ())),
              ",".join(sorted(divisions.get(pid, ()))),
-             0 if "?" in display else 1),
+             0 if "?" in display else 1,
+             round(sos[pid], 1) if pid in sos else None,
+             round(pw, 2), round(pl, 2), round(ew, 2), round(el, 2),
+             break_label(rooms), elo_se_for(se_fit, games),
+             elo_lcb_for(se_fit, round(rating, 1), games)),
         )
 
     conn.execute("DELETE FROM season_ratings")
@@ -350,12 +711,15 @@ def publish(conn: sqlite3.Connection, params: EloParams) -> dict:
             )
 
     conn.execute("DELETE FROM debater_speaks")
+    avg_n = _speaks_denominators(conn)
     for row in speaks.by_debater(conn, min_ballots=1):
         conn.execute(
-            "INSERT OR REPLACE INTO debater_speaks VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO debater_speaks (person_id, z_adj_mean,"
+            " z_mean, scale, avg, avg_trimmed, best, ballots, dropped, avg_n,"
+            " z_n) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (row["person_id"], row["z_adj_mean"], row["z_mean"], row["scale"],
              row["avg"], row["avg_trimmed"], row["best"], row["ballots"],
-             row["dropped"]),
+             row["dropped"], avg_n.get(row["person_id"]), row["z_n"]),
         )
 
     conn.execute("DELETE FROM partnerships")
@@ -374,6 +738,12 @@ def publish(conn: sqlite3.Connection, params: EloParams) -> dict:
     facts = {
         "tournaments": q("SELECT COUNT(*) FROM tournaments"),
         "matches": q("SELECT COUNT(*) FROM matches"),
+        # Not every match can be rated: an entry with nobody identified on it
+        # (a bye, or a roster Tabroom never published) leaves the round with
+        # only one side, and load_matches drops it. Ratings, records and round
+        # counts are all built on this smaller number, so it has to be visible
+        # next to the raw match count rather than implied by it.
+        "matches_rated": len(matches),
         "debaters": q("SELECT COUNT(*) FROM debater_ratings"),
         "debaters_named": q("SELECT COUNT(*) FROM debater_ratings WHERE name_certain=1"),
         "partnerships": q("SELECT COUNT(*) FROM partnerships"),
@@ -382,11 +752,27 @@ def publish(conn: sqlite3.Connection, params: EloParams) -> dict:
         "speaker_awards_valid": audit["awards_valid"],
         "seasons": q("SELECT COUNT(DISTINCT season) FROM tournaments"),
         "gov_win_rate": q("SELECT ROUND(AVG(gov_score),4) FROM matches"),
+        # The engine's own side split, over the rounds it actually saw.
+        "gov_win_rate_rated": round(
+            sum(m.gov_score for m in matches) / len(matches), 4),
+        "elo_se_fit": se_formula(se_fit),
+        # R^2 below zero means C/sqrt(rounds) tracks the measured curve worse
+        # than a flat line does, which is the case here: the split-half error
+        # does not fall with rounds, so this discount is a length preference
+        # rather than a confidence interval. Published so nobody has to take
+        # that on trust.
+        "elo_lcb_c": (f"{se_fit['lcb_c']} ({se_fit['lcb_source']}), R2 vs the"
+                      f" measured curve {se_fit['lcb_r2']}" if se_fit else "n/a"),
     }
     conn.execute("DELETE FROM data_quality")
     for k, v in {**facts, **audit}.items():
         conn.execute("INSERT OR REPLACE INTO data_quality VALUES (?,?,?)",
                      (k, str(v), None))
+    if se_fit:
+        # The measured curve is kept beside the fit, so the error bars on the
+        # site can be checked against the split-half table they came from.
+        conn.execute("UPDATE data_quality SET detail=? WHERE check_name=?",
+                     (json.dumps(se_fit["points"]), "elo_se_fit"))
     conn.commit()
     return facts
 

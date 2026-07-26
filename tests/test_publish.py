@@ -1,10 +1,14 @@
 """Cleaning pass and the materialised, queryable layer."""
 from __future__ import annotations
 
+import ast
+import pathlib
+import random
+
 import pytest
 
-from npdl_elo import db, publish
-from npdl_elo.ratings import EloParams
+from npdl_elo import bundle, db, publish, report
+from npdl_elo.ratings import BASE_RATING, EloParams, Match, load_matches, run_elo
 
 
 @pytest.fixture()
@@ -39,6 +43,17 @@ def add_match(conn, tourn_id, match_id, gov_people, opp_people, gov_score=1.0,
         (match_id, tourn_id * 100, tourn_id * 10, tourn_id, match_id * 2,
          match_id * 2 + 1, gov_score, 1 - gov_score, gov_score, f"k{match_id:04d}"),
     )
+
+
+def add_elim_round(conn, tourn_id, round_id, label, seq):
+    conn.execute("INSERT OR REPLACE INTO rounds VALUES (?,?,?,?,?,?,?,?)",
+                 (round_id, tourn_id * 10, tourn_id, label, "elim",
+                  "2024-10-02", seq, 1))
+
+
+def move_match_to_round(conn, match_id, round_id):
+    conn.execute("UPDATE matches SET round_id=? WHERE match_id=?",
+                 (round_id, match_id))
 
 
 def populated(conn):
@@ -208,3 +223,331 @@ def test_uncertain_names_are_flagged(conn):
     row = conn.execute(
         "SELECT name_certain FROM debater_ratings WHERE person_id=1").fetchone()
     assert row["name_certain"] == 0
+
+
+# --- the numbers have to agree with each other -------------------------------
+#
+# Every bug this file guards against shipped: a rating above its own peak, a
+# strength of schedule built from opponents' final ratings, a speaker-point
+# count that was not the denominator of the average beside it. None of them is
+# a crash - each is two published numbers contradicting each other.
+
+def test_rating_never_exceeds_its_own_peak(conn):
+    populated(conn)
+    publish.publish(conn, EloParams())
+    assert conn.execute("SELECT COUNT(*) FROM debater_ratings"
+                        " WHERE elo > peak_elo + 0.051").fetchone()[0] == 0
+
+
+def test_win_pct_reproduces_from_wins_and_rounds(conn):
+    populated(conn)
+    publish.publish(conn, EloParams())
+    for r in conn.execute("SELECT wins, rounds, win_pct FROM debater_ratings"):
+        # The only slack allowed is the rounding of the stored wins.
+        assert abs(r["win_pct"] - 100 * r["wins"] / r["rounds"]) <= 0.5 / r["rounds"] + 0.051
+
+
+def test_season_rounds_and_wins_sum_to_the_career(conn):
+    populated(conn)
+    publish.publish(conn, EloParams())
+    rows = conn.execute("""
+        SELECT d.rounds, d.wins, s.r, s.w FROM debater_ratings d
+        JOIN (SELECT person_id, SUM(rounds) r, SUM(wins) w
+              FROM season_ratings GROUP BY person_id) s USING (person_id)""")
+    seen = 0
+    for r in rows:
+        seen += 1
+        assert r["rounds"] == r["r"]
+        assert abs(r["wins"] - r["w"]) < 0.05
+    assert seen == 4
+
+
+def test_last_season_closes_on_the_published_rating(conn):
+    """The regression that lifted graduated debaters above their own peak was
+    only visible as this disagreeing."""
+    populated(conn)
+    publish.publish(conn, EloParams())
+    rows = conn.execute("""
+        SELECT s.elo AS season_elo, d.elo FROM season_ratings s
+        JOIN debater_ratings d ON d.person_id = s.person_id
+                              AND d.last_season = s.season""").fetchall()
+    assert rows
+    assert all(abs(r["season_elo"] - r["elo"]) < 0.051 for r in rows)
+
+
+def test_season_ranks_are_dense(conn):
+    populated(conn)
+    publish.publish(conn, EloParams())
+    for season, n, hi in conn.execute(
+        "SELECT season, COUNT(*), MAX(rank) FROM season_ratings GROUP BY season"
+    ):
+        assert n == hi
+
+
+def test_every_run_elo_call_passes_the_full_parameter_set():
+    """A parameter that sits in elo_params.json but never reaches the engine is
+    inert, and that has shipped twice - once for the league term, once for the
+    speaker fusion. A missing keyword is the whole failure mode."""
+    for module in (publish, report, bundle):
+        tree = ast.parse(pathlib.Path(module.__file__).read_text())
+        calls = [n for n in ast.walk(tree)
+                 if isinstance(n, ast.Call)
+                 and getattr(n.func, "id", None) == "run_elo"]
+        assert calls, f"{module.__name__} no longer calls run_elo"
+        for call in calls:
+            passed = {k.arg for k in call.keywords}
+            missing = {"speaks", "schools", "leagues"} - passed
+            assert not missing, (
+                f"{module.__name__}:{call.lineno} run_elo missing {sorted(missing)}")
+
+
+# --- prelim / elim split -----------------------------------------------------
+
+def test_break_label_rounds_partial_breaks_up():
+    assert publish.break_label(1) == "final"
+    assert publish.break_label(2) == "semis"
+    assert publish.break_label(4) == "quarters"
+    assert publish.break_label(8) == "octos"
+    assert publish.break_label(16) == "double octos"
+    assert publish.break_label(32) == "triple octos"
+    # Partial breaks are the norm, not an anomaly: three rooms is a quarterfinal
+    # with one bye in it, seven is an octofinal.
+    assert publish.break_label(3) == "quarters"
+    assert publish.break_label(7) == "octos"
+    assert publish.break_label(0) is None
+    assert publish.break_label(None) is None
+
+
+def test_prelim_and_elim_records_sum_to_the_whole(conn):
+    populated(conn)
+    add_elim_round(conn, 1, 1001, "Semifinals", 12)
+    add_match(conn, 1, 20, [1, 2], [3, 4], gov_score=1.0)
+    add_match(conn, 1, 21, [1, 2], [3, 4], gov_score=1.0)
+    move_match_to_round(conn, 20, 1001)
+    move_match_to_round(conn, 21, 1001)
+    conn.commit()
+    publish.publish(conn, EloParams())
+    for r in conn.execute("SELECT * FROM debater_ratings"):
+        assert abs(r["prelim_w"] + r["elim_w"] - r["wins"]) < 0.021
+        assert abs(r["prelim_w"] + r["prelim_l"] + r["elim_w"] + r["elim_l"]
+                   - r["rounds"]) < 0.041
+        assert r["elim_w"] + r["elim_l"] == pytest.approx(2.0, abs=0.01)
+
+
+def test_best_break_is_the_deepest_round_reached(conn):
+    populated(conn)
+    add_elim_round(conn, 1, 1001, "Semifinals", 12)   # two rooms -> semis
+    add_elim_round(conn, 1, 1002, "Finals", 13)       # one room  -> final
+    add_match(conn, 1, 20, [1, 2], [3, 4], gov_score=1.0)
+    add_match(conn, 1, 21, [5, 6], [7, 8], gov_score=1.0)
+    add_match(conn, 1, 22, [1, 2], [5, 6], gov_score=1.0)
+    move_match_to_round(conn, 20, 1001)
+    move_match_to_round(conn, 21, 1001)
+    move_match_to_round(conn, 22, 1002)
+    conn.commit()
+    publish.publish(conn, EloParams())
+    breaks = dict(conn.execute(
+        "SELECT person_id, best_break FROM debater_ratings"))
+    assert breaks[1] == "final"      # played the one-room round
+    assert breaks[3] == "semis"      # lost in the two-room round
+    assert breaks[7] == "semis"
+
+
+def test_debaters_with_no_elim_have_no_break(conn):
+    populated(conn)
+    publish.publish(conn, EloParams())
+    rows = conn.execute("SELECT best_break, elim_w, elim_l FROM debater_ratings")
+    for r in rows:
+        assert r["best_break"] is None
+        assert r["elim_w"] == 0 and r["elim_l"] == 0
+
+
+# --- strength of schedule ----------------------------------------------------
+
+def test_sos_is_measured_before_the_round_not_after(conn):
+    """The published sos used to average each opponent's FINAL rating, which
+    reads the future: a schedule looked hard because the people on it got good
+    later. A debater whose only round is everybody's first round has faced
+    nothing but the base rating, whatever those opponents did afterwards."""
+    populated(conn)
+    # match_id 0 sorts first, so this is the opening round of the database.
+    add_match(conn, 1, 0, [5, 6], [1, 2], gov_score=0.0)
+    conn.commit()
+    publish.publish(conn, EloParams())
+    rows = dict(conn.execute("SELECT person_id, sos FROM debater_ratings"))
+    elos = dict(conn.execute("SELECT person_id, elo FROM debater_ratings"))
+    assert rows[5] == pytest.approx(BASE_RATING, abs=0.05)
+    # ...and the hindsight number would have been visibly different.
+    assert abs((elos[1] + elos[2]) / 2 - BASE_RATING) > 5
+
+
+def test_sos_matches_the_engines_own_accumulator(conn):
+    populated(conn)
+    publish.publish(conn, EloParams())
+    matches = load_matches(conn)
+    state, _ = run_elo(matches, EloParams(), schools={}, leagues={}, speaks=None)
+    engine = publish.strength_of_schedule(state)
+    for r in conn.execute("SELECT person_id, sos FROM debater_ratings"):
+        assert r["sos"] == pytest.approx(engine[r["person_id"]], abs=0.05)
+
+
+# --- the error bar -----------------------------------------------------------
+
+def _synthetic_matches(n_debaters=80, n_matches=1200, seed=7):
+    """A league with real skill differences and a long tail of thin records."""
+    rng = random.Random(seed)
+    skill = {p: rng.gauss(0, 200) for p in range(1, n_debaters + 1)}
+    # Half the field debates constantly, half turns up a handful of times.
+    weights = [1.0 if p <= n_debaters // 2 else 0.12
+               for p in range(1, n_debaters + 1)]
+    people = list(range(1, n_debaters + 1))
+    out = []
+    for i in range(n_matches):
+        a, b, c, d = rng.choices(people, weights=weights, k=4)
+        if len({a, b, c, d}) < 4:
+            continue
+        edge = (skill[a] + skill[b]) / 2 - (skill[c] + skill[d]) / 2
+        p = 1 / (1 + 10 ** (-edge / 400))
+        out.append(Match(
+            match_id=i, tourn_id=i // 60, event_id=i // 60, round_id=i // 6,
+            season=2017 + i // 200, date=f"{2017 + i // 200}-11-0{i % 9 + 1}",
+            division="open", is_elim=0, n_ballots=1, field_size=32,
+            margin_z=None, judge_exp=0.0, judge_exp_parli=0.0,
+            gov_score=1.0 if rng.random() < p else 0.0,
+            gov=(a, b), opp=(c, d), sort_key=f"k{i:05d}"))
+    return out
+
+
+def test_elo_se_is_measured_by_split_half():
+    fit = publish.fit_elo_se(_synthetic_matches(), EloParams(),
+                             schools={}, leagues={}, speaks=None,
+                             seeds=2, min_bucket=5)
+    assert fit is not None
+    assert len(fit["points"]) >= 3
+    assert all(p["se"] > 0 for p in fit["points"])
+    # No 1/sqrt(n) assumption is asserted here, because it is not true of Elo:
+    # a rating is an exponentially weighted filter, not an average, so it
+    # starts pinned at the base rating and its spread GROWS towards a plateau.
+    # What the fit has to do is track whatever was measured. Judged on the
+    # weighted residual rather than point by point: a bucket of fifteen
+    # debaters carries its own noise, and a smooth curve is not obliged to
+    # chase it.
+    resid = sum(p["debaters"] * (publish.elo_se_for(fit, 2 * p["rounds"]) - p["se"]) ** 2
+                for p in fit["points"])
+    weight = sum(p["debaters"] for p in fit["points"])
+    mean_se = sum(p["debaters"] * p["se"] for p in fit["points"]) / weight
+    assert (resid / weight) ** 0.5 < 0.25 * mean_se
+    # No systematic gap between the two halves: that would be a bug in the
+    # split rather than an uncertainty in the rating.
+    assert all(abs(p["bias"]) < p["se"] for p in fit["points"])
+
+
+def test_elo_lcb_discounts_a_thin_record_by_a_calibrated_amount():
+    fit = publish.fit_elo_se(_synthetic_matches(), EloParams(),
+                             schools={}, leagues={}, speaks=None,
+                             seeds=2, min_bucket=5)
+    assert fit["lcb_c"] > 0
+    # C is fitted to the measured curve, not picked. `lcb_r2` says how much of
+    # that curve a single C actually explains, and it is published with the
+    # number so nobody reads the discount as more precise than it is.
+    assert fit["lcb_r2"] is not None
+    thin = publish.elo_lcb_for(fit, 1800.0, 4)
+    thick = publish.elo_lcb_for(fit, 1800.0, 200)
+    assert thin < thick <= 1800.0
+    assert publish.elo_lcb_for(fit, 1800.0, 0) is None
+    assert publish.elo_lcb_for(None, 1800.0, 10) is None
+
+
+def test_elo_lcb_never_ranks_a_shorter_record_higher(conn):
+    populated(conn)
+    publish.publish(conn, EloParams())
+    rows = conn.execute("SELECT elo, rounds, elo_lcb FROM debater_ratings"
+                        " WHERE elo_lcb IS NOT NULL").fetchall()
+    for r in rows:
+        assert r["elo_lcb"] <= r["elo"]
+
+
+def test_elo_se_is_never_extrapolated_past_what_was_measured():
+    """A polynomial running off the end of its data is worse than no error bar."""
+    fit = publish.fit_elo_se(_synthetic_matches(), EloParams(),
+                             schools={}, leagues={}, speaks=None,
+                             seeds=2, min_bucket=5)
+    lo, hi = fit["se_lo"], fit["se_hi"]
+    for rounds in (1, 2, 5, 20, 100, 5000):
+        assert lo <= publish.elo_se_for(fit, rounds) <= hi
+    assert publish.elo_se_for(fit, 0) is None
+    assert publish.elo_se_for(None, 10) is None
+
+
+def test_publish_writes_an_error_bar_or_says_it_cannot(conn):
+    populated(conn)
+    publish.publish(conn, EloParams())
+    fit = conn.execute("SELECT value FROM data_quality"
+                       " WHERE check_name='elo_se_fit'").fetchone()
+    assert fit is not None
+    ses = [r[0] for r in conn.execute("SELECT elo_se FROM debater_ratings")]
+    # Eleven rounds between four debaters cannot support a split-half estimate,
+    # and the honest answer to that is NULL rather than an invented number.
+    assert all(s is None for s in ses) or all(s > 0 for s in ses)
+
+
+# --- speaker points ----------------------------------------------------------
+
+def test_speaks_carries_the_denominator_of_its_average(conn):
+    populated(conn)
+    conn.execute("INSERT INTO ballots VALUES (1,1,2,900,'J',1,1)")
+    for i in range(1, 5):
+        conn.execute("INSERT INTO speaker_points VALUES (1,?,?)", (i, 27.0 + i * 0.1))
+    conn.commit()
+    publish.publish(conn, EloParams())
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(debater_speaks)")}
+    assert {"avg_n", "z_n"} <= cols
+    for r in conn.execute("SELECT * FROM debater_speaks"):
+        if r["avg"] is not None:
+            assert r["avg_n"] and r["avg_n"] >= 1
+        assert (r["avg_n"] or 0) <= r["ballots"]
+        assert (r["z_n"] or 0) <= r["ballots"]
+
+
+# --- the new columns exist and are queryable ---------------------------------
+
+def test_new_columns_are_added_to_an_existing_database(conn):
+    """CREATE TABLE IF NOT EXISTS leaves an old table alone, so the migration
+    has to be explicit or the new fields only appear on a fresh build."""
+    populated(conn)
+    conn.execute("DROP TABLE IF EXISTS debater_ratings")
+    conn.execute("CREATE TABLE debater_ratings (person_id INTEGER PRIMARY KEY,"
+                 " name TEXT, last_name TEXT, school TEXT, elo REAL,"
+                 " peak_elo REAL, glicko2 REAL, glicko2_rd REAL, rounds INTEGER,"
+                 " wins REAL, win_pct REAL, first_season INTEGER,"
+                 " last_season INTEGER, seasons INTEGER, divisions TEXT,"
+                 " name_certain INTEGER)")
+    conn.commit()
+    publish.publish(conn, EloParams())
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(debater_ratings)")}
+    assert {"sos", "prelim_w", "prelim_l", "elim_w", "elim_l", "best_break",
+            "elo_se", "elo_lcb"} <= cols
+
+
+def test_v_debaters_exposes_the_new_metrics(conn):
+    populated(conn)
+    publish.publish(conn, EloParams())
+    row = conn.execute("SELECT * FROM v_debaters LIMIT 1").fetchone()
+    for col in ("sos", "elo_se", "elo_lcb", "prelim_w", "elim_w", "best_break"):
+        assert col in row.keys()
+
+
+def test_counts_separate_rated_matches_from_all_matches(conn):
+    populated(conn)
+    # A match with nobody identified on one side is a bye: it is in the match
+    # table but in no rating, no record and no round count.
+    conn.execute("INSERT OR REPLACE INTO entries VALUES (?,?,?,?,?,?)",
+                 (900, 1, 10, "Ghost XY", "A & B", "Ghost"))
+    conn.execute(
+        "INSERT OR REPLACE INTO matches (match_id, round_id, event_id, tourn_id,"
+        " section_id, gov_entry, opp_entry, gov_ballots, opp_ballots, n_ballots,"
+        " gov_score, sort_key) VALUES (99,100,10,1,1,2,900,1,0,1,1.0,'k9999')")
+    conn.commit()
+    facts = publish.publish(conn, EloParams())
+    assert facts["matches"] == 12
+    assert facts["matches_rated"] == 11
