@@ -12,8 +12,8 @@ import logging
 import sqlite3
 from collections import defaultdict
 
-from .ratings import (BASE_RATING, EloParams, credit_weights, expected,
-                      load_matches, load_schools, team_strength)
+from .ratings import (BASE_RATING, EloParams, expected, load_leagues,
+                      load_matches, load_schools, load_speaks, run_elo)
 
 log = logging.getLogger(__name__)
 
@@ -86,33 +86,28 @@ def canonical_schools(conn: sqlite3.Connection, refresh: bool = False) -> dict:
 
 
 def replay(conn: sqlite3.Connection, params: EloParams) -> dict:
-    """Re-run the rating, recording what each round did to each debater.
+    """What each round did to each debater, as the engine itself did it.
 
-    The per-round deltas are what let a profile read like a game history rather
-    than a single number.
+    This used to be a second, simplified copy of the rating arithmetic, and it
+    had drifted: no season carry, no rust, no motion offset, no elimination
+    depth, no home-league term, no monotone clamp, no speaks fusion. Measured
+    against run_elo it was out by a mean of 7.4 rating points, up to 184.7 at
+    the worst, with only 18.7% of debaters agreeing to within a point - so a
+    profile's rounds did not add up to the rating printed above them.
 
-    WARNING - this is NOT the same arithmetic as ratings.run_elo, though it was
-    written to be and still reads like it. It has not kept up: it is missing
-    the between-season carry, the rust multiplier (time_k), the per-motion
-    offset (motion_shrink), elimination depth (elim_depth_exp), the home-league
-    term, the monotone-result clamp and the speaks fusion - every one of which
-    is switched ON in the shipped parameters.
+    It now asks the engine for its own per-round record instead. There is one
+    copy of the arithmetic, and a history that reconciles by construction:
 
-    Measured against run_elo on the full database: mean absolute difference 7.4
-    rating points, median 4.3, p90 18.0, max 184.7, and only 18.7% of debaters
-    agree to within a point. So a profile's rounds do not sum to the rating
-    published beside them.
+        rating_before + carry + delta == rating_after
 
-    Fixing it means either teaching this function the missing terms or having
-    run_elo emit the per-round record itself. The second is better - one copy
-    of the arithmetic is the only way this stays true - but either changes
-    every delta currently on display, so it is a deliberate call rather than a
-    tidy-up.
+    What stays here is the presentation join - round labels, panels, break
+    depth, performance ratings - which is genuinely this module's job.
     """
     matches = load_matches(conn)
-    schools = load_schools(conn)
-    rating: dict[int, float] = {}
-    games: dict[int, int] = {}
+    state, _ = run_elo(matches, params, record_rounds=True,
+                       schools=load_schools(conn), leagues=load_leagues(conn),
+                       speaks=load_speaks(conn))
+
     history: dict[int, list] = defaultdict(list)
     # tournament -> person -> [wins, rounds, made_elims, deepest_round_seq]
     tperf: dict[tuple, list] = defaultdict(lambda: [0.0, 0, 0, 0])
@@ -127,65 +122,39 @@ def replay(conn: sqlite3.Connection, params: EloParams) -> dict:
                  for r in conn.execute("SELECT round_id, seq, is_elim, label FROM rounds")}
     tourn_name = {r["tourn_id"]: (r["name"], r["season"], r["start"])
                   for r in conn.execute("SELECT tourn_id, name, season, start FROM tournaments")}
+    by_id = {m.match_id: m for m in matches}
 
-    def get(p): return rating.get(p, BASE_RATING)
-
-    def k_for(p):
-        import math
-        n = games.get(p, 0)
-        return params.k_final + (params.k_init - params.k_final) * math.exp(
-            -n / max(params.k_tau, 1e-9))
-
-    for m in matches:
-        gr = [get(p) for p in m.gov]
-        orr = [get(p) for p in m.opp]
-        g = team_strength(gr, params.partner_alpha)
-        o = team_strength(orr, params.partner_alpha)
-        exp_gov = expected(g, o, params.side_adv)
-
-        target = m.gov_score
-        if params.margin_weight and m.margin_z is not None:
-            mw = params.margin_weight
-            if params.margin_ramp > 0:
-                seen = min(games.get(p, 0) for p in m.gov + m.opp)
-                mw *= seen / (seen + params.margin_ramp)
-            import math
-            target = (1 - mw) * target + mw * (1 / (1 + math.exp(-m.margin_z)))
-        delta = target - exp_gov
-        weight = (m.n_ballots ** params.panel_exp) if params.panel_exp else 1.0
-        if m.is_elim:
-            weight *= params.elim_weight
-        if params.field_exp and m.field_size:
-            weight *= (max(m.field_size, 2) / 32.0) ** params.field_exp
-
+    for rec in state.rounds:
+        m = by_id[rec.match_id]
         seq, is_elim, label = round_seq.get(m.round_id, (0, 0, ""))
-        for side, mates, opps, ratings_, score in (
-            ("G", m.gov, m.opp, gr, m.gov_score),
-            ("O", m.opp, m.gov, orr, 1 - m.gov_score),
-        ):
-            sign = 1 if side == "G" else -1
-            for pid, cw in zip(mates, credit_weights(ratings_, params.mismatch_damp)):
-                d = sign * k_for(pid) * weight * cw * delta
-                before = get(pid)
-                history[pid].append([
-                    m.tourn_id, m.season, m.date[:10], label, int(is_elim),
-                    side, round(score, 3), [p for p in mates if p != pid],
-                    list(opps), round(before, 1), round(d, 1), m.n_ballots,
-                    panel.get(m.match_id, []),
-                    # Opponent strength as it stood that day. Rating deltas are
-                    # dominated by how unsure the model was, so "best win" has
-                    # to mean the strongest opponent beaten, not the biggest
-                    # number - everyone starts at 1500 and swings wildly early.
-                    round(sum(rating.get(o, BASE_RATING) for o in opps) / max(len(opps), 1)),
-                ])
-                rating[pid] = before + d
-                key = (m.tourn_id, pid)
-                tperf[key][0] += score
-                tperf[key][1] += 1
-                tperf[key][2] = max(tperf[key][2], int(is_elim))
-                tperf[key][3] = max(tperf[key][3], seq)
-        for pid in m.gov + m.opp:
-            games[pid] = games.get(pid, 0) + 1
+        gov = rec.side == "G"
+        mates, opps = (m.gov, m.opp) if gov else (m.opp, m.gov)
+        score = m.gov_score if gov else 1.0 - m.gov_score
+        pid = rec.person_id
+        history[pid].append([
+            m.tourn_id, m.season, m.date[:10], label, int(is_elim),
+            rec.side, round(score, 3), [p for p in mates if p != pid],
+            list(opps), round(rec.shown_before, 1),
+            round(rec.shown_after - rec.shown_before, 1), m.n_ballots,
+            panel.get(m.match_id, []),
+            # Opponent strength as it stood that day. Rating deltas are
+            # dominated by how unsure the model was, so "best win" has to mean
+            # the strongest opponent beaten, not the biggest number - everyone
+            # starts at 1500 and swings wildly early.
+            round(rec.opp_mean),
+            # Match id last, so the positional row format above is unchanged
+            # for existing readers. Without it a consumer has to re-derive the
+            # pairing by walking the match list in the same order and hoping.
+            m.match_id,
+        ])
+        key = (m.tourn_id, pid)
+        tperf[key][0] += score
+        tperf[key][1] += 1
+        tperf[key][2] = max(tperf[key][2], int(is_elim))
+        tperf[key][3] = max(tperf[key][3], seq)
+
+    rating = dict(state.rating)
+    games = dict(state.games)
 
     # Elimination depth is only meaningful relative to that event's last round.
     deepest: dict[int, int] = defaultdict(int)
@@ -202,18 +171,17 @@ def replay(conn: sqlite3.Connection, params: EloParams) -> dict:
 
     # Performance rating: what rating would exactly explain this record against
     # these opponents? Solved by bisection on the Elo expectation.
-    perf, sos, form = {}, {}, {}
+    perf, form = {}, {}
     for pid, rows in history.items():
         opps = []
         score = 0.0
         for r in rows:
             for o in r[8]:
-                opps.append(rating.get(o, BASE_RATING))
+                opps.append(state.display(o))
             score += r[6] * max(len(r[8]), 1)
         n = len(opps)
         if not n:
             continue
-        sos[pid] = round(sum(opps) / n)
         target = score / n
         lo, hi = 600.0, 2600.0
         for _ in range(40):
@@ -224,8 +192,14 @@ def replay(conn: sqlite3.Connection, params: EloParams) -> dict:
             else:
                 hi = mid
         perf[pid] = round((lo + hi) / 2)
-        recent = rows[-10:]
-        form[pid] = round(sum(r[10] for r in recent), 1)
+        form[pid] = round(sum(r[10] for r in rows[-10:]), 1)
+
+    # Strength of schedule comes from the engine's own causal accumulator: the
+    # mean rating each opponent CARRIED INTO the round. Averaging their final
+    # ratings instead, which is what this did, makes a schedule look strong
+    # because the people on it got good later.
+    sos = {pid: round(state.sos_sum[pid] / n)
+           for pid, n in state.sos_n.items() if n}
 
     return {"history": history, "breaks": breaks, "rating": rating, "games": games,
             "perf": perf, "sos": sos, "form": form}

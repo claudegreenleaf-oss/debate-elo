@@ -280,6 +280,44 @@ class Pred:
 
 
 @dataclass
+class RoundRecord:
+    """What one round did to one debater, as the engine actually did it.
+
+    The point of this type is that there is exactly one copy of the rating
+    arithmetic. A profile page that re-derives per-round deltas from a second
+    implementation drifts from the rating printed beside it the moment the two
+    fall out of step, which is precisely what happened here.
+
+    The numbers reconcile, in this order:
+
+        rating_before + carry -> the rating this round started from
+        + delta               -> rating_after
+
+    ``carry`` is the between-season regression applied on arrival, and is zero
+    for every round except a debater's first in a new season. It is part of the
+    record because otherwise a career's deltas do not sum to its final rating
+    and the history looks broken to anyone who adds it up.
+
+    ``shown_before`` / ``shown_after`` are the *display* ratings - the fused
+    figure the leaderboard publishes - so a page can show a trajectory that
+    matches the number at the top of it.
+    """
+    match_id: int
+    person_id: int
+    side: str            # "G" or "O"
+    carry: float         # season regression applied just before this round
+    rating_before: float  # raw rating after that carry, before the result
+    delta: float          # what the result itself moved it by
+    shown_before: float   # display rating before the round
+    shown_after: float    # display rating after it
+    opp_mean: float       # mean opponent rating carried INTO the round
+
+    @property
+    def rating_after(self) -> float:
+        return self.rating_before + self.delta
+
+
+@dataclass
 class Match:
     """A contested debate, flattened for fast repeated passes."""
     match_id: int
@@ -561,6 +599,11 @@ class EloState:
     sos_n: dict[int, int] = field(default_factory=dict)
     last_season: int | None = None
     history: list[tuple] = field(default_factory=list)
+    # Per-debater, per-round record, populated only when run_elo is asked for
+    # it. One RoundRecord per debater per match, in match order. This exists so
+    # that a profile's round history is the engine's own arithmetic rather than
+    # a second copy of it - see the note on run_elo's record_rounds argument.
+    rounds: list["RoundRecord"] = field(default_factory=list)
     _k_base: dict[int, float] = field(default_factory=dict, repr=False)
     _rust: dict[int, float] = field(default_factory=dict, repr=False)
 
@@ -860,12 +903,22 @@ def run_elo(
     on_predict=None,
     debut=None,
     speaks: dict[tuple[int, int], float] | None = None,
+    record_rounds: bool = False,
 ) -> tuple[EloState, list[Pred]]:
     """Play every match in order, updating ratings.
 
     Returns the final state and the predictions made *before* each update - i.e.
     genuine out-of-sample forecasts, since the model has never seen the match it
     is predicting.
+
+    With ``record_rounds``, ``state.rounds`` is filled with one RoundRecord per
+    debater per match: what they came in at, what the season regression did to
+    them, what the result moved them by, and the display rating either side of
+    it. This is how a profile page gets a round history that reconciles with
+    the rating printed above it, without a second implementation of the
+    arithmetic drifting away from this one. It costs an extra display
+    computation per debater per round, so it is off by default and the tuning
+    path never pays for it.
     """
     state = EloState(params)
     preds: list[Pred] = []
@@ -970,6 +1023,7 @@ def run_elo(
     st_roll = state._roll_season
     leagues = leagues or {}
     speaks_get = speaks.get if speaks is not None else None
+    rounds_out = state.rounds
 
     def _ps(team):
         """Split strength for a pair, at their mean experience.
@@ -992,11 +1046,26 @@ def run_elo(
         everyone = m.gov + m.opp
         season = m.season
         today = m.date[:10]
-        for pid in everyone:
-            register(pid, m)
-            st_catch_up(pid, season)
+        if record_rounds:
+            # The season regression lands inside catch_up, so it has to be
+            # measured across it: a debater's first round of a season starts
+            # from a rating no result produced, and a history that hides that
+            # step cannot be added up.
+            carry_of = {}
+            for pid in everyone:
+                register(pid, m)
+                _r0 = st_rating.get(pid, BASE_RATING)
+                st_catch_up(pid, season)
+                carry_of[pid] = st_rating.get(pid, BASE_RATING) - _r0
+        else:
+            for pid in everyone:
+                register(pid, m)
+                st_catch_up(pid, season)
         gov_ratings = [effective(p) for p in m.gov]
         opp_ratings = [effective(p) for p in m.opp]
+        if record_rounds:
+            raw_before = {p: st_rating.get(p, BASE_RATING) for p in everyone}
+            shown_before = {p: st_speak_adj(p, raw_before[p]) for p in everyone}
         lg = leagues.get(m.tourn_id)
         n_gov = len(m.gov) or 1
         n_opp = len(m.opp) or 1
@@ -1094,6 +1163,7 @@ def run_elo(
         # skipped rather than recomputed for both sides of every round.
         gov_cw = credit_weights(gov_ratings, p_damp) if damp_on else _ONES[n_gov]
         opp_cw = credit_weights(opp_ratings, p_damp) if damp_on else _ONES[n_opp]
+        deltas = {} if record_rounds else None
         for pid, cw, sp in zip(m.gov, gov_cw, gov_split):
             d = st_k_for(pid, today) * weight * (cw * delta + sp)
             if clamp_gov:
@@ -1105,6 +1175,8 @@ def run_elo(
             st_rating[pid] = st_rating.get(pid, BASE_RATING) + d
             if track_schools:
                 bump(pid, d)
+            if deltas is not None:
+                deltas[pid] = d
         for pid, cw, sp in zip(m.opp, opp_cw, opp_split):
             d = st_k_for(pid, today) * weight * (-cw * delta + sp)
             if clamp_gov:
@@ -1116,6 +1188,8 @@ def run_elo(
             st_rating[pid] = st_rating.get(pid, BASE_RATING) + d
             if track_schools:
                 bump(pid, d)
+            if deltas is not None:
+                deltas[pid] = d
 
         # Who each side just faced, at the ratings they carried into the round.
         _gm = sum(gov_ratings) / max(len(gov_ratings), 1)
@@ -1156,6 +1230,21 @@ def run_elo(
             st_wins[pid] = st_wins.get(pid, 0.0) + rest
             key = (season, pid)
             st_season_wins[key] = st_season_wins.get(key, 0.0) + rest
+
+        if record_rounds:
+            # Emitted after the tail loop so shown_after reflects this round's
+            # speaker points, exactly as the published rating does.
+            mid = m.match_id
+            for side, team, faced in (("G", m.gov, _om), ("O", m.opp, _gm)):
+                for pid in team:
+                    rounds_out.append(RoundRecord(
+                        match_id=mid, person_id=pid, side=side,
+                        carry=carry_of[pid], rating_before=raw_before[pid],
+                        delta=deltas[pid], shown_before=shown_before[pid],
+                        shown_after=st_speak_adj(
+                            pid, st_rating.get(pid, BASE_RATING)),
+                        opp_mean=faced,
+                    ))
 
         if record_history:
             state.history.append(

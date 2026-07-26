@@ -758,3 +758,67 @@ def test_credit_weights_shortcut_matches_the_function():
     from npdl_elo.ratings import _ONES
     for n in (1, 2):
         assert list(_ONES[n]) == credit_weights([1500.0] * n, 0.0)
+
+
+# --- the per-round record ----------------------------------------------------
+
+def test_round_records_sum_to_the_final_rating():
+    """A career's rounds must add up to the rating shown at the top of it.
+
+    This is the property that was broken: the profile page derived deltas from
+    a second copy of the arithmetic, so the history and the headline rating
+    disagreed by a mean of 7.4 points.
+    """
+    ms = [mk(i, (1, 2), (3, 4), 1.0 if i % 3 else 0.0,
+             season=2023 + (i > 6), date=f"{2023 + (i > 6)}-10-{i:02d}")
+          for i in range(1, 13)]
+    params = EloParams(k_init=48, k_final=16, k_tau=8, season_carry=1.15,
+                       margin_weight=0.0)
+    st, _ = run_elo(ms, params, record_rounds=True)
+    assert st.rounds
+    acc = {}
+    for r in st.rounds:
+        acc[r.person_id] = acc.get(r.person_id, BASE_RATING) + r.carry + r.delta
+    for pid, total in acc.items():
+        assert total == pytest.approx(st.rating[pid], abs=1e-9), pid
+
+
+def test_round_records_are_continuous_across_the_season_boundary():
+    """Each round must start where the previous one left off, once the
+    between-season regression is accounted for. season_carry above 1 moves a
+    rating outside any round, so a record that omitted it would not add up."""
+    ms = [mk(i, (1, 2), (3, 4), 1.0, season=2023 + (i > 3),
+             date=f"{2023 + (i > 3)}-10-{i:02d}") for i in range(1, 7)]
+    st, _ = run_elo(ms, EloParams(k_init=48, k_final=16, k_tau=8,
+                                  season_carry=1.15), record_rounds=True)
+    seen = {}
+    carried = 0
+    for r in st.rounds:
+        prev = seen.get(r.person_id)
+        if prev is not None:
+            assert r.rating_before - r.carry == pytest.approx(prev, abs=1e-9)
+        if r.carry:
+            carried += 1
+        seen[r.person_id] = r.rating_after
+    assert carried, "no season regression was recorded, so this proves nothing"
+
+
+def test_recording_rounds_does_not_change_the_ratings():
+    """The record is an observation, not a participant."""
+    ms = _stream()
+    p = EloParams(k_init=32, k_final=32, k_tau=1, speak_gamma=260.0, speak_a=1.0)
+    a, pa = run_elo(ms, p)
+    b, pb = run_elo(ms, p, record_rounds=True)
+    assert a.rating == b.rating
+    assert [x.expected for x in pa] == [x.expected for x in pb]
+    assert not a.rounds and b.rounds
+
+
+def test_round_record_reports_the_side_and_opponents_faced():
+    st, _ = run_elo([mk(1, (1, 2), (3, 4), 1.0)], EloParams(), record_rounds=True)
+    by_pid = {r.person_id: r for r in st.rounds}
+    assert by_pid[1].side == "G" and by_pid[3].side == "O"
+    # Everyone starts level, so each side faced the base rating.
+    assert by_pid[1].opp_mean == pytest.approx(BASE_RATING)
+    # The winning side gained, the losing side lost.
+    assert by_pid[1].delta > 0 and by_pid[3].delta < 0
