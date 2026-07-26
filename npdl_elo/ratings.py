@@ -123,6 +123,33 @@ class EloParams:
                                 # early on their speaker points say more about
                                 # the judge's scale than about them. 0 applies
                                 # the margin from the very first round.
+    # --- speaks as an independent estimator ---------------------------------
+    # margin_weight below uses the TEAM's points difference to nudge the update
+    # target. These four instead build a second estimate of each DEBATER from
+    # their own scores, standardised within the (event, judge) cell that
+    # produced them, and fuse it into the rating they are carried at. A thin
+    # win record is six bits; six rounds of speaker points is far more, which
+    # is why the weight is largest exactly where Elo knows least.
+    speak_gamma: float = 0.0    # rating points per standard deviation of speaks
+    speak_a: float = 0.0        # ceiling on the fusion weight. 0 disables it.
+    speak_ke: float = 12.0      # win-record rounds at which speaks holds half
+                                # the weight it holds for a debutant
+    speak_ks: float = 1.0       # scored rounds needed before speaks is trusted
+    speak_in_update: bool = False  # Whether the fused rating also drives the
+                                # UPDATE, or only the forecast. Measured: only
+                                # the forecast. Feeding it into the update too
+                                # double-counts, because the update charges the
+                                # surprise against an expectation that has
+                                # already been told what the speaks implied, so
+                                # the win record itself learns less. In-engine
+                                # scored 0.6233 against 0.6208 for the forecast
+                                # alone, so this stays off.
+    speak_max_games: int = 0    # if >0, fuse ONLY for debaters below this many
+                                # rounds. Not a tuning knob - it is how the
+                                # spillover claim is isolated: with it set to
+                                # 20, no veteran's own rating is ever fused, so
+                                # any gain in the 40+ band can only have come
+                                # from their opponents being estimated better.
     margin_weight: float = 0.0  # Blend the ballot result with the speaker-point
                                 # margin. TrueSkill 2 gains much of its edge from
                                 # in-game performance stats; speaker points are
@@ -350,6 +377,8 @@ class EloState:
     league_rounds: dict[tuple[int, str], int] = field(default_factory=dict)
     wins: dict[int, float] = field(default_factory=dict)
     peak: dict[int, float] = field(default_factory=dict)
+    speak_sum: dict[int, float] = field(default_factory=dict)
+    speak_n: dict[int, int] = field(default_factory=dict)
     last_season: int | None = None
     history: list[tuple] = field(default_factory=list)
 
@@ -385,6 +414,28 @@ class EloState:
             return 0.0
         share = self.league_rounds.get((pid, lg), 0) / n
         return self.params.home_league_adj * (share - 0.5)
+
+    def speak_adj(self, pid: int, r: float) -> float:
+        """Pull a rating toward what this debater's own speaker points imply.
+
+        The weight falls off in the number of rounds their win record already
+        covers, so this is loud for a newcomer and near-silent for a veteran -
+        it supplies evidence where Elo has none rather than overriding evidence
+        Elo has earned.
+        """
+        p = self.params
+        if not p.speak_a:
+            return r
+        n_s = self.speak_n.get(pid, 0)
+        if n_s <= 0:
+            return r
+        n = self.games.get(pid, 0)
+        if p.speak_max_games and n >= p.speak_max_games:
+            return r
+        zbar = self.speak_sum.get(pid, 0.0) / n_s
+        lam = (p.speak_a * (p.speak_ke / (n + p.speak_ke))
+               * (n_s / (n_s + p.speak_ks)))
+        return r + lam * ((BASE_RATING + p.speak_gamma * zbar) - r)
 
     def rust_mult(self, pid: int, today: str) -> float:
         """How much less we should trust a rating that has been sitting idle.
@@ -442,6 +493,49 @@ _LEAGUE_PATTERNS = (
 )
 
 
+def load_speaks(conn, min_cell: int = 8, min_event: int = 20
+                ) -> dict[tuple[int, int], float]:
+    """(match, debater) -> that debater's speaker score, standardised.
+
+    Raw points are not comparable across the database: judges use different
+    ranges and the league has run on at least three different scales. Every
+    score is therefore turned into a z within the (event, judge) cell that
+    produced it, falling back to the event as a whole when a judge has too few
+    scores to estimate a spread from.
+
+    Standardising inside the judge is also what makes the scale problem go
+    away without having to detect which scale was in use - a judge's own mean
+    and spread absorb it, whatever it was.
+    """
+    rows = list(conn.execute("""
+        SELECT b.match_id, b.judge_id, sp.person_id, sp.points, m.event_id
+        FROM speaker_points sp
+        JOIN ballots b ON b.ballot_id = sp.ballot_id
+        JOIN matches m ON m.match_id = b.match_id
+        WHERE sp.points IS NOT NULL"""))
+    by_cell: dict[tuple, list[float]] = {}
+    by_event: dict[int, list[float]] = {}
+    for r in rows:
+        by_cell.setdefault((r["event_id"], r["judge_id"]), []).append(r["points"])
+        by_event.setdefault(r["event_id"], []).append(r["points"])
+
+    def stats(v):
+        mu = sum(v) / len(v)
+        return mu, math.sqrt(sum((x - mu) ** 2 for x in v) / len(v))
+
+    cell = {k: stats(v) for k, v in by_cell.items() if len(v) >= min_cell}
+    event = {k: stats(v) for k, v in by_event.items() if len(v) >= min_event}
+
+    acc: dict[tuple[int, int], list[float]] = {}
+    for r in rows:
+        ms = cell.get((r["event_id"], r["judge_id"])) or event.get(r["event_id"])
+        if not ms or ms[1] <= 1e-9:
+            continue
+        acc.setdefault((r["match_id"], r["person_id"]), []).append(
+            (r["points"] - ms[0]) / ms[1])
+    return {k: sum(v) / len(v) for k, v in acc.items()}
+
+
 def load_leagues(conn) -> dict[int, str]:
     """Which regional league each tournament belongs to, by name.
 
@@ -465,6 +559,9 @@ def run_elo(
     predict_from: str | None = None,
     schools: dict[int, str] | None = None,
     leagues: dict[int, str] | None = None,
+    on_predict=None,
+    debut=None,
+    speaks: dict[tuple[int, int], float] | None = None,
 ) -> tuple[EloState, list[Pred]]:
     """Play every match in order, updating ratings.
 
@@ -491,15 +588,25 @@ def run_elo(
 
     def effective(pid: int) -> float:
         r = state.get(pid)
-        if params.prior_kappa <= 0:
-            return r
-        n = state.games.get(pid, 0)
-        return (n * r + params.prior_kappa * prior_for(pid)) / (n + params.prior_kappa)
+        if params.prior_kappa > 0:
+            n = state.games.get(pid, 0)
+            r = (n * r + params.prior_kappa * prior_for(pid)) / (n + params.prior_kappa)
+        return r
 
-    def register(pid: int) -> None:
+    def register(pid: int, m: "Match") -> None:
+        if pid in state.rating:
+            return
+        # A debut is the one moment a rating is pure assumption. `debut` lets a
+        # caller supply something better than "everyone starts average" - the
+        # programme they came up through, who they are partnered with, the
+        # field they entered. It sees only state as it stands, so it cannot
+        # know anything about the round it is seeding for.
+        start = BASE_RATING if debut is None else float(debut(pid, m, state))
+        if debut is not None:
+            state.rating[pid] = start
         s = schools.get(pid)
-        if s and pid not in state.rating:
-            sch_sum[s] = sch_sum.get(s, 0.0) + BASE_RATING
+        if s:
+            sch_sum[s] = sch_sum.get(s, 0.0) + start
             sch_n[s] = sch_n.get(s, 0) + 1
 
     def bump(pid: int, delta: float) -> None:
@@ -521,27 +628,49 @@ def run_elo(
         state._roll_season(m.season)
 
         for pid in m.gov + m.opp:
-            register(pid)
+            register(pid, m)
         gov_ratings = [effective(p) for p in m.gov]
         opp_ratings = [effective(p) for p in m.opp]
         lg = (leagues or {}).get(m.tourn_id)
-        r_gov = team_strength(gov_ratings, params.partner_alpha) + (
-            sum(state.home_bonus(p, lg) for p in m.gov) / max(len(m.gov), 1))
-        r_opp = team_strength(opp_ratings, params.partner_alpha) + (
-            sum(state.home_bonus(p, lg) for p in m.opp) / max(len(m.opp), 1))
+        gov_home = sum(state.home_bonus(p, lg) for p in m.gov) / max(len(m.gov), 1)
+        opp_home = sum(state.home_bonus(p, lg) for p in m.opp) / max(len(m.opp), 1)
+        r_gov = team_strength(gov_ratings, params.partner_alpha) + gov_home
+        r_opp = team_strength(opp_ratings, params.partner_alpha) + opp_home
         actual = m.gov_score
+
+        # Speaker points sharpen the FORECAST without being charged to the
+        # record. The rating a debater earns stays a function of results only;
+        # what their own scores add is a better read on how good they already
+        # were, which is information the forecast should have and the update
+        # should not - see speak_in_update.
+        f_gov, f_opp = r_gov, r_opp
+        if params.speak_a:
+            f_gov = team_strength([state.speak_adj(p, r)
+                                   for p, r in zip(m.gov, gov_ratings)],
+                                  params.partner_alpha) + gov_home
+            f_opp = team_strength([state.speak_adj(p, r)
+                                   for p, r in zip(m.opp, opp_ratings)],
+                                  params.partner_alpha) + opp_home
+            if params.speak_in_update:
+                r_gov, r_opp = f_gov, f_opp
 
         # The forecast a user would actually get: at prediction time nobody
         # knows how the motion will break, so it uses the global side term only.
-        exp_gov = expected(r_gov, r_opp, params.side_adv)
+        exp_gov = expected(f_gov, f_opp, params.side_adv)
         if predict_from is None or m.date >= predict_from:
             seen = min(state.games.get(p, 0) for p in m.gov + m.opp)
             preds.append(Pred(exp_gov, actual, m, seen))
+            # Inspection hook: the caller sees each side's effective ratings as
+            # they stood BEFORE the round, which is the only moment at which a
+            # counterfactual ("what if we had not known this debater?") is
+            # answerable. Read-only by contract - it must not touch state.
+            if on_predict is not None:
+                on_predict(m, gov_ratings, opp_ratings, state, lg)
 
         # For crediting the result, subtract the motion's lean so that winning
         # on a broken topic earns less than winning on a balanced one. Computed
         # leave-one-out, so a match never helps explain away its own result.
-        exp_update = exp_gov
+        exp_update = expected(r_gov, r_opp, params.side_adv)
         if params.motion_shrink > 0:
             n = round_n.get(m.round_id, 0) - 1
             if n > 0:
@@ -590,6 +719,11 @@ def run_elo(
         for pid in m.gov + m.opp:
             state.games[pid] = state.games.get(pid, 0) + 1
             state.last_day[pid] = m.date[:10]
+            if speaks is not None:
+                z = speaks.get((m.match_id, pid))
+                if z is not None:
+                    state.speak_sum[pid] = state.speak_sum.get(pid, 0.0) + z
+                    state.speak_n[pid] = state.speak_n.get(pid, 0) + 1
             if leagues:
                 _lg = leagues.get(m.tourn_id)
                 if _lg:

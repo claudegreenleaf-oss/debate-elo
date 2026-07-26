@@ -481,3 +481,85 @@ def test_missing_margin_falls_back_to_the_ballot():
     a, _ = run_elo([m], EloParams(k_init=32, k_final=32, k_tau=1, margin_weight=0.5))
     b, _ = run_elo([m], EloParams(k_init=32, k_final=32, k_tau=1, margin_weight=0.0))
     assert a.get(1) == pytest.approx(b.get(1))
+
+
+# --- cold-start machinery ----------------------------------------------------
+# Three hooks were added for the low-experience work: a debut seeding, a
+# read-only prediction hook, and speaks fusion. Each must be exactly inert when
+# switched off, or every before/after comparison built on them is worthless.
+
+
+def _stream():
+    return [mk(i, (1, 2), (3, 4), 1.0 if i % 3 else 0.0) for i in range(1, 13)]
+
+
+def test_speaks_are_inert_when_the_fusion_is_off():
+    ms = _stream()
+    p = EloParams(k_init=40.0, k_final=16.0)
+    z = {(m.match_id, pid): 1.5 for m in ms for pid in m.gov + m.opp}
+    a, pa = run_elo(ms, p)
+    b, pb = run_elo(ms, p, speaks=z)
+    assert a.rating == b.rating
+    assert [x.expected for x in pa] == [x.expected for x in pb]
+
+
+def test_debut_hook_is_inert_when_it_returns_the_base_rating():
+    ms = _stream()
+    p = EloParams()
+    a, pa = run_elo(ms, p)
+    b, pb = run_elo(ms, p, debut=lambda pid, m, st: BASE_RATING)
+    assert a.rating == b.rating
+    assert [x.expected for x in pa] == [x.expected for x in pb]
+
+
+def test_debut_hook_seeds_the_first_appearance():
+    ms = _stream()
+    seeded = run_elo(ms, EloParams(), debut=lambda pid, m, st: 1700.0 if pid == 1 else 1500.0)[0]
+    plain = run_elo(ms, EloParams())[0]
+    assert seeded.rating[1] > plain.rating[1]
+
+
+def test_speaks_fusion_pulls_a_thin_record_toward_its_scores():
+    ms = _stream()
+    p = EloParams(speak_gamma=200.0, speak_a=1.0, speak_ke=12.0, speak_ks=0.0)
+    st, _ = run_elo(ms, p, speaks={(m.match_id, pid): 1.0
+                                   for m in ms for pid in m.gov + m.opp})
+    # One round in, weight is ke/(1+ke); a debater scoring +1 sd is carried above
+    # their raw rating, and a debater with no scores is carried unchanged.
+    raw = st.rating[1]
+    assert st.speak_adj(1, raw) > raw
+    assert st.speak_adj(999, 1500.0) == 1500.0
+
+
+def test_speaks_weight_decays_with_the_win_record():
+    p = EloParams(speak_gamma=200.0, speak_a=1.0, speak_ke=10.0, speak_ks=0.0)
+    ms = _stream()
+    st, _ = run_elo(ms, p, speaks={(m.match_id, pid): 1.0
+                                   for m in ms for pid in m.gov + m.opp})
+    st.speak_sum[7], st.speak_n[7] = 1.0, 1
+    st.games[7] = 0
+    thin = st.speak_adj(7, 1500.0)
+    st.games[7] = 100
+    thick = st.speak_adj(7, 1500.0)
+    assert thin > thick > 1500.0
+
+
+def test_speak_max_games_confines_the_fusion_to_thin_records():
+    p = EloParams(speak_gamma=200.0, speak_a=1.0, speak_ke=1e9, speak_ks=0.0,
+                  speak_max_games=20)
+    st, _ = run_elo(_stream(), p, speaks={})
+    st.speak_sum[5], st.speak_n[5] = 2.0, 2
+    st.games[5] = 19
+    assert st.speak_adj(5, 1500.0) > 1500.0
+    st.games[5] = 20
+    assert st.speak_adj(5, 1500.0) == 1500.0
+
+
+def test_on_predict_sees_state_before_the_update():
+    ms = _stream()
+    seen = []
+    run_elo(ms, EloParams(), on_predict=lambda m, g, o, st, lg: seen.append(
+        (m.match_id, st.games.get(1, 0))))
+    # The first match is predicted with nobody having any rounds behind them.
+    assert seen[0] == (1, 0)
+    assert seen[1] == (2, 1)
