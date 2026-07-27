@@ -8,6 +8,9 @@ data/*.log
 data/*.out
 reports/*.csv
 reports/*.json
+# The site itself: ~18MB of generated HTML, rebuilt by `python -m npdl_elo page`
+# in well under a minute. Committing it added a fresh copy on every rebuild.
+reports/*.html
 
 __pycache__/
 *.pyc
