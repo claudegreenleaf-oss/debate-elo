@@ -2399,6 +2399,139 @@ Coverage is **1590/1887 = 84.3%** of even rounds; the rest are an event's first
 even round, which has no prior even round to pool and falls back to `round % 2`.
 Pooling across all prior even rounds beats labelling from the first one.
 
+#### VALIDATION — the ground-truth measurements behind the numbers above
+
+**1. The override rate is 23.50%, and the instrument has a live negative
+control.** `make_pairing_hash.mas:352-360` sets `sidedue` to the OPPOSITE of the
+previous round's side, and to **0** when the round is not locked. So the R-1→R
+flip rate reads the lock straight off the dump. Measured on **6635** powermatched
+rounds:
+
+| | n | median | p90 |
+|---|---|---|---|
+| odd rounds (known FREE) | 3414 | **0.500** | 0.625 |
+| even rounds (default LOCKED) | 3221 | **1.000** | 1.000 |
+
+Odd rounds landing exactly on chance is the negative control — the instrument
+reads "unlocked" correctly on rounds we know are unlocked. Even rounds are
+two-humped with a thin valley (155 rounds in 0.55-0.70), so the 0.70 cut is
+justified by the odd-round p90 rather than chosen. **757/3221 = 23.50% of even
+rounds are observed NOT locked** (`no_side_constraints`); 116/3414 = 3.40% of odd
+rounds ARE locked (`sidelock_against`).
+
+It behaves as an EVENT property, which is what a stripped event setting predicts:
+**95.8% of events are unanimous** across their even rounds, and **25.2% of events
+are all-free**. Labelling an event from its FIRST even round predicts the rest at
+**95.68%** against **71.98%** for the `round % 2` default — **+23.7 points**.
+
+**2. Independent confirmation by a different observable — 62/62.** The flip rate
+reads which SIDES were assigned. Forcing `side_locked` ON vs OFF through real
+Perl and scoring against the round that was actually paired reads which OPPONENTS
+were given. They share no assumptions. Where the winning arm clears an absolute
+bar (reproduces the round at ≥ 0.70), the two agree **62/62 = 100%**, including
+**2/2 in the FREE direction** — and those two are the sharpest evidence in the
+investigation: `ON=0.09/OFF=1.00` and `ON=0.00/OFF=0.78`. On a genuinely free
+round the unlocked arm reproduces the observed pairing almost exactly.
+
+> **The absolute bar is load-bearing and is validated by two unrelated
+> arguments.** Ungated, the A/B produced 15 FREE labels of which **10 were false**
+> — it was picking whichever arm fit LESS BADLY on rounds neither arm could
+> reproduce. Separately, ungated labels are only **94.6%** stable across runs
+> (`PERL_HASH_SEED` is free and `setbracket:881`/`:896` resolve school ties by
+> hash order), while the gated set is **59/59 = 100%** stable — and every unstable
+> label is one of the same spurious FREEs. Two unrelated failure modes cut at the
+> same place.
+>
+> **RULE: a two-arm A/B label is valid only where the winner clears an ABSOLUTE
+> bar, not merely where it beats the other arm.** A relative winner between two
+> failing arms is a coin flip dressed as a measurement.
+
+**3. The FREE class, confirmed at population level — and the asymmetry matters.**
+Building both classes by an identical method so noise is matched, then asking
+whether `(OFF − ON)` runs positive on flip-rate-FREE events and negative on
+flip-rate-LOCKED ones. 372 cases:
+
+| class | n | mean ON | mean OFF | mean OFF−ON | OFF beats ON |
+|---|---|---|---|---|---|
+| LOCKED | 200 | 18.23% | 8.22% | **−10.01%** | 22/200 = **11.0%** |
+| FREE | 172 | 8.99% | 10.71% | **+1.72%** | 81/172 = **47.1%** |
+
+**Separation +36.1 points**, converging as n grew (+49.2 → +41.1 → +39.0 →
++36.1). The sign flips between classes, which noise common to both arms cannot
+manufacture.
+
+> **State the asymmetry rather than smoothing it.** LOCKED is STRONGLY confirmed —
+> forcing the lock ON reproduces those rounds far better. FREE is confirmed only
+> in the WEAKER sense that the locked-arm advantage VANISHES; OFF does not then
+> reproduce those rounds well (10.71%, and 47.1% is chance). On a free round the
+> sides are decided by something neither arm models. **The claim that survives is
+> "the detector separates lock-in-force from not-in-force". It is NOT evidence
+> that an unlocked round can be reproduced.**
+
+#### The 74% recall figure is SUPERSEDED — the denominator was wrong, not merely uncertain
+
+The bound stated above named the exact failure that then occurred. Splitting the
+142 by whether the detector had any data to act on:
+
+| bucket | n | what it is |
+|---|---|---|
+| **coverage gap — NOT a miss** | **127** | `flip_tot < 10`: no prior even round existed, so the detector never acted and the round fell back to `round % 2`. **125 of 127 are round 2** — structurally the first even round of an event. |
+| **real threshold-attributable miss** | **15** | the detector had coverage and still said LOCKED. **10 of the 15 are within 0.10 of the cut.** |
+| FREE-when-locked | 12 | the other direction, all round 4 or 6 |
+
+So the corrected figures are **98.3% accuracy on COVERED rounds** —
+`(1590 − 27)/1590`, what the mechanism is worth where it runs — and **91.8%
+end-to-end**, including the rounds where it is inert but the engine must still
+pair. Both are true and they answer different questions.
+
+**There were 15 threshold-attributable misses, not 142**, which independently
+reconfirms that the threshold is the wrong instrument: 15 is the entire
+population a threshold change could ever have helped, and 10 sit exactly where
+the truth proxy is least reliable.
+
+#### The per-case 142 question is PERMANENTLY BOUNDED, not an open TODO
+
+Forcing ON/OFF on individual disputed rounds cannot settle them, and the reason
+is a property of the instrument rather than of the effort spent:
+
+| how the case inputs were built | mean reproduction of the observed round |
+|---|---|
+| spy-captured `%entry_by_id` (live capture) | **62.9%** — gate passes |
+| rig-seeded reconstruction (real `order_entries` seeds) | **0-31%** — gate cannot pass |
+| published-place reconstruction | **9.3%** — gate cannot pass |
+
+Reproduction is governed by having the engine-exact **entry set, sidedue vector
+and preclusion set**, which only a live capture supplies; seeding alone is not
+enough. Tested rather than assumed: the six best candidate rounds were rig-loaded
+and A/B'd and **0 of 6 cleared the bar** (reproduction 0.00-0.31), and **0 of the
+disputed rounds appear in the spy corpus** at all. Lowering the bar to make labels
+appear would manufacture the result — the same move as shrinking a denominator —
+so it was not done.
+
+An earlier attempt at cheap-input per-case labelling returned "63.64% FREE".
+**That is not a finding**; it is the both-arms-fail regime, and it is recorded
+only so nobody revives it.
+
+**Closing this needs a spy capture over the disputed events — `field`'s
+instrument, not the rig's.** Until then the recall figure stands at 98.3%
+covered / 91.8% end-to-end with 15 real misses, and the residual is sub-lever.
+
+#### One hypothesis this could NOT confirm, left open honestly
+
+Of the 12 FREE-when-locked rounds, **5 have a held-out flip rate of exactly
+1.000** while their event's prior pooled rate is 0.36-0.73 — a *perfectly* locked
+round inside an event that looked free earlier. No threshold produces that
+pattern. It is the signature of **`sidelock_against`**, the ROUND-level override
+(`pair_debate.mas:66-77`) that turns the lock on for a single round independently
+of the event setting, and these would be the only observable EVEN-side instances
+of a mechanism otherwise measurable only from the odd side at 3.40%.
+
+Four of them were rig-loaded and A/B'd. **Three of four came back LOCKED
+directionally — but all four fell below the absolute bar** (reproduction
+0.08-0.31) and one hit a sentinel. **So this is recorded as an unconfirmed
+hypothesis with a suggestive direction, not as a finding.** It would be settled by
+the same spy capture as the recall question.
+
 ### 13.3 The coinflip is closed — three independent confirmations, no work item
 
 Recorded because it was twice proposed as a fold-level lever and is not one.
