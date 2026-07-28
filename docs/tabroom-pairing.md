@@ -1,0 +1,1775 @@
+# Tabroom pairing, seeding and bracketing — reverse-engineered specification
+
+What Tabroom actually does when it pairs a round, computes seeds, breaks a
+field, builds an elimination bracket and assigns judges — written from the
+source rather than from folklore, so that it can be reimplemented and checked.
+
+**Source.** `github.com/speechanddebate/tabroom`, commit `e3f3cd9cd2297d7a671926465e4affd8076d7a49`
+(2026-07-24). Every claim below cites `file:line` in that tree. The repo is
+actively maintained, so citations are only meaningful against that hash.
+
+**Other repositories, assessed.**
+`neelr/tabroom-private-api` is a 2019 Vercel search proxy - nothing about
+pairing. `BrandonE/tabroom-docs` is Mashery I/O Docs; its `tabroom-v2.json`
+describes three tournament-search endpoints and nothing about seeding.
+`speechanddebate/mason-docker` is the Apache/mod_perl/Mason runtime image, with
+neither the code nor a database - but it is the route to running Tabroom's own
+seeding against synthetic data, which would give exact ground truth instead of
+values inferred from published result sets. See section 13.
+
+**Why the legacy repo.** `speechanddebate/indexcards` is a partial rewrite: it
+carries `api/helpers/pairing.js` and a thin `api/services/tab/`, but the tab
+logic has not moved. Legacy is authoritative.
+`neelr/tabroom-private-api` is a 2019 Vercel search proxy with nothing
+relevant to pairing.
+
+**Scope.** Two-team debate (`event.type = 'debate'`, which covers parli, LD,
+PF and Policy — they share one code path). Congress (`pair_congress.mas`) and
+WUDC/BP (`pair_wudc.mas`) are separate engines and are out of scope.
+
+---
+
+## 1. Dispatch: which engine runs
+
+`web/panel/round/panel_master.mhtml:900-990` selects the engine from
+`event.type` first, then `round.type`:
+
+| condition | engine |
+|---|---|
+| `event.type = 'congress'` | `pair_congress.mas` — out of scope |
+| `event.type = 'wudc'` | `pair_wudc.mas` — out of scope |
+| tourn setting `nsda_district` and `round.name < 3` | `pair_preset.mas` |
+| tourn setting `nsda_nats` and elim/final/runoff | `nsda/auto_debate.mas` |
+| `round.type = 'prelim'` | `pair_preset.mas` |
+| **everything else — INCLUDING `highlow` and `highhigh`** | **`pair_debate.mas`** |
+
+**Read that last row carefully.** The `else` branch at `:982-989` is not just elims:
+it catches `highlow` and `highhigh`, i.e. **every powermatched prelim**. Only
+`round.type = 'prelim'` (preset rounds) goes to `pair_preset.mas`. Describing the
+fall-through as "elim, final, runoff" is the single most expensive error in the
+history of this document — it sent the port at `pair_powered.mas` for hours.
+
+`pair_powered.mas` is **disaster-mode only**. Its primary call site in
+`pair_debate.mas:14-20` is commented out under a condition named
+`nobody_today_still_does_not_work`, and it is otherwise reached from three failure
+paths (`:171`, `:363`, `:732`). Do not port against it — see section 5.
+
+Note also that the two NSDA rows are **tournament settings**, absent from public
+dumps (882/882 debate events carry `settings: null`), so which engine ran is not
+always recoverable. 1070 rounds in the corpus are rounds 1-2 typed highlow/highhigh,
+exactly the region `nsda_district` reroutes; goal 1 measured its predicted signature
+(first powermatched round 16.4% against 41.4% for later rounds) and capped the
+exposure at about 4.8% of rooms.
+The same dispatch is reachable unattended through the auto-pair queue at
+`web/api/auto_queue.mhtml:300-370`.
+
+`round.type` is the single most important field for prediction, and it is
+public. Observed values across the 806-tournament corpus:
+
+| `round.type` | count | meaning |
+|---|---|---|
+| `highlow` | 5,205 | powermatched, top of bracket meets bottom |
+| `prelim` | 4,858 | preset — not powermatched |
+| `highhigh` | 2,141 | powermatched, top of bracket meets top |
+| `elim` | 1,455 | elimination bracket |
+| `final` | 326 | final round |
+| `runoff` | 10 | runoff |
+
+`preset` and `snaked_prelim` also exist as types and are collapsed to `prelim`
+for tiebreak purposes (`web/funclib/tiebreak_types.mas:43-49`).
+
+---
+
+## 2. What is publicly recoverable
+
+Everything below is driven by `download_data.mhtml`, which is **open with no
+login** — verified live, HTTP 200:
+
+```
+https://www.tabroom.com/api/download_data.mhtml?tourn_id=<id>
+```
+
+`web/api/download_data.mhtml:47` sets `$public = 1` unconditionally and only
+`undef`s it for `owner`/`tabber` permissions (`:149-151`) or internal backup
+calls (`:55`). **A logged-in competitor gets exactly what an anonymous caller
+gets** — your own session buys nothing.
+
+`event_id` / `round_id` / `category_id` scoping exists but only on the
+authenticated path. On the anonymous path (`:165-168`) only `$tourn` is
+populated, so `?event_id=` fails the `(not defined $event)` guard at `:186`
+and returns *"No such event was found"*. **Anonymous callers must fetch the
+whole tournament.** At NPDL parli scale that is acceptable — across 806 cached
+dumps: median 0.69 MB, p90 6.3 MB, max 26 MB.
+
+| input the engine needs | public? | where |
+|---|---|---|
+| entry list, IDs, codes, school | yes | `schools[].entries[]` |
+| pairing method per round | yes | `round.type` |
+| prior results, sides, speaks | yes | `rounds[].sections[].ballots[]` (`side`, `scores[]`) |
+| tiebreak set and priority order | yes | `result_sets[tag=seed].result_keys[]` |
+| tournament start (drives the coinflip) | yes | `start` |
+| **round / event settings** | **no** | `round.settings` is `null` — stripped |
+| **break size** | **no** | event setting; inferable from count of pre-created elim rounds |
+
+The stripped settings are the central risk. Everything in §5.4 marked
+*(setting)* has to be inferred from observed behaviour rather than read.
+
+---
+
+## 3. Seeding and tiebreaks
+
+The seeding engine is `web/tabbing/results/order_entries.mas` (4,071 lines).
+It returns entries bucketed by place, plus per-entry tiebreak values.
+
+Tiebreaks are rows in the `tiebreak` table (`web/lib/Tab/Tiebreak.pm` — an ORM
+stub; all logic lives in `order_entries.mas`) belonging to a `protocol`. Each
+has `priority`, `count` (`all` / `previous` / `specific` / a round type),
+`multiplier`, and high-low drop controls (`highlow`, `highlow_count`,
+`highlow_threshold`, `highlow_target`). `child` chains one protocol into
+another for composite tiebreaks; composites of composites are refused
+(`order_entries.mas:57-75`), as are composites on `opp_seed`, which would be
+self-referential (`:77-90`).
+
+A tiebreak only applies to a round if its `count` matches the round type, or
+is `all`/`previous`, or is `specific` with `count_round` equal to the round
+name (`tiebreak_types.mas:110-125`).
+
+Published tags decode as a name plus a scope suffix — `Pm` is prelims
+(`order_entries.mas:1475`). So the Stanford set
+`WinPm → PtsPm -1HL → PtsPm -2HL → PtsPm → OSdPm → RandPm → Ballots` reads as:
+wins, then speaker points dropping one high-low pair, then dropping two, then
+raw points, then opponent seed, then the coinflip, then ballot count.
+
+Values are summed as `tier_total += total × multiplier`
+(`order_entries.mas:3629`) and displayed at `digits` decimal places, which is
+a per-set maximum — hence the same underlying integer appearing as `6.68` in
+one tournament and `519.96` in another. Display is **truncated, not rounded**
+(9.1887 → `9.18`, 7.3755 → `7.37`). Ordering uses the raw integer.
+
+### 3.1 The coinflip tiebreak is not random — verified
+
+`order_entries.mas:2927-2936`, internal name `coinflip`, published tag `Rand`
+(`:1329`):
+
+```perl
+# This is only semi random; product of the date epoch and
+# the random entry ID's last four digits.  But it will be
+# the same every time this function is run and random
+# enough in that it cannot be pre-guessed easily.
+my $random_seed = $entry * $seed;
+$total = substr($random_seed, -8, -3);
+```
+
+with `my $seed = $tourn->start->epoch;` (`:34`). Therefore:
+
+```python
+coinflip(entry_id) = int(str(entry_id * tourn_start_epoch_utc)[-8:-3])
+```
+
+`tourn_start_epoch_utc` is the dump's `start` field read as **naive UTC**, with
+no timezone conversion — solved by brute-forcing the offset over ±36 h at 1 s
+resolution and finding exactly one candidate, at offset 0.
+
+**Verified: 72,978 of 72,992 published values across 266 tournaments —
+99.981% exact.** All 14 misses fall in a single tournament (Jack Howe, id
+33098) whose other 907 values matched, consistent with a few entries edited
+after the seed was published.
+
+Both inputs are public. The source comment asserting it "cannot be pre-guessed
+easily" is wrong. This matters more than the pairing shuffles in §5.6, because
+this is the *final* tiebreak — it decides seeds, and therefore breaks and
+bracket positions, whenever entries tie through every prior level.
+
+---
+
+## 4. `make_pairing_hash.mas` — the shared state builder
+
+`web/funclib/make_pairing_hash.mas` (460 lines) builds the two structures every
+pairing engine consumes: `%entries` (per-entry state) and `%precluded`
+(who may not meet whom). Given `round_id`:
+
+**Seeding round** (`:37-47`) — the highest-numbered round below this one that
+exists. Absent one, the round is unseeded and pairing is preset.
+
+**Side lock** (`:22-33`) — `round.setting('sidelock_against')` names a round to
+lock against. With no setting, the default is
+`$side_locked++ unless ($round->name % 2)`: **even-numbered rounds are
+side-locked** against the previous round, odd ones are free. `no_side_constraints`
+(event setting) disables it entirely.
+
+**School identity** (`:105-120`) — normally `entry.school`, but overridden by the
+school setting `pairing_school` (co-ops), replaced by `school.region` when
+`ncfl` or `region_constrain` is set, and replaced by the entry's own id when
+`school_debates_self` is set, which makes every entry its own school and so
+disables the constraint.
+
+**Per-entry fields** — `wins`, `seed`, `seed_nowins`, `opp_wins`, `opp_ballots`,
+`opp_seed`, `next_tb`, `aff_count`, `neg_count`, `last_side`, `sidedue`,
+`pullup`, `pulled_up`, `got_pullup`, `placement`, plus
+`oppseed = tot_opp_seed / n_opp` and `SOP = oppseed + seed` (`:373-378`).
+
+`sidedue` is computed only against the side-lock round (`:349-360`) as
+`($side % 2) + 1` — 1 becomes 2, 2 becomes 1 — and is `0` when not side-locked.
+
+**Pullup bookkeeping** (`:328-346`), only for `highlow`/`highhigh` rounds:
+`pulled_up++` when your record was below your opponent's, `got_pullup++` when
+above.
+
+**Preclusions** (`%precluded`):
+- met before — `precluded{entry}{opponent} = 1` (`:307`)
+- already had a bye — `precluded{entry}{-1} = 1` (`:303-305`)
+- same school — every pair within a school id (`:384-412`), skipped entirely
+  when `school_debates_self` is set
+- hybrid strikes are folded into the school group unless `hybrids_can_hit`
+  (`:394-404`)
+
+---
+
+## 5. Powermatched prelims — `pair_debate.mas`
+
+> **This section was previously written against `pair_powered.mas`. That was wrong.**
+> `pair_powered.mas` is a disaster-mode fallback. Its primary call site in
+> `pair_debate.mas:14-20` is commented out under a condition literally named
+> `nobody_today_still_does_not_work`, and it is otherwise reached only from three
+> failure paths (`:171`, `:363`, `:732`), the last firing only when some entry ends
+> with `opponent == 0` or `-999` (`:696`). The engine that pairs real highlow and
+> highhigh rounds is **`pair_debate.mas`** (1878 lines). The text below describes
+> that engine and is verified against an oracle built by extracting its ten pairing
+> subs verbatim.
+
+### 5.1 It is a CONSTRAINT engine, not a scoring engine
+
+`pair_debate.mas` contains **zero** numeric literals of 9+ digits and **zero**
+occurrences of the string `penalty`. There is no opponent-score matrix and no
+weighting. `hasconflict` (`:1654-1668`) is a plain binary lookup into `%precluded`
+returning 0 or 1. Same school and prior meetings are HARD constraints, not costs.
+
+(Anyone porting from `pair_powered.mas` will bring across 1e18-scale penalty
+arithmetic and an IV/NV precision problem that does not exist here.)
+
+### 5.2 The defaults trap — `:45-57`
+
+Omit these three lines and `pairbracket` fails **100%** of the time:
+
+```perl
+$pullup_method     = "sop" unless $pullup_method;
+$powermatch_method = "sop" unless $powermatch_method;
+$powermatch_method = "highhigh" if $round->type eq "highhigh";
+```
+
+Note the third: `round->type` and `powermatch_method` are **not independent inputs**.
+`setbracket` tests `$round->type` (`:774`) while the bracket-walk start tests
+`$powermatch_method` (`:388`), and `:55-57` is what ties them together. Applying the
+defaults takes the clean-pair rate from 0% to 95%.
+
+### 5.3 The bracket walk and the escalation ladder — `:390-405`, `:410-574`
+
+Walk win-brackets from `hibracket` down to 0 — or start at 0 for highhigh (`:388`),
+because `setbracket:774-783` dumps every entry into one bracket in that mode. Per
+bracket the source documents a five-step ladder:
+
+1. `setbracket` fills the bracket: everyone with `wins >= $winbracket` who is still
+   unpaired (`:799`, note `>=` not `==`), then pulls up until the bracket is even.
+2. `pairbracket` tries a clean high-low pairing honouring every constraint. On
+   success the bracket is done.
+3. On failure, `justmakeitwork` — up to 20 attempts (`:469-473`) — keeps the right
+   teams in the right bracket but allows skew inside it.
+4. Still failing, pull up a **different** team via `pullup` and retry the whole
+   bracket.
+5. If even that fails, `setbracket` collapses the bracket with the next one down.
+
+**How `pairbracket` actually pairs inside a bracket:** a literal HIGH-LOW. Walk the
+bracket by SOP ascending and give each team the worst still-available legal opponent
+(SOP descending). It is bracket geometry, not a weighted matching — there is no score
+being minimised anywhere in this engine. School, rematch and side are hard constraints
+that remove candidates from the walk, not costs that bias it.
+
+And the step that is easy to miss: at the BOTTOM bracket there is nothing below, so
+`:550-567` collapses **UPWARD** — it unpairs every entry with `wins <= $collapse_up`
+and re-pairs bracket 0. That is the opposite direction from every other collapse.
+
+### 5.4 How often each step is actually needed
+
+Measured on 1200 synthetic fields / 4525 brackets:
+
+| stratum | clean | reached jmiw | jmiw rescued | pullup retry | upward collapse |
+|---|---|---|---|---|---|
+| even, clean | 100% | 0% | – | 0% | 0% |
+| odd (BYE) | 99% | 1% | 100% | 0% | 0% |
+| highhigh | 99% | 1% | 100% | 0% | 0% |
+| **side-locked** | **69%** | **37%** | **9%** | **17%** | **9%** |
+| pullup-heavy | 100% | 3% | 100% | 0% | 0% |
+| tight schools | 99% | 4% | 100% | 0% | 0% |
+| rematch-saturated | 97% | 7% | 31% | 2% | 0% |
+| ALL | **95%** | 9% | 25% | 2% | 1% |
+
+`pairbracket` alone is 95% of the engine. **Side-locked rounds are the entire
+difficulty** — and side constraints apply on even-numbered rounds, so roughly HALF of
+real rounds are in that column. Plan against the side-locked row, not the average.
+
+The `pullup_nobody` branch (`:522-528`) never fired once across 1200 fields.
+
+### 5.5 `justmakeitwork` gates its own escape hatch — `:1769-1784`
+
+The reason it rescues 100% of brackets everywhere except side-locked rounds, where it
+rescues 9%:
+
+```perl
+if ( $side_locked and $bracket{$key}{'side'} == $bracket{$oppkey}{'side'} ) {
+    push @same_sides, $oppkey;      # remember it as a fallback
+    next OPP;                       # but refuse it for now
+}
+...
+if (scalar @same_sides && $pullup_minimize && ...) {
+    my $oppkey = shift @same_sides; # ONLY reachable if pullup_minimize is set
+```
+
+It builds a pool of same-side candidates to fall back on and then **discards that pool
+unless `$pullup_minimize` is true** — a setting nominally about minimising PULLUPS,
+with no relationship to sides. With the default (unset) it fails holding its own answer.
+Measured: jmiw rescue 5% with the setting off, 70% with it on.
+
+`bracket_pair:1622-1629` has the twin of this relaxation but gates it on
+`not defined ...{'opponent'}`, and `:459` initialises every bracket member's opponent
+to `0` — defined. **That branch appears to be dead code.**
+
+### 5.6 The BYE pseudo-entry — `:272-306`
+
+Inserted when `$entry_count % 2`, where `$entry_count` is recomputed at `:167` AFTER
+the `autobye_nojudge` deletions, so autobye can flip parity and create or remove it.
+The bye is entry **-1** (an integer, not the string `"BYE"` — that is pair_powered),
+with `wins = 0`, `bracket = 0`, `SOP = entry_count * 2`, and `oppseed = 1`,
+`opp_wins = entry_count + 1` purely to stop it being pulled up. `sidedue` is set only
+under side lock: 2 by default, 1 when `aff < neg`.
+
+Under **highlow** its seed becomes `top_ofer_seed - 1` (`:301-304`) — the BEST seed.
+**But that does not mean the bye goes to the lowest-ranked team.** Because it also
+carries `wins = 0` it sits in the BOTTOM win bracket and can only meet entries there;
+best-seeded within that bracket, the fold hands it that bracket's worst seed, which is
+**mid-field overall**. Measured over 300 odd fields: under highlow the recipient is
+mid-field (mean 54th percentile, worst-seeded in only 18/300); under highhigh, where
+every entry is in one bracket, it really is the worst seed (296/300).
+
+> Reading an assignment tells you the value; it does not tell you the **reachable set**.
+
+An entry that has already had a bye is precluded from it (`make_pairing_hash:305-306`),
+verified respected 300/300. If every entry is bye-precluded the field is unpairable —
+`min_possible_opponents == 0` and `:360-366` bails to disaster mode (verified 120/120).
+
+---
+
+### 5.6b RETRACTED — "why randomness barely matters"
+
+> The section that stood here argued that randomness enters the powermatched engine
+> only marginally and can be ignored. **That claim is wrong and is withdrawn.** It was
+> written against `pair_powered.mas`, which is not the engine, and it understated the
+> problem even there. The real engine draws an unseeded `int(rand(1000))+1` per entry
+> and sorts on it, and resolves two further ties through Perl hash order — one of them
+> in the MAIN path, not a fallback. Measured, randomness alone costs 1.6 points of
+> rooms-exact and 9.8 points of whole-round-exact on real data.
+>
+> **Superseded by section 5b**, which measures it rather than arguing about it. The
+> text is retracted rather than deleted so that a reader who remembers the old claim
+> knows it was withdrawn, not lost.
+
+### 5.7 Sides in powermatched rounds are deterministic
+
+`pair_powered.mas:773-792`. After matching, sides are walked in **seed order**:
+
+```perl
+foreach my $entry (sort {$entry_seed{$a} <=> $entry_seed{$b}} keys %debates) {
+    unless ($side_due{$entry}) {
+        $side_due{$entry} = ($side_due{$opponent} % 2) + 1;
+        $side_due{$entry} = ($sides++ % 2) + 1 unless $side_due{$entry};
+    }
+    unless ($side_due{$opponent}) {
+        $side_due{$opponent} = ($side_due{$entry} % 2) + 1;
+    }
+}
+```
+
+An entry with a side obligation keeps it; its opponent takes the complement;
+a pair with no obligation on either side falls to the **alternating counter**
+`$sides++ % 2`, not a coin flip. The comment explains why: *"we snake the sides
+so the good teams don't all end up aff and thus wreak havoc on the next round's
+bracket."*
+
+So gov/opp in a powermatched round is fully determined by the pairing plus seed
+order. No randomness. (Contrast preset rounds, §6, where sides genuinely are
+coin-flipped, and elims, §7.5, where they are flipped only when the teams have
+not met.)
+
+### 5.8 Attacking the shuffle: the computation is broken, the observation is not
+
+An earlier draft of this document claimed the shuffle "cannot be cracked" on
+the strength of a bias test. That was the wrong test — an LCG-driven
+Fisher-Yates shuffle is unbiased *and* invertible — and the conclusion was
+drawn too early. The corrected position is below.
+
+#### 5.8.0 The PRNG is drand48, and it is broken
+
+Verified against a real perl (5.34.1, List::Util 1.55), not assumed:
+
+- **`rand` is drand48.** `srand(42)` then three draws gives
+  `0.744525000061007, 0.342701478718908, 0.111085282444161`, reproduced exactly
+  by the 48-bit LCG `x' = (0x5DEECE66D·x + 0xB) mod 2⁴⁸` seeded as
+  `(42 << 16) | 0x330E`.
+- **`List::Util::shuffle` draws from the same stream.** A single `rand()` call
+  before it changes the permutation.
+
+The state is therefore only **48 bits**, while a shuffle of `n` elements leaks
+`log2(n!)` bits — 107 bits at n = 30. The state is massively over-determined by
+a single observation, which makes this a textbook truncated-LCG recovery
+problem, solvable by lattice reduction.
+
+`tools/drand48_recover.py` implements it: invert the permutation to its swap
+indices, express `s_k = A^{k-1}s_1 + C(A^{k-2}+…+1)`, and solve the resulting
+simultaneous Diophantine approximation as a CVP via LLL + Babai. Measured:
+
+| shuffle size | states recovered | time |
+|---|---|---|
+| 16 | 0/12 | — (`log2(16!)` = 44 bits, under-determined) |
+| 20 | 7/12 | 0.12 s |
+| **27** | **12/12** | 0.28 s |
+| 40 | 12/12 | 0.46 s |
+
+The median powermatched bracket in the corpus is **27**. Real Tabroom shuffles
+are exactly at the size where recovery becomes reliable. **Given one observed
+permutation, the stream is fully owned in under a second.**
+
+#### 5.8.1 What is still missing: an observation
+
+Nothing published exposes a raw permutation.
+
+- **Section letters do not leak it.** Panels are created iterating
+  `sort {$a <=> $b} keys %{$final_panref}` (`pair_preset.mas:1829`) — sorted
+  key order, not post-shuffle processing order. This was the most promising
+  channel and it is closed.
+- **The pairing itself is lossy.** The observed rooms are the output of
+  constraint filtering, greedy matching and a swap-improvement phase applied to
+  the shuffled order — a many-to-one function of the draws.
+
+Recovering a permutation from a published pairing is therefore an inversion
+problem over the pairing algorithm itself: search the shuffle orders consistent
+with the observed rooms. It is not obviously infeasible — only 26 draws need
+pinning — but it requires the full port first and the search space is
+unquantified.
+
+#### 5.8.2 And a second barrier behind it: draw accounting
+
+Even with the state recovered at time T, predicting a pairing at time T'
+requires the number of intervening draws, which needs two facts about
+deployment.
+
+**Fact 1 — the stream is quiet inside a request.** A census of every `rand` /
+`shuffle` / `srand` call site in the tree finds essentially all of them in tab
+operations: pairing, judge assignment, breaks, congress/speech ordering,
+fake-data generators. There is no `srand` anywhere, so Perl's internal drand48
+(48-bit LCG, `x' = (0x5DEECE66D·x + 0xB) mod 2⁴⁸`) is auto-seeded once per
+process by `Perl_seed()`.
+
+**Fact 2 — the stream is violently noisy between requests.** The exceptions to
+Fact 1 are ordinary web traffic. `web/funclib/generate_randomstring.mas`
+consumes **one draw per character**, and is called on every login page render
+(`user/login/login.mhtml:34`, `login_block.mas:6`, default `length => 8`), every
+profile and console view at `length => 64`
+(`user/login/profile.mhtml:14`, `console.mhtml:15`), plus password resets,
+account creation and API key generation. Ballot printing shuffles
+(`panel/report/ballot/debate.mas:43`) and the competitor flip tool consumes two
+shuffles per flip (`api/flip_monitor.mhtml:137,150`).
+
+Now the argument:
+
+- **Intra-request recovery is possible but worthless.** `panel_master.mhtml`
+  pairs many events and rounds in a single request, so their draws form one
+  continuous quiet stream. State recovered from event A would constrain event
+  B — but A and B are *published simultaneously*. Anything that constrains the
+  state is released no earlier than the thing it would predict.
+- **Cross-request recovery is not possible.** Between pairing round N and
+  round N+1, the Apache child serving the pairing also serves logins (8 draws),
+  profile views (64 draws) and flips. The number of intervening draws is
+  unbounded and unobservable. Jumping an LCG forward by an unknown amount is
+  cheap, but *testing* a candidate state requires observable output emitted
+  before the target pairing, and there is none.
+
+The obstruction is therefore informational, not cryptographic. The limiting
+resource is observations, not computation — and the computation side is now
+demonstrably free.
+
+One deployment detail sharpens this and was nearly missed: **pairing runs from
+cron, not from a user's browser.** `doc/conf/crontab:27` hits
+`https://www.tabroom.com:8765/api/auto_queue.mhtml` every minute, alongside
+`flip_monitor.mhtml` (`:26`) and `strike_card_process.mhtml` (`:25`) — both of
+which also consume the RNG. Port 8765 is a separate listener whose vhost is not
+in this repo (it lives in the deployment config). If it is a *separate* Apache
+instance, its stream is advanced only by cron jobs, all of whose outputs are
+eventually published — which would make draw accounting a bounded search rather
+than an impossibility. If it shares the main prefork pool
+(`doc/conf/mpm_prefork.conf`: `StartServers 5`, `MaxRequestsPerChild 10000`),
+login salts drown it. **This is the single unresolved fact that decides whether
+forward prediction is reachable**, and it can only be settled by observation
+against production.
+
+#### 5.8.3 Routes still open
+
+Ranked by promise:
+
+1. **`flip_monitor` as a live oracle.** It performs `List::Util::shuffle(1,2)`
+   twice per auto-flipped panel (`api/flip_monitor.mhtml:137,150`) and records
+   `side_auto_chosen` with a `side_chosen_at` timestamp. That is a published,
+   timestamped bitstream from the same RNG that pairs rounds — 1 bit per flip,
+   so ~48 clean consecutive flips would pin the state without needing to invert
+   any pairing. Requires same-process locality; testable live.
+2. **`pair_debate.mas:1296`** — `int(rand(1000))+1` per entry, used as the final
+   sort key at `:1737`. Leaks ~10 bits per entry into observable ordering, but
+   only where every prior tiebreak ties.
+3. **Inverting a preset pairing** to its post-shuffle order (§5.8.1). Highest
+   information content, highest effort, needs the port.
+
+#### 5.8.4 Is it worth it?
+
+Worth stating plainly: every other quantity in this document is already
+deterministic — seeds (§3.1), sides in powermatch (§5.7), breaks and brackets
+(§7), elim sides where teams have met (§7.5). A complete break of the RNG buys
+only the **tie cases** in the powermatch score, plus preset rounds. Until the
+tie rate is measured (§5.6), the value of pursuing routes 1–3 is unknown, and
+that measurement is much cheaper than any of them. **Measure the tie rate
+first.**
+
+### 5.9 Open lead: the speaker-award coinflip
+
+`web/tabbing/results/order_speakers.mas:927` applies the same trick as §3.1 to
+speaker awards, with `$seed = $tourn->start->epoch` (`:17`):
+
+```perl
+my $random_seed = $student * $entry * $seed;
+$total = substr($random_seed, -8, -3);
+```
+
+`$entry` is `$student_data{"entry"}{$student}` (`:414`). **This does not
+verify** — 0.02% against 4,000 published values, and a sweep over the obvious
+variants (`student×E`, `entry×E`, alternate substring offsets) tops out at
+2.76%. The published tags are `Rand` and `Rand -1HL`; the high-low modifier
+implies aggregation across rounds, so the values likely come from a different
+code path than the constant above. Unresolved. Speaker awards do not feed
+pairing, so this is not on the critical path — but the entry-level formula in
+§3.1 was found the same way and is worth 99.98%, so the lead is worth closing
+eventually.
+
+---
+
+---
+
+## 5b. The engine is NONDETERMINISTIC — and the measured ceiling
+
+**The rest of this spec implies the engine is a deterministic function of its inputs.
+It is not.** A perfect port cannot reach 100% against a specific observed round.
+
+### 5b.1 The four sources, all verified at source, all live in production
+
+| site | what it does |
+|---|---|
+| `count_possible_opponents:1296` | `$entry_by_id{$key}{'random'} = int(rand(1000))+1` — **unseeded**, regenerated on every call |
+| `justmakeitwork:1737` | sorts candidates by `possible_opponents`, then **by that random value** |
+| `justmakeitwork:1748` | the inner opponent search sorts by `possible_opponents` with **no secondary key**, so ties fall straight through to `keys(%bracket)` hash order |
+| `setbracket:881`, `:896` | "school with the most teams in this bracket" via strict `>` over unsorted `keys %affschool` / `%negschool`; ties resolve by hash order. **This is the MAIN path, not the fallback** — the only nondeterminism outside `justmakeitwork`, worth 0.6% on real data |
+
+Proof that these are the causes and not something else: pinning `srand` **and**
+`PERL_HASH_SEED`/`PERL_PERTURB_KEYS` takes repeat-run agreement from 85% to **100%**.
+Either one alone is insufficient.
+
+### 5b.2 The measured ceilings — real data, 220 rounds, 8 runs each
+
+Identical inputs, varying only the randomness:
+
+| | rooms-exact | whole-round exact |
+|---|---|---|
+| **overall ceiling** | **98.4%** | **90.2%** |
+| fallback fired | 95.7% | 72.2% |
+| fallback did NOT fire | 99.4% | 97.0% |
+
+The fallback fires at least once in **27.3%** of real rounds.
+
+**No port can exceed these against a specific observed round.** Synthetic fields give
+96.5% / 93.2%; real data is HIGHER on rooms and LOWER on whole-round. Both figures are
+recorded so nobody re-derives one, finds a discrepancy, and thinks something is broken.
+
+### 5b.3 Predicting when the engine goes random — all features observable BEFORE pairing
+
+| feature | bucket | n | fired |
+|---|---|---|---|
+| preclusion density | **>= 0.35** | 16 | **75.0%** |
+| | 0.20-0.35 | 56 | 30.4% |
+| | 0.10-0.20 | 100 | 16.0% |
+| largest-school share | **>= 0.30** | 31 | **61.3%** |
+| | 0.10-0.20 | 72 | 12.5% |
+| field size | 8-16 | 49 | 40.8% |
+| | 36+ | 60 | 18.3% |
+| side-locked | yes | 122 | **36.1%** |
+| | no | 94 | 16.0% |
+
+A crude gate that works: **preclusion density >= 0.35, OR largest-school share >= 0.30,
+OR a small side-locked field.** Firing is driven by the bracket being hard to pair
+cleanly, which is what the code predicts.
+
+### 5b.4 THE GATE RULE: gate WHOLE-ROUND claims, not rooms
+
+Rooms agreement is **96-99% in every bucket, including the worst**. Whole-round modal
+frequency collapses from **97.0% to 72.2%** when the fallback fires.
+
+So suppress **whole-round** predictions on high-preclusion, high-school-concentration
+or small side-locked fields, and leave **room-level** predictions on almost everywhere.
+Anyone reading the flat 98.4% figure alone would build the wrong gate.
+
+### 5b.5 A counter trap — do not recompute the firing rate naively
+
+`$st{jmiw_entered}` counts **entries** to the fallback, and the bracket retry ladder
+re-enters it several times per `pairbracket` call. Dividing the two counters gives a
+spurious "60.5% of brackets". They do not divide. The sound figure is at event level:
+the fallback fires at least once in **27.3%** of real rounds (59/216), against 25% of
+synthetic (30/120) — i.e. it did **not** move between synthetic and real.
+
+The sanity check that catches it: 772 firings spread over 59 events is 13 per event,
+against roughly 6 brackets per event. Impossible, therefore the ratio is wrong.
+
+## 6. Preset prelims — `pair_preset.mas`
+
+Rounds typed `prelim` are *not* powermatched. `pair_preset.mas` (2,144 lines)
+is a randomised multi-pass heuristic, and it is far less predictable than §5.
+
+**Structure.** Up to six passes (`:721` `foreach my $pass (1 .. 6)`). Each pass
+reshuffles (`:725`), sorts by school size descending so the most constrained
+schools place first (`:727-731`), assigns side obligations, greedily matches,
+and then runs a pairwise **swap-improvement phase** over the built panels
+(`:1370-1420`) that tries exchanging entries between two panels whenever it
+lowers a cached clash score. A pass that satisfies every constraint ends the
+search; otherwise the next pass starts from a fresh shuffle.
+
+**`seed_presets` modes** *(event setting)*, which control how known seeds are
+distributed:
+
+| mode | behaviour |
+|---|---|
+| *(unset)* | ignore seeds; avoid school and repeat only |
+| `balance` | renumber seeds 1..n, then equalise the summed opponent seed each entry faces |
+| `all` | every seed level must be met |
+| `inverse` | seeds paired against their inverse; swaps only permitted between panels with identical seed pairs (`:1388-1398`) |
+| `protect` | protect top seeds from each other; same swap restriction |
+
+Under `balance`/`all` the code builds a `need_seed` map — which seed levels an
+entry still has to face — and matching proceeds by satisfying mutual needs
+first, then one-way needs, then "any old neg" (`:1120-1185`). The comments are
+explicit that a failed pass is expected: *"If this is just because
+randomization doomed us, the swapper later will help."*
+
+**Side assignment** (`:835-905`) sorts entries into `due_aff`, `due_neg` and
+`due_whatever` by comparing their running `affs` and `negs` counts. Entries
+balanced on both are assigned by an actual coin flip, `my $flip = rand(100) % 2`
+(`:841`), suppressed if anyone already has a hard obligation. A second flip at
+`:566` breaks the symmetric case where both teams have identical aff/neg
+counts.
+
+**Side lock** (`:334-360`) — odd-numbered presets look *forward* to the next
+prelim; even-numbered presets lock against the previous round.
+`sidelock_against` values `NONE` and `RANDOM` both disable side constraints
+(`:52-54`).
+
+**NSDA districts** — presets are permitted only for rounds 1–2 when not
+running a round robin; a preset attempt on round 3+ is force-converted to
+`highlow` and the user is redirected (`:30-38`).
+
+**Prediction consequence.** With a fresh shuffle per pass, coin-flipped sides,
+and a swap phase whose result depends on hash iteration order, preset rounds
+carry very little signal beyond the hard constraints (no same school, no
+rematch, side balance, bye eligibility). Under the agreed acceptance rule,
+**preset rounds are expected to fail gating and be suppressed.** That is the
+correct outcome, not a defect.
+
+---
+
+## 7. Breaks and elimination brackets — `break_debate.mhtml`
+
+`web/tabbing/break/break_debate.mhtml` (823 lines) both selects the field and
+builds the bracket. It takes a `start` and `end` seed (`:85-86`), so the break
+size is an operator decision, not a derived one.
+
+### 7.1 Seeding into the first elim
+
+Entries are ordered by `order_entries.mas` (§3) and taken by place from
+`start` to `end`. Each gets a `Tab::Result` row in a result set tagged
+`bracket` with `rank = place = seed` (`:362-368`).
+
+**Do not read the break field off the published `bracket` set.** It is not the
+field that was broken, for two independent reasons:
+
+- it **accumulates rows across every elim round**, because elim-to-elim
+  advancement inherits `panel.bracket` (§7.3) and writes a fresh row — the same
+  entry recurs at different ranks;
+- it is **missing rows outright**. Event 87132 has 8 teams in its first elim and
+  its `bracket` set never mentions seed 1 or seed 3 at all.
+
+Deduplicating it yields a field that is too small in 754 of 830 events (6 where
+the truth is 8, 13 where it is 16, 5 where it is 8).
+
+**Use the distinct entries appearing in the first elim round**, byes included —
+they sit in one-ballot sections. This is a hard observable and is not subject to
+the provenance ceiling above. It was validated against the power-of-two
+invariant in §7.2: with `B` the next power of two ≥ `N`, the first elim holds
+exactly `N − B/2` two-team rooms and `B − N` byes, i.e. `B/2` sections. That
+holds for **1169 of 1201 events (97.3%)**.
+
+The alternative "union of all elim rounds" is wrong: on the 64 events where the
+two definitions disagree, first-elim satisfies the invariant 64/64 and the union
+only 10/64, because the union absorbs consolation and double-elim brackets.
+
+**The 32 events (2.8%) that fail the invariant have correct fields anyway.** The
+failure is bracket *shape*, not field *membership*: their fields span published
+seeds `1..N` contiguously and include the 1 seed in all 32 cases. What differs is
+that they ran the round without power-of-two byes — a 10-team field as 5 rooms
+rather than 2 rooms plus 6 byes. They are also small and easy, scoring 99.7% of
+teams and 96.9% of fields against 95.2% / 85.3% elsewhere, so including them
+*flatters* an aggregate by roughly +0.1 points on teams and +0.3 on fields. The
+ground truth is sound; only the invariant is narrower than reality.
+
+### 7.2 Bracket construction
+
+The bracket size is rounded **up** to the next power of two (`:810-821`):
+
+```perl
+sub bracket {
+    my $number = shift; my $counter = 1;
+    return unless $number > 1;
+    while ($counter < $number) { $counter = $counter * 2; }
+    return $counter;
+}
+```
+
+Then with `master_seed = target_bracket + 1` (`:353-354`):
+
+```
+opponent(seed) = master_seed − seed
+panel.bracket  = min(seed, opponent_seed)
+```
+
+So a 16-bracket gives 1v16, 2v15, 3v14 … exactly as expected. When the field
+is not a power of two, the seeds whose partner does not exist receive **byes**
+(`:385-390`) — the top seeds, since their complements are the missing low
+seeds. `panel.bracket` is the lower of the two seeds and is the field that
+makes the next round computable.
+
+### 7.3 Elim to elim
+
+> *"Seeding elim to elim is determined by the bracket position from the last
+> elim. If you defeat the 1 seed you become the 1 seed"* — `:244-245`
+
+Winners inherit the `panel.bracket` of the debate they won (`:247-271`), and
+the same `master_seed − seed` rule is applied to the inherited positions.
+Tabroom refuses to advance if any elim panel lacks a bracket number (`:262-268`).
+
+### 7.4 Double elimination
+
+With `double_elimination` *(event setting)* (`:277-305`): entries with zero
+losses go to the winners bracket; entries with exactly one loss go to a losers
+bracket, reseeded as `losers_seed = (num_winners × 2 + 1) − seed` when
+`seed ≤ num_winners`. Once `num_advancers == 2`, everything collapses to a
+final with seeds 1 and 2 (`:320-336`).
+
+### 7.5 Elim sides — `round_elim_dueaff.mas`
+
+`web/funclib/round_elim_dueaff.mas` decides who is aff, and only for
+`elim`/`final`/`runoff` in `debate`/`wsdc` events:
+
+1. `no_side_constraints` or `no_elim_sidelocks` *(settings)* → **no lock**;
+   sides are the teams' to decide (a flip).
+2. `sidelock_elims` *(setting)* → sides stay as already recorded on the panel.
+3. **Default** → look at every prior meeting between these two teams; whoever
+   was **neg more often** gets aff. If the counts tie — including the common
+   case of never having met — the function returns undef and the side is
+   again a flip.
+
+This is the familiar "if you've hit them before you flip sides, otherwise you
+flip a coin" rule, and it is *fully predictable exactly when the two teams met
+in prelims*. Otherwise it is a genuine coin flip and must be reported as 50/50.
+
+---
+
+## 8. Judge assignment — `debate_judge_assign.mhtml`
+
+2,120 lines. Same architecture as pairing: build a score for every
+(judge, panel) pair, then search. Assignment does not change *who debates
+whom*, so it does not affect §5–§7 — with one exception, `autobye_nojudge`
+(§5.3), where judge supply creates byes and therefore does change the pairing.
+
+### 8.1 Hard exclusions
+
+Built before scoring: school conflicts (`:481`), region and diocesan-region
+conflicts (`:488-498`), and the `strike` table (`:514-549`) covering types
+`conflict`, `entry`, school-, region- and dioregion-wide strikes, and
+event-level `no_event` bars. Repeat judging is **disallowed by default** —
+`allow_repeat_judging` *(setting)* opts back in (`:1014`), with related knobs
+`allow_repeat_elims` (`:995`), `disallow_repeat_drop` (`:1005`) and
+`allow_repeat_prelim_side` (`:1016`).
+
+### 8.2 The score (`:1185-1352`)
+
+Lower is better. Accumulated per entry in the panel, then per judge:
+
+| term | weight | condition |
+|---|---|---|
+| entry strike | `1e8` | `entry_strike{judge}{entry}` |
+| judge barred from event | `1e8` | `no_event` |
+| region constrain | `5e6` | `region_constrain` *(setting)*, judge region == entry region |
+| NCFL dioregion | `5e6` | `ncfl` |
+| pref above `max_pref` | `5e5` | MJP rating exceeds cap |
+| "avoid" with ordinal prefs | `5e5` | `prefs eq 'ordinals'` |
+| "avoid" entry | `5e4` | always |
+| region avoid | `100` / `10` | `region_avoid` *(setting)*, region / area |
+| MJP rating | `rating × preference` | preference weight *(category setting)* |
+| **mutuality** | `abs(rating_a − rating_b) × mutuality × caring_quota` | the two teams' ratings for this judge |
+| online/in-person mismatch | `mjp_meatspace` | `online_hybrid` *(setting)* |
+| judge's round count so far | `× 0.1` | load balancing |
+| tab ratings | `± rating × preference` | `tab_ratings`, optionally inverted |
+
+**Mutuality is the difference between the two teams' preference ratings for
+the same judge** — the core of MJP. `preference` weights *how good* the judge
+is for both; `mutuality` weights *how equally* they rate them.
+
+`bracket_score` and `seed_score` multiply the whole score for high-bracket and
+high-seed panels (`:1345-1352`), which is how good judges are steered to the
+top of the bracket. Conversely, `bracket_dont_cannot_clear` marks panels that
+cannot break; those get `caring_quota = 0.01` and MJP weight `× 0.1`
+(`:1192-1196`, `:1315-1321`) — prefs are near-ignored for teams who are
+mathematically eliminated. This is disabled in round 1 (`:1195`).
+
+### 8.3 The search (`:1358-1996`)
+
+Thirty iterations (three if prefs are off, `:1356-1361`). Each builds a full
+assignment and then performs swaps to improve it; the attempt with the lowest
+total is kept (`:1994-1995`). Multi-judge panels and multi-flight rounds are
+linked so a judge's flight is consistent.
+
+Because the search is iterative with a randomised component and keeps only a
+best-of-30, **judge assignment is materially less reproducible than
+powermatched pairing.** It should be gated separately and, on current
+evidence, is unlikely to clear an exact-match bar.
+
+---
+
+## 9. Rooms
+
+Room assignment (`web/panel/round/rooms.mhtml`, `web/funclib/clean_rooms.mas`,
+`web/panel/room/assign.mhtml`) has **not been traced** for this document. It
+does not affect who debates whom or who judges, so it is out of the critical
+path for all three simulation goals. Recorded here as a known gap rather than
+silently omitted.
+
+---
+
+## 10. What is predictable, and what is not
+
+| output | determinism | notes |
+|---|---|---|
+| seeds from results | **exact** | §3, including the coinflip at 99.981% |
+| break field given a break size | **exact** | seeds `start`..`end` |
+| break size itself | inferable | count of pre-created elim rounds; verify live |
+| elim bracket from seeds | **exact** | `master_seed − seed`, §7.2 |
+| elim advancement | **exact** | inherits `panel.bracket`, §7.3 |
+| elim sides | exact **iff** the teams met before | otherwise a true flip, §7.5 |
+| powermatched pairing | high, ties aside | §5; tie rate still to be measured |
+| powermatched sides | **exact** | §5.7, alternating counter in seed order |
+| preset pairing | low | §6; expected to fail gating |
+| judge assignment | low | §8; best-of-30 iterative search |
+
+The headline: **goals 2 and 3 (seeding, breaks, brackets) are essentially
+deterministic and exactly reproducible.** Goal 1 (next-round pairings) is
+deterministic for powermatched rounds up to exact ties, and genuinely
+uncertain for presets. This is a much better position than the folklore
+suggests, and it is entirely because the pairing score — not the shuffle — is
+what decides the room.
+
+---
+
+## 11. Implementation and validation notes
+
+**Two unknowns that must be inferred**, because the public dump strips
+settings: every item marked *(setting)* above, and the break size. The
+practical approach is to fit them per tournament from observed history — for
+example, `pullup_method` and `powermatch` are identifiable from which pullups
+actually occurred in past rounds of the same event — and to fall back to
+Tabroom's defaults (`pullup_method = SOP`, `powermatch = SOP`) which the source
+itself assumes when unset (`pair_debate.mas:47-52`).
+
+**Port order.** `order_entries.mas` (seeding) first — everything depends on
+`entry_position`. Then `make_pairing_hash.mas`, then the `pair_powered.mas`
+scorer. Breaks and brackets are small once seeding is right.
+
+**Reproduce the greedy order exactly.** §5.5 is first-fit with no backtracking
+and can strand a late entry. A global minimum-weight matching would be
+"better" and would be wrong.
+
+**Quantise like Perl does.** The position sorts compare `int(100 × value)`
+(`pair_powered.mas:296-312`); comparing floats will produce different tie
+structure and therefore different pairings.
+
+**Validation corpus.** 806 cached tournament dumps, 2,780 debate events,
+137,177 real pairings, 112,363 of them in-bracket.
+
+## 11b. Tag grammar and scope, confirmed from source
+
+A published `ResultKey.tag` is assembled at `order_entries.mas:1246-1550` and
+copied verbatim into the result set. The grammar is:
+
+```
+base + result + count + highlow + child + multiplier
+```
+
+- **base** — from the `when(name)` block: `Win` winloss, `Pts` points,
+  `OSd` opp_seed, `OpW` opp_wins, `OPt` opp_points, `OpB` opp_ballots,
+  `Bal` ballots, `Rk` ranks, `Rnds` rounds, `Rand` coinflip, `Z1` judgevar,
+  `Z2` judgevar2, `H2H` headtohead, `Sd` seed, `Loss` losses,
+  `Spoke` num_ballots. **`Rk` is ranks, not rounds.**
+- **count (scope)** — `Fn` final, `Em` elim, `Pm` prelim, `Lst` previous,
+  `R<n>` specific, and **no suffix at all for `all`**. So a bare `Win` or `Pts`
+  scopes to every round up to the current one, elims included.
+- **multiplier** — ` x<M>` when the tiebreak multiplier is not 1, which is where
+  `OpW x5` comes from.
+- A tier holding several tiebreaks joins them with `+`, and the special case at
+  `:1547` rewrites `Sd+OSd` wholesale to `SOP`.
+
+### `P`-prefixed tags are PRELIM SCOPE — settled, was previously wrong here
+
+This section used to say `P`-prefixed tags were "not produced by this codebase
+at all" and that the prelim-scope reading was an unconfirmed inference. **That
+was wrong, and it had a cost**: the ground-truth rig refused every `P`-prefixed
+tag on this section's authority, which blocked it from precisely the events most
+in need of value-level truth.
+
+The `description` published beside each tag settles it. Verbatim from the corpus:
+
+| tag | published description |
+|---|---|
+| `PPts` | ` Points dropping 1 best & worst in Prelim rounds` / ` Points in Prelim rounds` |
+| `PWin` | `Wins in Prelim rounds` |
+| `POSd` | `Opponents' average seed in Prelim rounds` |
+| `PRand` | `Random in Prelim rounds` |
+| `PZ1` | `ZScore1: Judge Points Variance in Prelim rounds` |
+| `PBal` | `Ballot Total in Prelim rounds` |
+| `PH2H` | `Head to Head Ballots in Prelim rounds` |
+| `PRk` | `Ranks dropping 1 best & worst in Prelim rounds` |
+
+Every one reads "in Prelim rounds". Not one says chair or Parliamentarian. And
+`order_entries.mas` contains **no chair-points tiebreak at all** — the only chair
+variants anywhere in the file are `chair_ranks` and `non_chair_ranks`, so
+`PPts` cannot be a chair variant, because nothing exists that could emit it.
+
+So these are ordinary prelim-scoped tiebreaks: same computation as the unscoped
+base, restricted to prelim rounds. Load and compute them as such.
+
+> **RULE: resolve a tag by its DESCRIPTION, never by its prefix or spelling.**
+> Tag strings are ambiguous; descriptions are not.
+
+**The `PRk` collision is why the rule is needed, and it would fool anyone
+reading letters.** `order_entries.mas:1337-1340` genuinely *can* emit `PRk` —
+for `chair_ranks`, with the long description "Parliamentarian rank". So the
+string is authentically ambiguous. But **every observed `PRk` in this corpus is
+the other generator**, described "Ranks ... in Prelim rounds". Two distinct code
+paths produce one tag string, and the one the spelling suggests is not the one
+that occurs. The same trap caught `Rd`, which spells like "rounds" and is
+published as `Random in Prelims`.
+
+A consumer that refuses unrecognised tags should therefore assert on the
+**description**, not the prefix — so a genuine chair-variant `PRk`, if one ever
+appears, still hard-stops instead of being silently computed as prelim ranks.
+
+**The port's behaviour was already right for the wrong reason.** `tabsim.py`
+mapped these onto the unscoped computation while a comment asserted they were
+chair-only variants. Because the port replays prelims and nothing else, the
+mapping is correct for prelim scope, so no metric moves and **nothing should be
+"fixed" to match the corrected comment.** The comment has been corrected; the
+code has not been touched.
+
+### The opponent family ignores round scope entirely
+
+`opp_wins`, `opp_ballots`, `opp_points`, `opp_ranks`, `opp_seed`, `headtohead`
+and `seed` never reference the tiebreak's `@rounds`. They walk
+`$entries{"panels"}{$entry}` filtered only by `roundname <= $this_round_name`.
+**So `OSd` and `OSdPm` compute identical values.** For those seven, `count` acts
+only as an on/off switch via the empty-`round_ids` guard at `:1615`.
+
+### Why an opponent can vanish from the denominator
+
+`$panels{$panel}{"entries"}` is appended to only at `:399-404`, and only when the
+row has a **non-null `score.id`** — `score` is LEFT JOINed, so a ballot with zero
+score rows never puts its entry in the list. The guard is also keyed
+`{entry}{ROUND}`, not `{entry}{panel}`, so an entry occupying two panels in one
+round appears only in the first. Nothing ever removes an entry from this list:
+dropped, DQ'd and non-advancing opponents all still count, though their
+`$entries{"seed"}` may be undef and so contribute 0 to the numerator while still
+incrementing the denominator.
+
+That last point is arithmetically confirmed by the failing case: a published
+`OSd` of exactly **24.50** with integer seeds requires an even denominator, so
+the count cannot be 5. It is 4.
+
+**Implementing the score-row rule directly made things worse** (79.6% -> 64.4%),
+because the public dump's `scores` array carries only `winloss` and `point`,
+whereas the DB rows include `rfd`, `comments` and others — and `:340-350`
+explicitly *bypasses* the tag filter for forfeit and bye ballots. "No scores in
+the dump" is therefore not equivalent to "no score rows in the database", and the
+rule is not reconstructible from public data.
+
+## 12a. Ground truth: running Tabroom's own engine
+
+`order_entries.mas` now runs outside Apache against a controlled database, so
+rules can be OBSERVED rather than inferred. Five obstacles, each solved:
+
+1. the autohandler needs Apache's `$r` - disabled via `autohandler_name => ''`;
+2. `Tab::*` ORM classes are not autoloaded - glob-loaded as `handler.pl` does;
+3. `Tab::DBI` builds its DSN from `$Tab::dbname` **at load time**, so
+   `Tab::General` must be loaded FIRST;
+4. the bundled schema is ~960 columns behind the code - reconciled by parsing
+   every `->columns(All|Essential|Others|TEMP => qw/.../)` declaration;
+5. `Math::Round`, `POSIX`, `DateTime` etc. must be preloaded.
+
+**A NULL `multiplier` zeroes every tiebreak**, since `$tier_total += $total *
+$multiplier`. Any tournament with an unset multiplier produces all-zero seeds.
+
+### What ground truth settled
+
+Sweeping `highlow` on a 5-round LD record totalling 195:
+
+| setting | value | dropped |
+|---|---|---|
+| `highlow=3` best only | 166 | 29 |
+| `highlow=4` worst only | 168 | 27 |
+| `highlow=1` or `2` | 139 | 56 = 29 + 27 |
+
+`-1HL` drops both. And a dropped value of 29 against a ~39 round average proves
+**the pool is per-JUDGE, not per-round** - settling a question the corpus race
+had answered wrongly, because a compensating bug (missing maverick inflation on
+the per-judge candidates) made round totals look better.
+
+Two defects found and fixed this way:
+- **`Rand` publishes at /100** (`digits=2`): 1615 -> 16.15. Ordering is
+  scale-invariant so it never surfaced in any metric, but it was wrong.
+- **Maverick imputation must inflate the per-judge drop candidates too**
+  (`:2367-2371`), not just the round total.
+
+After both, the port reproduces Tabroom **exactly - 0 of 20 values differ**
+across all five tiebreaks and all four entries, with identical final places.
+
+### Validated on a hard case
+
+Repeated on a 39-entry parliamentary event: **7 rounds, 4 byes, 133 multi-judge
+sections, two speakers per team** - everything the LD case could not exercise.
+
+**0 of 195 values differ. 39 of 39 places exact.**
+
+`WinPm`, `PtsPm`, `PtsPm -1HL`, `OSdPm` and `RandPm` all reproduce Tabroom
+bit-for-bit, including bye imputation, multi-judge drop pools and opponent
+seeds. The first run of this case showed 3 wins errors and all 39 opp-seeds
+wrong; both were a fault in the LOADER (it hardcoded `panel.bye = 0` instead of
+carrying the dump's flag), not in the port - Tabroom was being fed different
+data than the port was reading. Worth recording as a caution: a ground-truth rig
+is only as good as the fidelity of its data transfer.
+
+### Settings sweep: which settings actually matter
+
+With the rig, a setting's influence can be measured instead of assumed. Sweeping
+the 39-entry parli event and hashing the resulting tier values:
+
+| setting | effect on output |
+|---|---|
+| `mavericks` = double / own_average / average / nothing | **none - byte-identical to baseline** |
+| `max_entry` = 1 / 2 / 3 | **none** |
+| `team_points` = 1 | changes values |
+
+`mavericks` and `max_entry` are inert here because the maverick block only fires
+when an entry is short-handed for a round (`round_count < max_score_count`,
+`:2350`), and this event has none. Across the corpus only **46 of 295** fitted
+events contain a short-handed entry - so on the other 85% the fitter was
+choosing a maverick mode from pure noise. It is now pinned to `None` unless a
+short-handed entry exists.
+
+`team_points` is implemented and fitted (it wins on 7 of 295 events) but rescales
+by a near-constant factor, and ordering is scale-invariant, so it moves no
+seeds. A clean negative worth recording rather than re-testing.
+
+Fitted settings across 295 events: `(None, total)` 243, `(double, total)` 32,
+`(None, whole)` 13, `(None, total, team_points)` 7.
+
+### What this proves, and what it does not
+
+The seeding algorithm as implemented here is **correct**. Every remaining error
+in the corpus measurement is therefore one of two things, neither of which is an
+algorithm defect:
+
+1. **settings inference** - the public dump strips `mavericks`, `highlow*`,
+   `chair`, `multiplier` and the rest, so they are fitted rather than read;
+2. **withheld data** - the 17.2% of rounds whose scores never reach a public
+   download at all.
+
+That reframes the corpus figure. 82.1% is not "the algorithm is 82% right"; it
+is "the algorithm is right, and the inputs are recoverable 82% of the time".
+The corpus moved 81.6% -> 82.1%, and complete-export events 86.1% -> 86.7%.
+
+**Caveat worth keeping:** the corpus metric conflates algorithm correctness with
+per-event settings inference. Ground truth separates them. A change can be
+provably correct and still move the corpus number down, which is exactly what
+happened before the maverick-inflation fix landed.
+
+### 12a-i. Validating a CONDITIONAL: count branch executions, not outcomes
+
+**Rule: any rig validation of a conditional MUST instrument and report how many
+times the risky branch actually executed. A validation whose guarded path never
+ran is vacuous, and its output is indistinguishable from a passing test.**
+
+"The guard held" and "the guard never triggered" both produce zero violations.
+Only an execution count separates them.
+
+Worked example (GOAL 1B, the `pair_preset.mas` side-obligation rule). The claim
+under test was that the cross-side swaps at `:1450` and `:1504` cannot move a
+side-CONSTRAINED entry off its due side. The first rig run reported **0
+violations across 7,840 slots** — which looked like a clean pass and was not.
+Instrumenting the branch showed **0 gate passes**: the guarded path had never
+executed once. The cause was in the harness, not the engine. The synthetic
+fixture left `@due_aff` shorter than `@due_neg`, so `:1054` pushed *every*
+`@due_whatever` entry into `@due_aff` (measured `waff=1424, wneg=0`), and the
+gate `unless ($due{$aff1}==1 || $due{$neg2}==2)` requires unconstrained entries
+on BOTH ends to be satisfiable. It never could be.
+
+After rebalancing the fixture so unconstrained entries reach both lists
+(`waff=1208, wneg=1208`) and thickening prior history so the swap phase had
+work to do: gate `:1450` passes 19x, `:1504` 9x, a cross-swap is APPLIED 18x —
+and violations are still 0. Same conclusion, now actually tested.
+
+Checklist for a conditional validation:
+1. Emit a counter for each guarded branch entered, and for each time the guarded
+   action is applied.
+2. Report those counts alongside the violation count. A report without them is
+   not evidence.
+3. If a count is zero, the fixture is wrong — fix the fixture, do not report
+   the pass.
+4. Ask specifically: *what property of my fixture could make this branch
+   unreachable?* Degenerate list lengths, uniform inputs, and all-constrained
+   populations are the usual culprits.
+
+This is the same failure mode as a bias test that cannot detect the effect it
+is cited against — the null result is real but uninformative. It has now cost
+this project time twice.
+
+### 12a-ii. Improving a metric by shrinking what it measures
+
+**Rule: any change that alters WHICH cases are scored must report the
+denominator alongside the rate, and must be checked size-matched (or matched on
+whatever covariate drives difficulty) before the improvement is believed.**
+
+This project has now hit the same bug three times in three disguises:
+
+1. `goals.py` scored `hit/len(pairs)`, so any change leaving entries UNPAIRED
+   shrank its own denominator and inflated the percentage.
+2. The same shape again via `len(ents)//2`.
+3. A proposed EXCLUSION rule (the `nsda_district` same-result detector). It
+   selected rounds by a statistic confounded with FIELD SIZE — flag rate 19.4%
+   at 8-15 entries falling monotonically to 2.6% at 40-47. Excluding on it would
+   have removed the SMALLEST rounds, which are the hardest for any model, so
+   rooms-exact would have RISEN through pure selection and read as a real gain.
+
+Cases 1 and 2 shrink the denominator directly. Case 3 shrinks it by composition
+— subtler, because the code looks like principled filtering rather than a
+counting error. All three make the number go up without the model improving.
+
+Diagnostics that catch it:
+- Report `numerator/denominator`, never a bare rate. A moving denominator is
+  visible immediately and invisible otherwise.
+- Before accepting any filter, compare the kept and dropped populations on the
+  covariates that drive difficulty. Here: field size (median 17 dropped vs 24
+  kept) was decisive.
+- Re-run the comparison MATCHED on that covariate. The `nsda_district` gap of
+  12.88% vs 41.36% collapsed under size-matching and REVERSED SIGN in the 16-23
+  band (47.50% flagged vs 24.75% unflagged), which no engine-difference story
+  can explain.
+- Be most suspicious when a filter improves the headline. A correct filter
+  usually costs accuracy, because it removes cases the model was getting right
+  by luck as well as cases it was getting wrong.
+
+The same confound also invalidates CAUSAL claims, not just filters: the
+round-3+ preset stratum was initially attributed to side obligations going live
+(`:861-869`), but size-matched, round 2 and round 3+ are indistinguishable
+(11.65% vs 11.17% at 16-31 entries; 5.58% vs 7.64% at 32-63). The driver is
+field size. Match before attributing.
+
+**Two figures from goal 1's instance, for the record.** The `len(ents)//2` variant was
+subtle because `ents = [x for x in actual if x in st.entries]` and `st.entries` is
+*also* engine output, so engine changes moved the denominator and the `len(ents) < 6`
+guard could drop a WHOLE ROUND. The identical numerator printed as **116712, 116653 and
+the true 116753** depending on engine state. The fix: compute the denominator BEFORE the
+engine state exists, so it cannot depend on it even by accident. Corrected figure
+**48115 / 116753 = 41.2%** — and note the headline barely moved, which is the point. A
+good measurement fix removes a way of being wrong without changing the story.
+
+
+**Two further instances, both landing after the section above was written.**
+
+4. **goal 1's own unmatched firing-strata split.** They reported likely-firing brackets
+   at 49.50% against 39.86% for the rest, with a mechanism attached. Then 503 of 1042
+   LIKELY rounds turned out to sit in a single field-size band: the effect was
+   composition. Size-matched, it largely vanishes. Recorded because they walked into it
+   ONE MESSAGE AFTER naming the failure mode — which is the strongest available argument
+   that this rule is needed rather than obvious.
+5. **goal 2's opponent-pool restriction.** Restricting opponents to those carrying a
+   score row leaves some entries with NO opponents. Scored on its own restricted 42,549
+   it reads 71.4%; on the correct fixed 44,027 it reads 69.1%. They took 69.1%. Per
+   `order_entries.mas:3549`, `$count == 0` leaves `$total` at 0, so those entries score
+   0 rather than vanishing. Without that guard the reported gain would have been ~6
+   points instead of the real 3.7.
+
+Five instances now, two of them caught before publication.
+
+### 12a-iii. A hypothesis rejected by measurement is only as good as the INSTRUMENT that rejected it
+
+The worked example is a note that sat in this document as settled. "Restricting opponents
+to those with score rows" was recorded as tested and rejected at -15 points
+(79.6% -> 64.4%), and put on the do-not-redo list.
+
+**That measurement was confounded.** The opponent pool it ran against included dropped
+entries, while `order_entries` ranks only `entry.active = 1`. A dropped opponent has no
+seed — undef, summing as 0 — while `$count++` still fires at `:3536-3546`. Fixing only
+the HARNESS, with no engine change at all, moved OSdPm from an apparent 49.0% to 58.4%.
+Under the corrected pool the restriction **wins**: 69.1% against 65.4%, and it is worth
++899 GOAL 1 rooms and +1.57 valseed2.
+
+> **RULE.** Every "tested and rejected" note in this document must carry the INSTRUMENT
+> and DATE it was rejected under, so a stale negative can be told from a sound one. A
+> negative result is a claim about your measuring apparatus as much as about the
+> hypothesis, and apparatus improves.
+
+Note the shape: this is the mirror image of 12a-ii. There, a bad instrument made a
+change look GOOD. Here it made a good change look BAD. Both are instrument failures and
+neither is visible from the number alone.
+
+#### Reading a rejected hypothesis: state the instrument
+
+**Two instruments in this port are known to have been broken while in use.** Both
+silently *understated* accuracy, so both produced false negatives:
+
+| instrument bug | what it did | affects |
+|---|---|---|
+| **the opponent pool** | seeded over every entry ever seen in a prelim; `order_entries.mas` ranks only `entry.active = 1`, so a dropped opponent has no seed — undef, summing as 0 — while `$count++` still fires (`:3536-3546`) | `OSd`, `OpW`, `OpB`, `OPt`, `SOP`, anything scored through them |
+| **full-precision comparison** | published values are **truncated, not rounded**, and `digits` is a per-tier *maximum*, so one tiebreak publishes at 2 decimals in one event and 0 in another; comparing at full precision scores CORRECT values wrong | every published-value check |
+
+So an instrument note names two settings: `pool` = `all-entries` (broken) or
+`active` (correct — filtered to the published `seed` result set), and
+`opponents` = `all` (broken) or `score-row` (correct, per `:399-404`).
+
+**The audit.** Every rejected hypothesis carrying a figure was triaged after both
+bugs were fixed, asking only whether either bug *could* have produced that
+result, and the survivors re-run:
+
+| rejected hypothesis | instrument | outcome |
+|---|---|---|
+| opponents restricted to those with a score row | `pool=all-entries` | **FLIPPED — now accepted**, 69.1% vs 65.4% |
+| `OSd` seed basis (3 candidates) | `pool=all-entries`, `opponents=all` | re-audited, **confirmed**, margin widened 4.0 → 15.7 pts |
+| seed vector ranking style (3 candidates) | `pool=all-entries`, `opponents=all` | re-audited, **confirmed**, every alternative lost by more |
+| bye credit cancelled by a winning ballot in the panel | `pool=active`, pre-opponent-fix | re-audited, **confirmed**, 968 vs 977 break fields |
+| `ignore_results` / early result-set cutoff | win counts — touches neither bug | sound by triage, not re-run |
+| `highlow_threshold`, chair-only filtering, `mavericks` on events with no short-handed entry | points/wins, and a live-rig proof | sound by triage, not re-run |
+
+Four re-tested, one flipped — **and the one that flipped was the only one whose
+SUBJECT was the opponent set.** The blast radius of an instrument bug is the set
+of hypotheses about the thing the instrument got wrong, not everything it ever
+measured. That is why triage is the right procedure and "re-run every negative"
+is not.
+
+### 12a-iv. Rewriting a section requires a line-level deletion audit
+
+A rewrite of section 5 in this document was reported as "old text discarded, not
+preserved". That was a claim about content the author had not enumerated — and it
+silently destroyed 303 non-blank lines including section 5.8, the drand48 lattice work
+and the `flip_monitor` observation channel, which is the only known observation channel
+onto the RNG and the single most valuable open lead in the document.
+
+> **RULE.** Any section rewrite reports a LINE-LEVEL DELETION AUDIT before it is
+> promoted: for every source copy, how many non-blank lines are absent from the result,
+> grouped by the section they came from, with each group explicitly attributed to a
+> deliberate supersession. Zero unaccounted lines, or it does not ship.
+
+Three hand-merges lost work in a single session. Unlike code, a document has no test
+that fails — the loss is silent and permanent. Two further traps found while doing it:
+a classifier whose categories did not sum to the raw total (report numerator AND
+denominator — 12a-ii applies to audits too), and a write that printed success without
+landing (re-read from disk and assert on markers before claiming a file changed).
+
+
+## 12b. Ground truth from a live schema
+
+`doc/sql/current-schema.sql` loads cleanly into MariaDB 11 (108 tables), and it
+settles several things that were previously inference:
+
+- **`tiebreak`** carries exactly the fields this document assumes:
+  `chair enum('all','chair','nonchair')`, `highlow`, `highlow_count`,
+  `highlow_threshold`, `highlow_target`, `multiplier`,
+  `result enum('win','loss','split')`, `count`, `count_round`, `child`,
+  `priority`.
+- **`round.post_primary` and `round.post_secondary`** exist exactly as
+  `download_data.mhtml:1694-1733` uses them, confirming the export-withholding
+  mechanism as the cause of the incomplete-export events.
+- **`ballot.chair` is `tinyint(1) NOT NULL DEFAULT 0`** - never null in the
+  database. Its absence from a dump means 0, not unknown, so chair filtering is
+  fully reconstructible after all.
+- **`score.tag varchar(15)`** with no enum constraint, consistent with the
+  `rfd`/`comments`/`strike` rows that never reach a public download.
+
+Status: MariaDB with this schema is running (container `tabdb`, port 3399, on
+the a6000 box, which has Docker 29.1.3 and Perl 5.38). The remaining work to
+reach exact ground truth is to build the mason-docker image, point it at the
+legacy checkout with a `General.pm`, insert synthetic tournaments, and diff
+`order_entries.mas` output against this port. That is the one approach that
+could close the reachable gap without further inference.
+
+## 12. Current state of the port
+
+`npdl_elo/tabsim.py`. Measured, not projected.
+
+**Seeding**, validated against the seed result sets Tabroom itself published —
+the only ground truth available for the intermediate rounds pairing needs
+(612 events, 30,406 entries):
+
+| metric | result |
+|---|---|
+| entries placed in the correct seed slot | 82.1% |
+| events seeded perfectly end to end | 61.4% |
+| top seed correct | 93.6% |
+| adjacent-pair inversions | 6.2% |
+
+**The single most important number in this document:** split by whether the
+public export actually contains the data Tabroom seeded on —
+
+| export status | entries correct | events perfect |
+|---|---|---|
+| **complete** (1,130 events) | **86.7%** | **65.8%** |
+| incomplete (180 events) | 46.2% | 33.9% |
+
+`web/api/download_data.mhtml:1686-1733` strips score rows from public downloads
+on four separate conditions. Two of them are severe:
+
+```perl
+# Public downloads get zero results that aren't published
+if ($json_tourn->{"public"} && $round_primary < 3) { next; }
+# Public downloads for win/loss only get only that.
+if ($json_tourn->{"public"} && $round_secondary < 3 && $score_tag ne "winloss") { next; }
+```
+
+A round below publication level 3 exports **no scores at all**; a round below
+*secondary* level 3 exports **winloss only, with speaker points stripped**.
+Measured across the corpus: of 3,480 prelim rounds, **301 are winloss-only and
+298 have no scores at all — 17.2% incomplete**, affecting 21% of debate events.
+
+For those events the port imputes an average for a round whose real points
+Tabroom used. That is not a defect that can be fixed: the numbers that decided
+those seeds are not in the data at any level of effort. 46.2% on them is close
+to the information limit, and it drags the headline figure down by roughly five
+points.
+
+(Measured over 1,310 events / 64,802 entries — every debate event with a
+published seed set and at least six placed entries. An earlier, narrower
+612-event slice reads 79.6%; the difference is the event set, not a regression.)
+
+Now implemented: `winloss`, `points` with `-1HL`/`-2HL` drops, `opp_seed`,
+`opp_wins`, `opp_ballots`, `opp_points`, `ballots`, `coinflip`, `judgevar`,
+`judgevar2`, `seed`, `rounds`, `losses`, `num_ballots`, `headtohead`, and the
+`P`-prefixed aliases. Events using an H2H tag score 84.3% of entries.
+
+By format: policy 85.4%, public forum 82.5%, LD 81.2%, parli 78.6%. Parli
+restricted to tiebreak sets using only implemented tags: **86.9% of entries,
+65.3% of events perfect**.
+
+**Per-value accuracy** matters more than the per-entry figure, because one
+wrong value shifts every seed after it. Measured truncation-aware (Tabroom
+truncates published values to `digits` decimals, so a tolerance comparison
+mis-scores them):
+
+| tiebreak | value accuracy |
+|---|---|
+| `RandPm` / `Rand` | **100%** |
+| `WinPm` | 96.6% |
+| `PtsPm` | 96.0% |
+| `PtsPm -2HL` | 95.9% |
+| `PtsPm -1HL` | 95.5% |
+| `OSd` (mean of opponents' seeds) | 73.5% |
+
+`OSd` is the outlier, but it is not structurally broken: solving for the
+denominator that reproduces each published value shows **88% are a plain mean
+over exactly the opponent count this port computes**. Its error is inherited
+and amplified - the inner ranking it depends on needs every prior value right.
+
+By format: public forum 78.0%, policy 76.7%, parli 75.1%, LD 74.3%. Parli
+restricted to tiebreak sets using only implemented tags: **86.1% of entries,
+61.3% of events perfect** (248 events).
+
+**The ceiling is known.** Ordering Tabroom's *own published values* under this
+code's priority and direction logic scores **95.5% of entries and 81.5% of
+events perfect** (449 events). So the ordering layer is essentially right, and
+the entire gap to that ceiling is bad *values*.
+
+**The ordering layer is now confirmed against the source, not inferred:**
+
+- *Sort* (`:3704-3712`): tiers are walked in **reverse** priority order with
+  stable sorts, which is mathematically identical to a lexicographic sort by
+  ascending priority. Matches this port.
+- *Tiers*: `%tb_tiers` is keyed by `$tb->priority` and `push`es, so several
+  tiebreaks *can* share a tier and be summed. Checked across 480 published seed
+  sets: **this never happens** - every tiebreak has its own priority.
+- *Directions* (`:1198-1243`): an explicit table. `winloss`, `points`,
+  `ballots`, `opp_wins` are high-better; `opp_seed`, `coinflip`, `ranks`,
+  `losses` are low-better. All six directions used here match it.
+- *Places* (`:3983-3993`): competition ranking with gaps - 1, 1, 3, 4, 4, 4, 7.
+  Ordering compares raw `tbs`; place assignment compares
+  `nearest(1, tbs) / 100`, which is why published ties (`-T`) exist at all
+  despite a unique-per-entry coinflip being in almost every set. Real ties are
+  rare: 123 `-T` in 21,034 places.
+- *Accumulation* (`:1625`, `:3629`): `$total` resets per tiebreak;
+  `$tier_total += $total * multiplier` sums within a tier. Each tiebreak
+  carries its own round scope via `round_ids`.
+
+Per-tiebreak, measured as *does my ordering match the published ordering for
+this event*:
+
+| tiebreak | agreement | status |
+|---|---|---|
+| `RandPm` (coinflip) | **100.0%** | exact, §3.1 |
+| `WinPm` | 97.8% | good |
+| `OpWPm` | 60.3% | mean not sum; residual unexplained |
+| `PtsPm` | 52.3% | **unresolved — the blocking defect** |
+| `PtsPm -1HL` | 38.8% | inherits the `PtsPm` defect |
+| `OSdPm` | 4.3% | **wrong** — definition and/or direction |
+
+**Pairing**, replayed over 1,425 powermatched rounds / 36,460 rooms: exact room
+reproduction **15.4%**. That number is bounded by seeding, not by the pairing
+logic — a room can only be right if both entries' positions are right, and
+positions are only 59% right.
+
+### `PtsPm`: what is established
+
+Each rule below was verified against published values, not inferred:
+
+- **The total is the raw sum of every point score** — no averaging over judges
+  or speakers (`$total += $round_score`, :2557). Published `PtsPm` equals this
+  at a median ratio of 1.000.
+- **Byes and forfeits draw the entry's own average.** Verified exactly: entry
+  5587142, four scored rounds summing 106.75 plus an imputed 26.69 gives
+  133.44, x2 = 266.88 against a published 266.90.
+- **The high-low drop is over whole round totals.** Raced against per-judge and
+  per-debater pools across 248 events: round totals fit **227 (91.5%)**,
+  per-judge 8, per-debater 4. All three coincide wherever a round has one
+  judge, which is most of them.
+- **Mavericks are corrected per a stripped `mavericks` event setting**, four
+  modes. Fitted per event: 87% `None`, 13% `double`. Applying any single mode
+  universally fixes half the events and breaks the other half.
+- **Bye rounding varies by event.** Some round the whole imputed block; others
+  round the average to a whole point first (mean 29.33 imputes exactly 29.00,
+  26.75 -> 27.00, 28.60 -> 29.00). Fitted per event; neither wins everywhere.
+
+- **`P`-prefixed tags are chair-only variants** (`chair_ranks` publishes as
+  `PRk`, "Parliamentarian rank"). The public dump sets `chair` on only 87 of
+  81,658 ballots, so the filter is not reconstructible - but nearly every panel
+  is single-judge, where chair-filtered equals unfiltered. Measured equivalent
+  for `PRand` 100%, `PWin` 87.5%, `PPts` 82.5% of events, so they are
+  implemented as aliases of their base computation.
+- **`Z1`/`Z2` are judge-variance z-scores** (`judgevar`/`judgevar2`), with
+  inputs from `judge_points_average.mas`: per-judge mean and *sample* stddev
+  over every point score with `value > 2` across the whole judge CATEGORY (not
+  the event), plus a category-wide mean/stddev that excludes elim and final
+  rounds. The published value is additionally scaled by
+  `this_round_sequence * max_entry`, which is constant across entries and so
+  cannot affect ordering.
+- **A tag may carry its multiplier** as a suffix (`OpW x5`), from
+  `$tier_desc .= " x".$multiplier`.
+- **The drop pool is per-judge-per-round in the source** (`:2514` pushes
+  `$judge_points{$round}{$judge}`), equal to the round total only on
+  single-judge panels. Implemented both ways and measured: whole-round totals
+  score **79.6%** against **77.9%** for per-judge, because this port does not
+  propagate maverick inflation into the per-judge values the way the source
+  does. Round totals ship; the discrepancy is real and unresolved.
+- **The high-low drop pools are built INDEPENDENTLY and may overlap**
+  (`:2515-2553`). With 4 rounds and `-2HL`, `@drop_best` = the top two and
+  `@drop_worst` = the bottom two together remove everything, and
+  `$total = 0 if $total < 0` clamps. Guarding on `len(pool) > 2*drop` instead
+  keeps the entire total and diverges completely on exactly those entries.
+  Fixing this took `PtsPm -2HL` from **28.7% to 83.5%** ordering accuracy and
+  events-perfect from 58.0% to 61.3%.
+- **A win requires strictly more winning than losing ballots, counting only
+  ballots with `forfeit = 0 AND bye = 0` on both sides** (`entry_wins.mas:188-204`).
+- **Round scope follows the tag suffix.** `Pm` means prelim scope, and that is
+  correct 99.4% of the time for `WinPm` and 99.9% for `PWin`. Bare tags
+  (`Win`, `Pts`) use a different scope and fit neither prelim-only (71.9%) nor
+  all-rounds (65.5%) cleanly - unresolved, but rare (906 values against 11,057).
+- **Byes draw the entry's own average, not a maximum speaker point.** Both
+  rules are implemented and fitted per event; across 375 fitted events the
+  own-average rule wins 358, whole-point rounding 16, and a fixed 30 exactly 1.
+  308 of those events contain entries with a missing round, so the comparison
+  is meaningful.
+- **The entry list of a result set is built only from entries competing in the
+  round it was generated for** (`:357-362`): `elsif ($round_id == $this_round_id)`.
+  Anyone who dropped earlier is absent, so their `tb_wins`/`seed` are undef and
+  contribute 0 while still incrementing an opponent-mean denominator.
+- **`ignore_results` rounds are excluded at the SQL level** (`:315-320`), so
+  they contribute no panels, no scores and no opponents at all.
+- **Tested and REJECTED — restricting opponents to those with scores.**
+  `:400-403` only pushes an entry into `$panels{$panel}{"entries"}` when it has
+  at least one score, which reads as though a scoreless opponent should vanish
+  from opp_seed's denominator. Implementing that costs 15 points
+  (79.6% -> 64.4%), so something else must repopulate that list. Recorded
+  because the source genuinely reads the other way.
+- **The result set is "standings as of round N" (`$this_round_name`), not
+  necessarily the last prelim** — but fitting that cutoff per event was tested
+  end to end and every event fitted back to its full round count, scoring
+  slightly WORSE than not fitting (81.48% vs 81.62%). Rejected.
+- **A `chair`-filtered tiebreak has no tag suffix at all.** `entry_wins.mas`
+  applies `winner.chair = 1` when the tiebreak sets it, but `:1457-1483` emits
+  nothing to distinguish it, so a plain `WinPm` may silently be chair-only and
+  the public dump sets `chair` on 87 of 81,658 ballots. This is a second
+  quantity that is **not reconstructible from public data**, and it is a
+  candidate cause for part of the residual 3.4% wins error.
+- **`ignore_results` rounds and an early result-set cutoff were both tested and
+  rejected** as explanations for the residual wins error: excluding one round
+  fixes 2 events of 385, and fitting the cutoff round fixes 2 of 385. The
+  residual (36 events) is unexplained. *(Instrument per 12a-iii: win counts
+  only, which touch neither the opponent pool nor published-value precision —
+  sound by triage, not re-run. Independently reconfirmed on the full corpus:
+  excluding one round repairs 5 of 162 failing events.)*
+- **`highlow_threshold` is implemented but disabled.** The gate exists in
+  `points_total`, but fitting it against a single published `-1HL` tag
+  overfits and cost more than it gained (78.48% -> 78.27%), so it stays unset.
+  *(Instrument per 12a-iii: points, which use no opponent data — sound by
+  triage.)*
+- **The seed that feeds `opp_seed` is not the final seed.** This was the single
+  largest defect. `order_entries.mas:1160-1173` obtains it from a recursive
+  `order_entries` call with `seed_skip = 1`. That inner run makes no further
+  recursive call, so its own `opp_seed` evaluates to 0 for every entry, and
+  `next if $opp_seed_done && $seed_skip` (`:1190`) then skips **every tier after
+  it**. The effective inner ranking is therefore only the tiebreaks *strictly
+  before* `opp_seed` - for a set like `WinPm -> OSdPm -> RandPm -> Ballots`
+  that is **wins alone**, leaving large tie blocks that competition ranking
+  spreads out. Using the full tiebreak set produces a completely different seed
+  vector. Fixing this moved parli from 75.8% to **84.7%** and overall from
+  69.3% to **75.2%**.
+- **A bye is credited the round's full ballot complement** for the `ballots`
+  tiebreak (`:1745-1762`): `$bye += $max_score_count{"winloss"}{$this_round}`,
+  not one ballot. Worth a further +1.4% on parli and +1.8% on top-seed accuracy.
+- **A win is strictly more winning than losing ballots**, with `forfeit` and
+  `bye` ballots excluded from both counts (`entry_wins.mas:184-204`); byes are
+  credited separately and only where no `winloss` score exists.
+- **There are two imputation paths, not one** (`:2474-2508`). `$bye` covers
+  flagged byes and forfeits; `$averages` covers any round in the tiebreak's
+  scope where the entry has *no scores at all* - a round they simply did not
+  compete in. Both draw the entry's own average. Implementing the second lifted
+  parli from 73.0% to **75.8%** and overall from 66.7% to **69.3%**.
+- **`max_score_count`** (`:711-737`) counts scores per (round, tag, entry)
+  across all that entry's ballots and filters `score.value > 0`; zero-valued
+  points must not be counted when detecting a short-handed entry.
+
+With all of that, **78.6% of events** have a self-consistent `PtsPm` and
+**74.2%** a self-consistent `-1HL`. The remaining ~25% are not explained by any
+combination tried, and that residual is the whole of the remaining error.
+`order_entries.mas:2177-2615` still has untraced logic around `%student_points`,
+`$tourn_total / $tourn_count`, `$averages` and `tb_highlow_threshold`.
+
+### `OSd` is the dominant defect — seed basis closed, opponent set fixed
+
+*Status: `OSdPm` now reproduces 62.1% of published values (107 events exact),
+up from an apparent 49.0%. Part of that gap was a measurement bug and part a
+real fix; both are documented below. It remains the largest known defect.*
+
+An earlier draft claimed `OSd` needed no fix because its error was "downstream
+of seeding". **That was wrong.** Segmenting parli events by tiebreak-set
+composition isolates it:
+
+| parli tiebreak set | entries correct | events perfect |
+|---|---|---|
+| points, **no** opp-seed | **75.9%** | **58.5%** |
+| points + opp-seed | 60.8% | 32.0% |
+| **no points**, opp-seed | **39.4%** | **4.3%** |
+
+Sets without an opp-seed tiebreak do far better than sets with one. `OSd`, not
+`PtsPm`, is what is holding parli back.
+
+What is established: the shape is `mean of opponents' seeds` over every prior
+panel (`order_entries.mas:3524-3554`), and on many events it reproduces
+published values *exactly* — 25.25, 16.80, 29.80, 30.20, 34.00, 40.00, 10.60,
+17.00, 21.25, 26.40, 17.60 all matched to the cent against mean-of-published-
+places.
+
+**The seed basis is CLOSED — it is not the defect.** This was the standing open
+lead, and it is now ruled out as a *class*, not merely unconfirmed. Measured
+over all 44,027 published `OSd`/`OSdPm`/`POSd` values in the corpus, holding the
+formula fixed and varying only the seed vector fed to it:
+
+| seed basis for `OSd` | first measured | **re-audited** |
+|---|---|---|
+| **inner ranking, tiebreaks before `OSd` (what the port does)** | 57.6% | **71.4%** |
+| the port's own full final place | 36.6% | 47.1% |
+| **PUBLISHED final place — an oracle, not available in production** | 53.6% | 55.7% |
+
+*Instrument (per 12a-iii): first measured under `pool=all-entries`,
+`opponents=all`, both later found broken. **Re-audited** under `pool=active`,
+`opponents=score-row`. Conclusion unchanged and the margin widened from 4.0 to
+15.7 points. Note: "oracle" here means the computation was **fed the published
+places as an input** — it is a Python experiment, not a run of Tabroom's Perl.*
+
+The argument is the third row. Handing the computation the *real* published
+final place still underperforms what the port already does. So no better seed
+vector exists to be found: the residual cannot be a seed-basis problem, because
+the best possible seed basis is already beaten. The earlier per-round table
+(66.0% for "final end-of-prelims place") measured a different, narrower parli
+subset and should not be read as pointing anywhere.
+
+The ranking style was varied too, and competition ranking wins by a wide margin:
+
+| ranking style of the seed vector | first measured | **re-audited** |
+|---|---|---|
+| **competition rank (current)** | **57.6%** | **71.4%** |
+| ordinal, no ties | 36.5% | 47.2% |
+| dense rank | 25.1% | 32.6% |
+
+*Instrument: as above. Conclusion unchanged; every alternative lost by MORE
+after the correction, not less. Deduplicating opponents was also tested and lost
+narrowly (57.4% on the original instrument).*
+
+Four further eliminations, from source rather than from fitting:
+
+- The port's inner ranking genuinely matches `order_entries.mas:1137-1173`.
+  `$seed_skipper` is 1 for the normal prelim call, so the recursive call runs
+  with `seed_skip=1`; `next if $opp_seed_done && $seed_skip` (`:1189`) then drops
+  every tier after `opp_seed`; and `opp_seed` is itself inert inside that call
+  because `$entries{"seed"}` is unpopulated there. There is no discrepancy to
+  exploit.
+- `$needs{"seed"}++ if ... eq "opp_seed"` (`:779`) means the seed vector *is*
+  computed for opp-seed-only tiebreak sets, so those sets are not a special case.
+- The round scope is already right: the corpus contains only
+  prelim/highlow/highhigh/elim/final/runoff, so "not elim, runoff or final"
+  (`entry_wins.mas:52-62`) is exactly the port's prelim set.
+- **Tier grouping is not the explanation.** `%tb_tiers` groups by `priority`
+  (`:258`), and two tiebreaks sharing a priority publish as a single `A+B` tag
+  (`:1246`). The corpus contains **zero** tags containing `+`. Every published
+  tier is one tiebreak, so `tier_string` cannot be grouping anything differently
+  from the flat `result_keys` order.
+
+### The opponent set — resolved, and a rejected hypothesis that was confounded
+
+The seed basis being closed, the remaining freedom is the *opponent set*, and
+that is where the defect was.
+
+**First, locate it.** Our value is `S/n` over an entry's opponents. If the
+rescaled published value `P` satisfies `S/P = n`, the count agrees and the seed
+values are wrong; if `S/P` is a different integer, the count is wrong. Solved
+across 43,936 entries: of the mismatches only 135 implied a count different from
+ours, 3,562 implied exactly ours, and 12,535 admitted no integer solution.
+**The count was right and the values were wrong**, with our mean running high by
+0.2–0.4 of a seed. (A shallower inner ranking was the obvious way to produce the
+extra ties that would explain a high mean; it was swept and is far worse at
+every depth — 0.9% / 26.6% / 44.0% against the full depth. Dead.)
+
+**A measurement error that inflated the defect.** `order_entries.mas` ranks only
+`entry.active = 1` entries, so an opponent who dropped has no
+`$entries{"seed"}` — undef, summing as 0 — while `$count++` still fires
+(`:3536-3546`). Seeding over every entry ever seen in a prelim gives those a
+real nonzero seed and biases every opponent-family tiebreak upward. Any
+validation harness must filter the pool to the published `seed` set. Doing so
+moved `OSdPm` from an apparent 49.0% to **58.4%** with no engine change at all:
+part of the "dominant defect" was the instrument.
+
+**The find.** `order_entries.mas:399-404` pushes an entry into
+`$panels{$panel}{"entries"}` only `if ($score_id)`, so a co-competitor with no
+score row is not an opponent. This port previously recorded that restriction as
+tested and wrong (79.6% → 64.4%) — **that measurement was confounded by the pool
+bug above.** Re-measured under the correct pool it wins, 69.1% against 65.4%.
+
+Two cautions attach to that number. It must be scored on a **fixed
+denominator**: restricting the opponent set leaves some entries with none, and
+letting those vanish flatters the restriction to 71.4% on its own shrunken
+denominator against the honest 69.1%. Per `:3549`, `$count == 0` leaves `$total`
+at 0, so such an entry scores 0 rather than dropping out.
+
+Applied, this moved `OSdPm` to **62.1%** of values and 107 events perfect
+(from 61), `OpWPm` to **92.2%** (149 events, from 112), end-of-prelim seeding to
+**87.07%** of entries, and powermatched room reproduction to **18.2%**.
+
+`OSd` is still the largest known defect at 62.1%. But the general lesson is
+worth more than the number: **a hypothesis rejected by measurement is only as
+good as the instrument that rejected it.** This one sat in the code as a settled
+negative with a specific figure attached, and the figure was produced under a
+bug. Any "tested and rejected" note in this port that predates the active-pool
+fix should be re-run before it is trusted.
+
+**Seeds are competition-ranked, not dense.** `order_entries.mas:3983-3993`:
+
+```perl
+if ($tier_string eq $last_string) { $delayed_count++; }
+else { $count++; $count += $delayed_count; $delayed_count = 0; }
+$entries{"seed"}{$entry} = $count;
+```
+
+Tied entries share a place and the next distinct entry skips the whole tied
+block — 1, 1, 3, 4, 4, 4, 7. This is now implemented, but it barely moves the
+result (73.2% -> 73.3% on clean parli sets) because `RandPm` appears in nearly
+every set and is unique per entry, so computed orderings almost never tie.
+
+**This was proposed as the open lead, and it is now closed.** The reasoning was
+that Tabroom's published places *do* contain ties (`3-T`), which looks impossible
+if `tier_string` included a unique-per-entry coinflip — so `%tb_tiers` must group
+or exclude tiebreaks differently from the flat published `result_keys` order.
+
+It does not. `%tb_tiers` is keyed on `priority` (`:258`), and two tiebreaks
+sharing a priority concatenate into one tag with a `+` separator (`:1246`).
+Sweeping every published tiebreak set in the corpus finds **zero** tags
+containing `+`: every published tier is exactly one tiebreak, and the flat
+`result_keys` order is the true tier structure. So this explains neither the
+`OSd` residual nor the `PtsPm` gap, and the published ties must arise elsewhere —
+most plausibly from entries whose coinflip tier was never reached because they
+were already separated, or from places written by a different code path than the
+one that writes tiebreak values.
+
+Two independent lines now point at that last possibility — see the next section:
+the published `seed` result set can disagree with the order the engine actually
+used, so published *places* are not a clean oracle for published *values*.
+
+### The provenance ceiling: published results are a snapshot, not a replay
+
+Some seeding error is unreachable no matter how good the model gets, because the
+published result set does not always describe the ballots that are published
+beside it. Three independent observations, from three different directions:
+
+1. **Wins that no rule can produce.** Event 271855, entry 5568158: six clean
+   single-judge prelim panels, three of them carrying `winloss = 1`, and a
+   published win count of **2**. No path through `entry_wins.mas` yields 2 from
+   those ballots. Corpus-wide, wins reproduce at 94.9% with errors running
+   overwhelmingly one way (ours too low), and excluding one round per event —
+   the `ignore_results` hypothesis — repairs only 5 of 162 failing events.
+2. **One-team cascades.** 64 of 120 failing bracket events become exactly right
+   by moving a single team, and none of those teams tie on any published
+   tiebreak value — so the disagreement is not a tie broken differently.
+3. **The coinflip.** §3.1 already records this: 14 of 14 misses fall in one
+   tournament whose other 907 values matched, consistent with entries edited
+   after the seed was published.
+
+The practical consequences:
+
+- **100% was never available** on any metric scored against the published `seed`
+  set. Treat a residual of a few percent there as provenance, not modelling.
+- Before asking *which tiebreak is wrong*, ask **how many teams must move**. A
+  one-team move with no tied values is provenance; a broad reshuffle is a bug.
+- Metrics scored against *hard observables* are not subject to this. The break
+  field taken from the first elim round (§7.1) is one such observable, which is
+  why it should be preferred over the published `bracket` set — see §7.1.
+
+### Pairing
+
+Replayed over 1,425 powermatched rounds / 36,460 rooms: exact room reproduction
+**14.9%**, bounded by seeding rather than by the pairing logic — a room can only
+be right when both entries' positions are right.
+
+**Not yet good enough to ship.** The per-feature gate suppresses everything at
+this accuracy, which is the correct outcome for now. The one number that is
+finished is the tie rate (§5.6): the pairing layer itself is faithful.
+
