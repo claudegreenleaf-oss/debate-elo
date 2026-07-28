@@ -2350,28 +2350,50 @@ against round i's OWN sides, which the detector never sees:
 
 Two criteria on different data, same answer. No change was made.
 
-**A retracted claim, recorded because the retraction is the finding.** The error
-is one-sided — at truth ≥ 0.70 the detector says LOCKED-when-free **142** times
-against FREE-when-locked **12** — and the obvious reading is that it under-calls
-FREE and there is headroom in a looser threshold. **There is not.** Raising 0.75
-→ 0.90 recovers **4** of the 142 while creating **48** new false-frees, and both
-rooms and held-out accuracy fall. The flip-rate signal does not separate the
-remaining cases at any threshold, so **the conservative bias is correct rather
-than a miscalibration.**
+#### The detector's limit is RECALL, not precision — and that is the whole frame
 
-**Precision, not recall, is what the free calls have.** Among the 367 changed
-rounds: **274 improved, 58 got worse, 35 unchanged; +5271 rooms gained against
-−187 lost.** So the free calls are right about 28:1. Recall is the gap — roughly
-**74%** of genuinely free rounds get called — and the 142 misses are rounds never
-called, not rounds called wrongly. Low recall and low precision have different
-fixes and the threshold is the wrong instrument for recall.
+The detector's error is one-sided: at truth ≥ 0.70 it says LOCKED-when-free
+**142** times against FREE-when-locked **12**. Read carelessly that is alarming,
+because a wrong `side_locked` call destroys a round. Read correctly it is the
+safe failure:
 
-> **Bound on that 74%.** The held-out truth is round i's own flip rate ≥ 0.70 —
-> held out from the detector, but the SAME KIND of statistic, not an independent
-> observable. If some of the 142 are genuinely locked rounds whose flip rate was
-> dragged below 0.70 by byes and absences, the detector is right and the truth
-> proxy is wrong. The uncertainty runs in the flattering direction. Independent
-> validation against real Perl exists and is `oracle`'s to record here.
+- **Precision is high.** Among the 367 rounds it calls FREE: **274 improved, 58
+  got worse, 35 unchanged; +5271 rooms gained against −187 lost** — right about
+  **28:1**. The calls it makes are good calls.
+- **Recall is the gap** — roughly **74%** of genuinely free rounds get called.
+- **The 142 and the 12 are not the same kind of error, and the 142 are not wrong
+  calls at all.** They are rounds the detector never calls, which fall back to
+  the `round % 2` default. Scored against independent force-ON/OFF labels the
+  same asymmetry appears: the LOCKED class is reproduced perfectly and the (very
+  few) FREE labels are missed — the same missed cases, seen through a second
+  instrument.
+
+A recall limit whose calls are right 28:1 is a categorically different and far
+safer situation than a precision failure. It bounds the value left on the table;
+it does not put the rounds already being called at risk.
+
+**And the threshold is the wrong instrument for recall — this was tested, not
+assumed.** The obvious fix is to loosen the threshold so more rounds are called
+FREE. **It does not work.** Raising 0.75 → 0.90 recovers **4** of the 142 while
+creating **48** new false-frees, and both rooms and held-out accuracy fall. The
+flip-rate signal does not separate the remaining cases at any threshold, so **the
+conservative bias is correct rather than a miscalibration.** Recorded because the
+retraction is the finding: the "there is obvious headroom here" reading was
+stated, tested, and withdrawn with numbers.
+
+> **Bound on that 74%, and it runs in the flattering direction.** The held-out
+> truth is round i's own flip rate ≥ 0.70 — held out from the detector, but the
+> SAME KIND of statistic, not an independent observable. If some of the 142 are
+> genuinely locked rounds whose flip rate was dragged below 0.70 by byes and
+> absences, then the detector is right, the truth proxy is wrong, and real recall
+> is BETTER than 74%. Quote it as *"roughly 74%, with the denominator uncertain
+> in the direction that flatters us."*
+>
+> **OPEN, and bounded:** forcing `side_locked` ON/OFF through real Perl on a
+> sample drawn specifically from those 142 disagreements settles which. That is a
+> dozen cases, not a corpus. It is a measurement, not a lever — it can only make
+> the detector look as good or better, and cannot reopen `side_locked` as a
+> source of gain. **`oracle` to record the result here.**
 
 Coverage is **1590/1887 = 84.3%** of even rounds; the rest are an event's first
 even round, which has no prior even round to pool and falls back to `round % 2`.
