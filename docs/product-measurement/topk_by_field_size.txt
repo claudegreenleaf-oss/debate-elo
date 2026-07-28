@@ -1,0 +1,83 @@
+POWERMATCHED rounds scored: 4209   rooms: 233392
+
+1. PER-ROOM TOP-k, PROBABILISTIC layer (gpow), by field-size band
+   band       rooms    k=1 (ch... 250/806 dumps, 1448 rounds
+... 300/806 dumps, 1814 rounds
+... 350/806 dumps, 2170 rounds
+... 400/806 dumps, 2444 rounds
+... 450/806 dumps, 2690 rounds
+... 500/806 dumps, 2992 rounds
+... 550/806 dumps, 3123 rounds
+... 600/806 dumps, 3543 rounds
+... 650/806 dumps, 3699 rounds
+... 700/806 dumps, 3868 rounds
+... 750/806 dumps, 3910 rounds
+... 800/806 dumps, 4180 rounds
+POWERMATCHED rounds scored: 4209   rooms: 233392
+
+1. PER-ROOM TOP-k, PROBABILISTIC layer (gpow), by field-size band
+   band       rooms    k=1 (chance)   k=2 (chance)   k=3 (chance)   k=5 (chance)   k=8 (chance)   k=12(chance)   k=20(chance)
+   6-9          990   45.4%(15.2%)   67.3%(30.4%)   80.4%(45.5%)   95.1%(75.9%)  100.0%(100.0%)  100.0%(100.0%)  100.0%(100.0%)
+   10-13       2990   39.1%( 9.5%)   59.4%(19.0%)   74.1%(28.5%)   89.9%(47.5%)   98.4%(75.9%)  100.0%(100.0%)  100.0%(100.0%)
+   14-17       4412   33.9%( 6.9%)   52.4%(13.9%)   65.2%(20.8%)   80.6%(34.6%)   93.1%(55.4%)   98.9%(83.1%)  100.0%(100.0%)
+   18-23       8870   26.1%( 5.2%)   41.3%(10.3%)   54.4%(15.5%)   72.3%(25.9%)   87.6%(41.4%)   96.5%(62.1%)  100.0%(97.8%)
+   24-31      13604   24.5%( 3.8%)   37.4%( 7.5%)   48.1%(11.3%)   64.9%(18.8%)   80.3%(30.1%)   91.2%(45.1%)   98.8%(75.2%)
+   32-47      28482   20.9%( 2.6%)   30.7%( 5.2%)   39.4%( 7.8%)   53.4%(13.0%)   69.4%(20.7%)   83.2%(31.1%)   94.7%(51.8%)
+   48-63      29592   18.9%( 1.8%)   26.2%( 3.7%)   32.7%( 5.5%)   44.0%( 9.2%)   57.8%(14.8%)   72.1%(22.1%)   88.6%(36.9%)
+   64-95      52308   18.9%( 1.3%)   24.0%( 2.6%)   28.8%( 3.9%)   37.0%( 6.5%)   47.7%(10.4%)   60.1%(15.6%)   78.7%(26.0%)
+   96-127     27976   21.5%( 0.9%)   25.1%( 1.8%)   28.4%( 2.8%)   34.4%( 4.6%)   41.9%( 7.3%)   51.4%(11.0%)   66.8%(18.4%)
+   128+       64168   21.9%( 0.5%)   24.1%( 1.1%)   26.2%( 1.6%)   30.0%( 2.7%)   35.0%( 4.4%)   41.4%( 6.6%)   52.9%(10.9%)
+
+2. HYBRID (engine 1st + probabilistic alternatives) vs PURE probabilistic
+   band       rooms  engine k=1   hyb k=1  hyb k=2  hyb k=3  hyb k=5  hyb k=8  hyb k=12  hyb k=20  | pure k=2
+   6-9          990      48.9%    48.9%    71.7%    81.5%    94.9%   100.0%   100.0%   100.0%  |   67.3%
+   10-13       2990      58.9%    58.9%    73.3%    82.8%    93.3%    98.8%   100.0%   100.0%  |   59.4%
+   14-17       4412      54.8%    54.8%    68.3%    76.6%    86.7%    94.9%    99.2%   100.0%  |   52.4%
+   18-23       8870      53.9%    53.9%    63.4%    70.6%    81.9%    91.6%    97.4%   100.0%  |   41.3%
+   24-31      13604      53.0%    53.0%    61.4%    67.6%    77.6%    87.4%    94.3%    99.1%  |   37.4%
+   32-47      28482      54.7%    54.7%    61.4%    65.8%    73.5%    82.3%    90.3%    97.0%  |   30.7%
+   48-63      29592      48.2%    48.2%    54.2%    57.9%    64.6%    73.0%    82.2%    92.8%  |   26.2%
+   64-95      52308      50.3%    50.3%    55.5%    57.9%    62.5%    68.5%    75.6%    86.7%  |   24.0%
+   96-127     27976      54.1%    54.1%    58.7%    60.2%    63.0%    66.7%    71.4%    79.3%  |   25.1%
+   128+       64168      46.0%    46.0%    52.9%    53.9%    56.1%    59.0%    62.7%    69.2%  |   24.1%
+
+   POOLED (read the bands, not this):
+      k=1: pure 21.53%   hybrid 50.34%
+      k=2: pure 27.87%   hybrid 56.90%
+      k=3: pure 33.38%   hybrid 59.86%
+      k=5: pure 42.37%   hybrid 65.03%
+      k=8: pure 52.58%   hybrid 70.95%
+      k=12: pure 62.86%   hybrid 76.96%
+      k=20: pure 76.12%   hybrid 84.75%
+      engine k=1 (perfect field): 50.34%
+
+3. WHOLE-ROUND: uncertain rooms per round (top-2 within 15%)
+    0  uncertain rooms:   615  cumulative 615/4209 =  14.6%
+    1  uncertain rooms:   900  cumulative 1515/4209 =  36.0%
+    2  uncertain rooms:   857  cumulative 2372/4209 =  56.4%
+    3  uncertain rooms:   688  cumulative 3060/4209 =  72.7%
+    4  uncertain rooms:   472  cumulative 3532/4209 =  83.9%
+    5  uncertain rooms:   314  cumulative 3846/4209 =  91.4%
+    6  uncertain rooms:   158  cumulative 4004/4209 =  95.1%
+    7  uncertain rooms:    98  cumulative 4102/4209 =  97.5%
+    8  uncertain rooms:    53  cumulative 4155/4209 =  98.7%
+    9  uncertain rooms:    27  cumulative 4182/4209 =  99.4%
+   10+ uncertain rooms:    27  cumulative 4209/4209 = 100.0%
+
+   ENGINE WRONG ROOMS per round -- this is what bounds any variant scheme
+    0  wrong rooms:   867  cumulative 867/4209 =  20.6%   <- 1 variants would cover these
+    1  wrong rooms:    31  cumulative 898/4209 =  21.3%   <- 2 variants would cover these
+    2  wrong rooms:   266  cumulative 1164/4209 =  27.7%   <- 4 variants would cover these
+    3  wrong rooms:   215  cumulative 1379/4209 =  32.8%   <- 8 variants would cover these
+    4  wrong rooms:   228  cumulative 1607/4209 =  38.2%   <- 16 variants would cover these
+    5  wrong rooms:   177  cumulative 1784/4209 =  42.4%   <- 32 variants would cover these
+    6  wrong rooms:   171  cumulative 1955/4209 =  46.4%   <- 64 variants would cover these
+    7  wrong rooms:   158  cumulative 2113/4209 =  50.2%   <- >64 variants would cover these
+    8  wrong rooms:   145  cumulative 2258/4209 =  53.6%   <- >64 variants would cover these
+    9  wrong rooms:   144  cumulative 2402/4209 =  57.1%   <- >64 variants would cover these
+   10  wrong rooms:   115  cumulative 2517/4209 =  59.8%   <- >64 variants would cover these
+   11  wrong rooms:    96  cumulative 2613/4209 =  62.1%   <- >64 variants would cover these
+   12+ wrong rooms:  1596  cumulative 4209/4209 = 100.0%   <- >64 variants would cover these
+
+   does the probabilistic 'uncertain' flag LOCATE the engine's errors?
+      engine-wrong rooms flagged uncertain: 5466/57957 =   9.4%   (if low, flipping flagged rooms cannot help)
