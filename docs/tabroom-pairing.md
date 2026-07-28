@@ -143,8 +143,53 @@ raw points, then opponent seed, then the coinflip, then ballot count.
 Values are summed as `tier_total += total × multiplier`
 (`order_entries.mas:3629`) and displayed at `digits` decimal places, which is
 a per-set maximum — hence the same underlying integer appearing as `6.68` in
-one tournament and `519.96` in another. Display is **truncated, not rounded**
-(9.1887 → `9.18`, 7.3755 → `7.37`). Ordering uses the raw integer.
+one tournament and `519.96` in another. Ordering uses the raw integer.
+
+### 3.0 ORDERING USES THE RAW INTEGER — and what that costs if you forget
+
+**This is the single most expensive line in this document to misread.** State
+it operationally, because as a bare sentence it is a fact nobody acts on:
+
+> **NEVER ROUND INSIDE THE ENGINE. ROUND AT COMPARISON TIME ONLY.**
+
+The sequence in the source is:
+
+1. `tier_string()` (`:4057-4069`) builds the sort key from
+   `Math::Round::nearest(1, tbs) / 100` — `tbs` is in centipoints, so this is
+   the **raw integer** at full precision;
+2. places are assigned by comparing consecutive `tier_string`s (`:3983-3993`);
+3. **only then**, at `:3997-4007` and inside the same loop iteration, does
+   `tbs` get divided by 100 and passed through
+   `Math::Round::nearest(1/10**tb_digits)`, in place.
+
+So the number the engine ORDERS on and the number Tabroom PUBLISHES are
+different objects, and the second is a lossy function of the first.
+
+**The worked example, measured.** An agent rounded inside `points_total` to
+make `PtsPm` agree with published values. `PtsPm` went to 100.0% — and
+`OSdPm` **collapsed from 71.4% to 12.6%**, because rounding manufactured ties
+the ordering does not have, and every opponent seed referencing an entry in a
+manufactured tie block moved. A dependent metric caught what the target metric
+rewarded. Keep `OSdPm` in view whenever you touch points.
+
+**Truncation vs rounding is GENERATION-DEPENDENT.** The current generator does
+not truncate: `generate_results.mhtml:339-340` is
+`sprintf("%.2f", $entries->{tbs}{$entry}{$key})` on a value that has already
+been through `nearest()`, so both operations are no-ops and the two are
+indistinguishable — measured at 2270/3301 = 68.77% agreement *identically both
+ways* on fractional values. But on the OLDER (`P`-prefixed) generation the
+published side truncates, consistently, by exactly one hundredth:
+
+```
+POSd   rig 21.67   published 21.66     (raw 21.666…)
+POpW   rig  3.17   published  3.16
+PRand  rig 14.81   published  0.14     (raw 0.1481 — truncated, not 0.15)
+```
+
+The `9.1887 → 9.18` example this section used to cite is **old-generation
+behaviour**, and labelling it as such is the difference between a rule and a
+contradiction. A comparator that applies one rule to both generations scores
+correct values wrong on whichever one it guessed against.
 
 ### 3.1 The coinflip tiebreak is not random — verified
 
@@ -988,6 +1033,70 @@ mapping is correct for prelim scope, so no metric moves and **nothing should be
 "fixed" to match the corrected comment.** The comment has been corrected; the
 code has not been touched.
 
+### THREE description generations — and the tag is wrong about scope in two of them
+
+| generation | tag | published description | what the TAG alone says |
+|---|---|---|---|
+| current | `WinPm` | `Wins in Prelims` | prelim — correct |
+| legacy A | `PWin` | `Wins in Prelim rounds` | unrecognised base |
+| legacy B | `Win` | `Wins in Prelims` | **scope = all — WRONG** |
+
+Legacy B carries **no scope suffix in the tag at all**; the scope exists only in
+the description. **872 of 1260 loadable events have at least one tag whose
+spelling disagrees with its own description about scope.** That is inert while
+only prelim rounds are replayed — prelim scope and all scope then select the
+same rounds — but it is why resolution must never use the suffix, and it is the
+concrete justification for the rule above.
+
+Legacy B also supplies four bases the current source does not emit, each
+confirmed against its published description, never its spelling:
+
+| tag | n | resolves to | description |
+|---|---|---|---|
+| `W` | 12 | `winloss` | `Wins in Prelims` |
+| `OW` | 12 | `opp_wins` | `Opponent Wins in Prelims` |
+| `Rd` | 11 | `coinflip` | `Random in Prelims` — spells like "rounds" |
+| `PtsPm -1L` | 11 | `points`, `highlow = 4` | `dropping 1 worst` — drop the WORST ONLY, not the high-low pair |
+
+`PtsPm -1L` is the one that bites a parser: a regex anchored on `HL$` refuses it.
+
+The **result** suffix sits BETWEEN base and count (`:1447-1455`), not after it,
+so `OpWLPm` parses as opp_wins + result=`loss` + prelim and `OpWSPm` as
+result=`split`. A parser that strips the count suffix first will not find its
+base.
+
+**Independent confirmation of the P-prefix reading, from the engine rather than
+from the descriptions.** Hand `order_entries.mas` a protocol with
+`count = 'prelim'` recovered from an event that published
+`PWin, PPts -1HL, PPts, POSd, PRand`, and its own regenerated
+`tier_description` comes back as **`WinPm, PtsPm -1HL, PtsPm, OSdPm, RandPm`**.
+The engine states the equivalence itself, which is stronger than any reading of
+the published text.
+
+### `Ballots` is NOT a tiebreak — drop it from the protocol
+
+`web/tabbing/publish/generate_results.mhtml:359-367` creates a ResultKey with
+`tag => "Ballots"`, `description => "Unadjusted Raw Scores"`, **`no_sort => 1`**,
+written at `priority => 999`, holding a JSON blob of raw per-round scores:
+
+```
+" \n R1: W 30 29 \n R2: W 29.5 29.5 \n R3: W 28 28 \n R4: W 29 28 \n R5: W 30 30"
+```
+
+It sits on **1260 of 1260** seed result sets in this corpus, always last in id
+order. A consumer that treats every `result_key` on the `seed` set as a tiebreak
+tier therefore carries a phantom `ballots` tier on **every** event. The dump
+exports `no_sort`, so drop on that field — and hard-stop on any *other*
+`no_sort` key, so a new phantom cannot enter silently.
+
+The blast radius is bounded but not zero. The phantom sits last, and on
+1010/1260 protocols it sits behind a coinflip and is inert — but **250/1260 =
+19.8% of protocols contain no coinflip tier at all**, and there it can break
+ties the real protocol leaves to the next stage.
+
+That same blob is also the only surviving source of per-round W/L and speaker
+points on events whose `score` rows were withheld — see §12c.
+
 ### The opponent family ignores round scope entirely
 
 `opp_wins`, `opp_ballots`, `opp_points`, `opp_ranks`, `opp_seed`, `headtohead`
@@ -1327,6 +1436,201 @@ legacy checkout with a `General.pm`, insert synthetic tournaments, and diff
 `order_entries.mas` output against this port. That is the one approach that
 could close the reachable gap without further inference.
 
+## 12c. What a public dump cannot support — measured
+
+A dump can carry a complete, published `seed` result set while the data the
+engine needs to reproduce it is absent. **In every case below the engine
+succeeds and returns well-formed output for every entry. Nothing errors.**
+
+Denominator throughout: **1260** debate events with >= 4 prelim rounds carrying
+sections and a published `seed` result set. Computed from the dump alone, before
+any engine ran, so it cannot move with a result (§12a-ii).
+
+| absent from the dump | events | rate | consequence |
+|---|---|---|---|
+| any `score` row in prelims | 45 | 3.6% | wins AND points are 0 for everyone |
+| `point` score rows | **153** | **12.1%** | every points tier is identically 0 |
+| `schools[].entries[]` roster | 109 | 8.7% | nothing to rank |
+| event settings (all of them) | 1260 | 100% | see `point_increments` below |
+
+Measured independently on the parli corpus by round rather than by event, the
+same phenomenon is stable across seasons: **2023 through 2026, about 24% of
+rounds are stripped every year.** Two measurements of one mechanism —
+`download_data.mhtml:1694-1733` withholding on `round.post_primary` /
+`round.post_secondary` (§12b).
+
+| year | parli events (>=3 prelims) | events with >=1 stripped round | rounds stripped |
+|---|---|---|---|
+| 2019 | 49 | 10.2% | 9.5% |
+| 2021 | 101 | 27.7% | 25.0% |
+| 2023 | 135 | 27.4% | 23.9% |
+| 2024 | 131 | 26.7% | 23.0% |
+| 2025 | 142 | 26.8% | 24.0% |
+| 2026 | 60 | 28.3% | 24.2% |
+| non-parli, all years | | | 17.7% |
+
+**This is a live product constraint, not a 2017-19 curiosity.** It is flat since
+2020. (The NPDL-2017-19 concentration is where the `P`-PREFIXED TAGS cluster,
+which is a different thing and must not be conflated with this.)
+
+### 12c-i. What stripping costs SEEDING, and what is therefore reachable
+
+**Every tiebreak family is ~99% correct where the export is intact and near-zero
+where it is not.** Per (event, key, entry) with a published value:
+
+| family | export intact | export stripped | share of that family's error that is stripping |
+|---|---|---|---|
+| wins | 59202/59812 = **98.98%** | 424/3128 = 13.55% | 82% |
+| points | 135666/139321 = **97.4%** | 76/10579 = 0.7% | 74% |
+
+Points broken out further, 149,900 values, 14,158 errors:
+
+| stratum | correct/total | errors | share |
+|---|---|---|---|
+| full score complement | 118507/120907 = 98.0% | 2,400 | 17% |
+| entry genuinely missing a round | 17159/18414 = 93.2% | 1,255 | 9% |
+| **export stripped** | **76/10579 = 0.7%** | **10,503** | **74%** |
+
+The wins residual is signed the way an information limit is signed and not the
+way a rule error is: `ours − published` runs −1 (699), −2 (709), −3 (745),
+−4 (545), −5 (197). **We undercount by roughly the number of rounds whose
+winloss the export removed.** A rule error does not produce that shape.
+
+**Therefore the reachable seeding ceiling is not the nominal one.** Per-family
+ablation — substitute Tabroom's own published values for one family, leave every
+other tag computed, identical 64,802-entry denominator in every arm. `*` marks
+the arm that withholds substitution on export-stripped events, i.e. the part a
+code change can actually reach:
+
+| arm | valseed2 | Δ |
+|---|---|---|
+| control | 87.39% | — |
+| all tags | 97.93% | +10.54 |
+| **all tags\*** | **92.12%** | **+4.73 — THE REACHABLE CEILING** |
+| `win` / `win*` | 90.00% / 89.46% | +2.61 / **+2.07** |
+| `pts` / `pts*` | 88.76% / 87.85% | +1.37 / **+0.46** |
+| `osd` | 88.35% | +0.96 (not independent — its inputs are wins and points) |
+| `opp` | 87.70% | +0.31 |
+| `bal` | 87.49% | +0.10 |
+| `rand` | 87.39% | **−0.00 — a live negative control** |
+
+`rand` substitutes the coinflip into 1,020 events and moves **zero** entries,
+which is what a sound harness looks like. **No ablation number should ever be
+quoted without its intact-only twin.**
+
+**Wins is the lever, not points** — and the amplification is measurable: wins is
+98.98% correct on intact data, yet its 610 value errors cost ~1,342 seed
+positions, a ratio of **2.2**. That is what being the first tier does.
+
+**On the product slice the numbers are better.** Recent parli — 250 events,
+9,467 entries, tournament year >= 2023, slice defined from the dump alone:
+
+| arm | entries correct | events perfect |
+|---|---|---|
+| control | 8290/9467 = 87.57% | 163/250 |
+| all tags | 9392/9467 = 99.21% | 243/250 |
+| **all tags, export-intact only** | **8963/9467 = 94.68%** | 217/250 |
+
+**+7.11 reachable on recent parli against +4.73 corpus-wide**, and control is
+the same in both (87.57% vs 87.49%) — so parli is not easier, MORE OF ITS GAP
+IS REACHABLE. Split by export status: intact 7,975 entries at **90.81%**,
+stripped 1,492 at **70.24%**. Perfect values take the intact entries to
+**99.25%**, so on the 84% of entries whose export is complete there are **~8.4
+points of engine-addressable headroom**. That is the slice the extension runs
+on and the only slice whose numbers should reach a user.
+
+### 12c-ii. One thing that is unreachable even where the export is intact
+
+`entry_wins.mas:105-107` adds `and winner.chair = 1` when the tiebreak is
+chair-filtered, and `order_entries.mas:1457-1483` emits **nothing** in the tag
+or the description to say so. With no ballot flagged chair — 87 of 81,658
+corpus-wide — the count is 0 for every entry and the whole win tier goes inert.
+Tabroom seeded on that.
+
+Measured: **10 event-keys of 1,199 publish a win column that is `0.00` for every
+entry** while their ballots carry ordinary wins. All `PWin`, all described
+"Wins in Prelim rounds", all with zero chair-flagged ballots. They carry **186
+of the 610 reachable wins errors, 30%.**
+
+The only dump-visible detector is `all win tags start with P` AND `no ballot
+carries chair`. Tested honestly — applied everywhere it fires, not only where
+the answer is known:
+
+| | valseed2 | detector |
+|---|---|---|
+| control | 56630/64802 = 87.39% | fires on 93 events |
+| detector applied | **53221/64802 = 82.13%** | **10 of 93 correct** |
+
+**−5.26 valseed2, precision 10/93.** Per §12a-i the guarded action fired 93
+times, so this is a real negative and not a vacuous pass. **The inert win tier
+is not reconstructible from public data.** It drops reachable wins from +2.07 to
+roughly +1.4, and the total reachable seeding prize to about **2.8 of the 7.6
+pairing points, roughly half of it wins.**
+
+The product consequence is a per-event GATE with a visible reason, not silent
+degradation: the conditions above are all detectable from the dump *as
+conditions*, even where the missing values are not recoverable.
+
+### The worked example, because this is the shape that gets through
+
+tourn_10635 JV Parli runs clean: 55 entries, 55 distinct places, well-formed
+JSON, no error anywhere — and disagrees with the published order on **54.48% of
+pairs**, which is essentially random. Tiers 1-4 (`PWin`, `PPts -1HL`, `PPts`,
+`POSd`) return **0 for all 55 entries** and the ordering falls entirely through
+to the coinflip.
+
+> **A guard that asks "is any value non-zero" does NOT catch this, because the
+> coinflip tier is always non-zero.** The guard has to ask whether every
+> SUBSTANTIVE tier is dead.
+>
+> **And it must not ask whether ANY tier is dead.** A `-1HL` tier is
+> legitimately zero at round 1 — it drops the best and worst of a single score —
+> and `-2HL` stays zero until round 5. Refusing on one dead tier discards real
+> early-round boundaries, which is §12a-ii in reverse: shrinking what is
+> measured to make it look clean.
+
+### `point_increments` — a stripped setting that silently rounds points to integers
+
+`order_entries.mas:1265-1277` sets the points tier's display precision from the
+event setting: `tenths`/`half` -> 1 digit, `fourths` -> 2, **default 0**.
+`:3997-4007` then applies `Math::Round::nearest(1/10**digits)`. With the setting
+stripped, **every points value is rounded to a whole number** — measured, 171.0
+against a published 170.76.
+
+**This cannot move the ordering.** `tier_string` (`:3975`) ranks on the raw 100x
+integer and the normalisation runs afterwards. It is a value-comparison artifact
+only. But any comparison of computed values against published ones must get it
+right: supplying `fourths` took three points tiers of one event from ~27% to
+**72/72 = 100.00%** each, and corpus-wide the `points` name from 34.96%.
+
+Across all points values, 90.3% are exact under `fourths` (digits = 2) and 4.9%
+need digits = 1 — and which one an event used is recoverable from the precision
+of its own published column, so the setting is inferable even though it is
+stripped.
+
+> A consumer that wants ORDERING truth should read
+> `$entries{"tiebreak"}{$key}{$entry}`, which `:4009-4013` rounds to `.01`
+> **unconditionally**, rather than `$entries{"tbs"}`, whose precision depends on
+> a setting no dump carries.
+
+### Provenance is MEASURABLE PER EVENT by sweeping the round boundary
+
+The provenance ceiling is usually stated as an irreducible gap. Part of it is
+not: a published `seed` set is generated at some moment, and which round that
+was can often be recovered.
+
+Win-count agreement against published is **bimodal, not gradual**. Across 37
+events: **28/37 are exact on every entry (1690/1690 = 100.00%)** and the other 9
+average 107/353 = 30.31%. Almost nothing in between, so a pooled 87.96% is
+meaningless.
+
+The diagnostic case is tourn_21287 Parliamentary: it matches **41/42 at the
+round-5 boundary and 22/42 at round 6.** Its published `seed` set was generated
+as of round 5 while the dump carries 6 prelims. Sweeping the boundary and taking
+the best-matching round identifies when a set was really generated, instead of
+assuming the last one — which converts part of the provenance ceiling from an
+unknown into a measurement.
+
 ## 12. Current state of the port
 
 `npdl_elo/tabsim.py`. Measured, not projected.
@@ -1440,9 +1744,50 @@ this event*:
 | `RandPm` (coinflip) | **100.0%** | exact, §3.1 |
 | `WinPm` | 97.8% | good |
 | `OpWPm` | 60.3% | mean not sum; residual unexplained |
-| `PtsPm` | 52.3% | **unresolved — the blocking defect** |
-| `PtsPm -1HL` | 38.8% | inherits the `PtsPm` defect |
-| `OSdPm` | 4.3% | **wrong** — definition and/or direction |
+| `PtsPm` | 52.3% | ~~unresolved — the blocking defect~~ **RETRACTED, see below** |
+| `PtsPm -1HL` | 38.8% | ~~inherits the `PtsPm` defect~~ **RETRACTED** |
+| `OSdPm` | 4.3% | ~~**wrong** — definition and/or direction~~ **RETRACTED** |
+
+> **THE THREE STRUCK ROWS WERE PRODUCED BY BROKEN INSTRUMENTS, NOT BY THE
+> ENGINE.** Do not restate them. Two separate defects, both of the §12a-iii
+> shape, both of which made a working component look broken:
+>
+> 1. **The comparator modelled the published number as TRUNCATED.**
+>    `order_entries.mas:3997-4007` divides `tbs` by 100 and applies
+>    `Math::Round::nearest(1/10**tb_digits)` — a **round**. Truncation
+>    mis-scores a correct value at a rate that depends on how many decimals the
+>    value carries, and decimal count is driven by whether imputation fired. So
+>    the instrument was *correlated with the variable being stratified on*,
+>    which does not merely add noise — **it inverts the conclusion.** That is
+>    how iteration 12 came to report the error as concentrated in the plain path
+>    when it is concentrated in imputation and export stripping.
+> 2. **Every harness that scored `opp_seed` fed it the WRONG SEED VECTOR.**
+>    `tbval.py:61` and `oracle_cmp.py:56` both take `seed_order()`'s return
+>    value — the **final place** map — and pass it back in as `seeds`. The
+>    engine consumes the **`seed_skip`** ranking (`:1160-1173`). `seed_order`
+>    itself uses the right one internally, so this was measurement-only and no
+>    engine change follows from it. Corpus-wide on an identical denominator:
+>
+>    | tag | INNER `seed_skip` (correct) | FINAL place (what was measured) |
+>    |---|---|---|
+>    | `OSdPm` | 26059/31949 = **81.6%** | 19163/31949 = 60.0% |
+>    | `OSd` | 6661/9268 = **71.9%** | 1969/9268 = 21.2% |
+>    | `POSd` | 1219/2810 = **43.4%** | 1046/2810 = 37.2% |
+>
+> Against real Perl at intermediate round boundaries, with the display model
+> corrected and the inner vector used, the port is **exact on every tiebreak
+> the value oracle covers — 30,051 of 30,051 entry-tier values** across 24
+> round boundaries in 5 events: `WinPm`, `PtsPm`, `PtsPm -1HL`, `PtsPm -2HL`,
+> `RandPm`, `Bal`, `OpWPm`, `OSdPm`. The port's inner `seed_skip` vector is
+> **210/210 = 100.0%** exact, read out of the oracle at the round-1 boundary
+> where each entry has exactly one opponent so `OSd` *is* that opponent's inner
+> seed.
+>
+> Bounds, because this is 5 events: the oracle's points tiers resolve only to
+> ±0.5 (the rig never loaded `point_increments`, so `tb_digits` is 0 and every
+> points value is rounded to a whole number), the sample is PF and LD with one
+> protocol shape, and it contains no `PPts` and no `team_points`. This is not a
+> corpus claim. The corpus claims are in §12c.
 
 **Pairing**, replayed over 1,425 powermatched rounds / 36,460 rooms: exact room
 reproduction **15.4%**. That number is bounded by seeding, not by the pairing
@@ -1515,12 +1860,18 @@ Each rule below was verified against published values, not inferred:
   contribute 0 while still incrementing an opponent-mean denominator.
 - **`ignore_results` rounds are excluded at the SQL level** (`:315-320`), so
   they contribute no panels, no scores and no opponents at all.
-- **Tested and REJECTED — restricting opponents to those with scores.**
-  `:400-403` only pushes an entry into `$panels{$panel}{"entries"}` when it has
-  at least one score, which reads as though a scoreless opponent should vanish
-  from opp_seed's denominator. Implementing that costs 15 points
-  (79.6% -> 64.4%), so something else must repopulate that list. Recorded
-  because the source genuinely reads the other way.
+- ~~**Tested and REJECTED — restricting opponents to those with scores.**~~
+  **STALE — THIS NEGATIVE HAS BEEN OVERTURNED AND THE BULLET IS RETAINED ONLY
+  AS A WORKED EXAMPLE OF §12a-iii.** The original text read: *"`:400-403` only
+  pushes an entry into `$panels{$panel}{"entries"}` when it has at least one
+  score, which reads as though a scoreless opponent should vanish from
+  opp_seed's denominator. Implementing that costs 15 points (79.6% -> 64.4%),
+  so something else must repopulate that list."* The −15 points was an
+  artefact of an opponent pool seeded over every entry ever seen in a prelim
+  rather than only the `entry.active = 1` entries `order_entries.mas` ranks.
+  Under the corrected pool the restriction **wins**, 69.1% against 65.4%, and
+  it is worth +899 rooms and +1.57 valseed2. It is implemented. See §12a-iii,
+  where this is the headline case.
 - **The result set is "standings as of round N" (`$this_round_name`), not
   necessarily the last prelim** — but fitting that cutoff per event was tested
   end to end and every event fitted back to its full round count, scoring
