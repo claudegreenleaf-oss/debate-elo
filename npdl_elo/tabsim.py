@@ -46,6 +46,16 @@ pair_core_bail_cases = [0]
 #   [entries in a (SOP,seed) tie, entries sorted, brackets with >=1 such tie,
 #    brackets]
 pair_core_sort_ties = [0, 0, 0, 0]
+# side_locked detector. `no_side_constraints` and `sidelock_against` are event /
+# round settings, stripped from every public dump, and both override the
+# `round->name % 2` default at pair_debate.mas:79 -- so side lock is NOT
+# readable and has to be inferred from prior rounds' side behaviour.
+_SL_OFF = bool(_os.environ.get("SL_OFF"))
+_SL_THRESH = float(_os.environ.get("SL_THRESH", "0.75"))
+_SL_MIN = int(_os.environ.get("SL_MIN", "10"))
+# [even-or-odd rounds paired, rounds where the detector had enough data,
+#  even rounds the detector called FREE]
+_sl_detector = [0, 0, 0]
 
 
 # --------------------------------------------------------------------------
@@ -1659,8 +1669,19 @@ def pair_round_debate(entries, st, seeds, positions, schools, round_name, cfg,
     # is stripped from the dump, and 21% of events in this corpus visibly do
     # not honour a side lock. Prior rounds alone say which: see State.flip_ok.
     side_locked = (round_name % 2 == 0) and not cfg.no_side_constraints
-    if side_locked and st.flip_tot >= 10 and st.flip_ok < 0.75 * st.flip_tot:
+    # The detector DECIDES side_locked; it does not merely skip rounds. Pooled
+    # over every EVEN round already played (replay:353-362 skips odd names), so
+    # it is causal -- round i sees only rounds < i. That is also its ceiling:
+    # the FIRST even round of an event has no prior even round, so flip_tot is 0
+    # and the decision falls back to `round % 2`.
+    # SL_OFF=1 disables it (pure round%2); SL_THRESH / SL_MIN retune it. Defaults
+    # are the committed values, so the switches are for measurement only.
+    if (not _SL_OFF) and side_locked and st.flip_tot >= _SL_MIN \
+            and st.flip_ok < _SL_THRESH * st.flip_tot:
         side_locked = False
+    _sl_detector[0] += 1
+    _sl_detector[1] += (st.flip_tot >= _SL_MIN)
+    _sl_detector[2] += (not side_locked) and (round_name % 2 == 0)
     sidedue = {}
     for e in ents:
         s = st.prev_side.get(e)
