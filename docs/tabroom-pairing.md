@@ -592,6 +592,63 @@ tie rate is measured (§5.6), the value of pursuing routes 1–3 is unknown, and
 that measurement is much cheaper than any of them. **Measure the tie rate
 first.**
 
+### 5.9a The ENTRY coinflip is CLOSED — verified against real Perl, and it is load-bearing
+
+Distinct from the speaker-award coinflip below, which remains open. This one is
+the `coinflip` tiebreak that feeds SEEDING, and therefore pairing.
+
+`order_entries.mas:34` and `:2927-2936`:
+
+```perl
+my $seed = $tourn->start->epoch;
+...
+my $random_seed = $entry * $seed;
+$total = substr($random_seed, -8, -3);
+```
+
+Both inputs are **public**: `start` is a top-level field in every dump and entry
+ids are in `schools[].entries[]`. Note `substr` with a negative length means
+"start 8 from the end, leave 3 off the end" — five characters, not eight.
+
+**Verified, not fitted.** Published value `== floor(rig_tbs) / 100` on
+**1157/1157** values, across both tag generations (`PRand` 72/72, `RandPm`
+1085/1085). Four rival scalings were scored on the same values and reached
+50.99%, 51.34%, 51.34% and 0.00%. A hypothesis that fits every value while its
+nearest competitors fit half is a proof of the epoch, not a curve fit.
+
+**It decides more than half the field at the round-1 boundary.** Entries tied on
+every tier ABOVE the coinflip, by the boundary the seeding is taken at:
+
+| seeding as of round | tied on all higher tiers | rate | separated by the coinflip |
+|---|---|---|---|
+| **1** | **797/1431** | **55.70%** | 797 (all) |
+| 2 | 175/1411 | 12.40% | 175 (all) |
+| 3 | 11/1405 | 0.78% | 11 |
+| 4 | 6/1402 | 0.43% | 6 |
+| 5 | 2/1284 | 0.16% | 2 |
+| 6 | 0/868 | 0.00% | – |
+| ALL | 991/7801 | 12.70% | **991/991** |
+
+So the seed order feeding **round-2 pairing** is over half coinflip-determined,
+and the coinflip resolves every tie it touches with nothing left over. By round
+3 it is inert.
+
+> **COMPUTE IT; DO NOT READ THE PUBLISHED COLUMN.** The published value is
+> `floor(x)/100`, a lossy projection that discards the fractional part. It
+> retains 94.0% of the resolution and 11/18 events have FEWER distinct published
+> values than the engine actually had — it manufactures ties the ordering does
+> not have. The ordering consumed the raw integer (`tier_string`, `:3975`,
+> before the normalisation at `:3999-4008`).
+
+**A control failure worth keeping, because it is 12a-i turned on the person
+running the instrument.** Sixteen rig events reproduced the published prelim
+order with **zero discordant pairs**, and that result says *nothing whatever*
+about the coinflip: at the LAST prelim boundary **0 of 1364 entries** are tied on
+every higher tier, so the branch never executed once. A clean pass over a
+branch that cannot run is indistinguishable from a correct one. Only counting
+branch executions separated them, and the table above is the measurement that
+actually tests the tier.
+
 ### 5.9 Open lead: the speaker-award coinflip
 
 `web/tabbing/results/order_speakers.mas:927` applies the same trick as §3.1 to
