@@ -2534,3 +2534,70 @@ every bracket parity is invisible to it.
 - **Never produce a data file through shell text utilities in this environment**
   — the RTK hook filters `head`/`sed`/`awk` and corrupts on write. Use python.
 
+### 13.9 Per-event settings identification — measured, and NOT worth building
+
+Recorded so it is not re-proposed. Settings were shown to be **identifiable** on
+real captured fields — `pullup_method` recovered 60.5% of the time from a single
+round against 36.7% on synthetic, 22.7% jointly — which reads as an obvious
+workstream. It is not one. **Identifiable and valuable are different claims, and
+this is the gap between them measured on the metric.**
+
+1276 events, 4206 rounds, 116753 rooms, live-realistic field, five
+`pullup_method` arms scored per round (`diag_settings.py`).
+
+| | rooms | |
+|---|---|---|
+| always-`sop` (the shipped default) | 57358/116753 = 49.13% | |
+| **ORACLE-FIT** — each event's best method chosen **using the answer**, scored on the same rounds | 58109/116753 = 49.77% | **+751 = +0.64 points** |
+
+**+0.64 points is a CEILING, not an estimate.** It is what a fitter with the
+answer in hand achieves, and it is inflated further by selection noise: with five
+arms, picking the best of five "finds" a gain even when every event is truly
+`sop`. No real fitter can reach it.
+
+What a real fitter gets, choosing on half of each event's rounds and scoring on
+the **other** half — both arms scored on the same held-out rounds, so the
+denominators are identical:
+
+| scored on the held-out half | rooms | |
+|---|---|---|
+| always-`sop` | 57278/116566 = 49.14% | |
+| **per-event fitted** | **55425/116566 = 47.55%** | **−1853** |
+
+**Fitting LOSES 1853 rooms.** It selects a non-`sop` method on 542/2512 = 21.6%
+of half-events (`oppwin` 182, `middle` 152, `highseed` 123, `lowseed` 85) and
+those picks do not survive contact with a held-out round. They are noise read as
+signal — the same shape as the `nsda_district` detector and the unmatched
+firing-strata split in §12a-ii, and the third time this project has priced a
+selection artefact as a mechanism.
+
+**Why the base is empty.** The corpus-wide result already implied this and should
+have been weighted harder: `sop` beats every alternative by 5121+ rooms and
+`pullup_minimize` costs −3239 globally. So the recovered setting is `sop` in
+roughly 78% of cases, where recovering it changes nothing, and the remaining
+recoveries are mostly wrong. A large at-stake multiplier — getting
+`pullup_method` wrong costs 50-84% entry agreement — sitting on a base that is
+almost entirely default is a small number, not a large one.
+
+> **Leverage is not magnitude.** A high multiplier on a shrinking base is a small
+> number, and three separate pieces of work on this project have made that error
+> independently. The at-stake figure answers "how bad if wrong", never "how much
+> is available".
+
+**Two caveats, because a negative result is a claim about the instrument
+(§12a-iii).**
+
+1. **`pullup_method` only**, not the joint space. Judged sufficient because it is
+   the strongest single dimension (60.5% against 33.6% for `pullup_minimize`),
+   and because `pullup_minimize` and `pullup_repeat` already carry corpus-wide
+   measurements. If the joint space has value it must come from an interaction,
+   and that needs a reason to be expected before it is worth spending on.
+2. **The cross-validation splits by round parity within an event, which is
+   confounded with side lock** (even rounds locked, odd free), so transfer may be
+   understated for reasons unrelated to settings. That weakens **−1853** as an
+   estimate of a well-built fitter. **It does not weaken the conclusion**, because
+   the binding constraint is the oracle-fit **+0.64** — which is computed with the
+   answer in hand and has no parity structure in it at all.
+
+**Conclusion: even a perfect per-event settings fitter is worth under
+two-thirds of a point, and a real one measured negative. Do not fund it.**
