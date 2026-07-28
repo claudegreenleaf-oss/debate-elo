@@ -2250,3 +2250,265 @@ be right when both entries' positions are right.
 this accuracy, which is the correct outcome for now. The one number that is
 finished is the tie rate (§5.6): the pairing layer itself is faithful.
 
+---
+
+## 13. The pairing layer, closed — what carries the metric and what is left
+
+> **Scope.** This section is about POWERMATCHED PAIRING only (GOAL 1). It records
+> what was measured when the layer was closed, including two levers that turned
+> out to need no work and one that had been carrying the metric unmeasured since
+> it was written. Numbers are on the 806-dump corpus, denominator **116753**
+> rooms over 4206 rounds, computed from the dump alone before engine state
+> exists (§12a-ii). Field reconstruction is the LIVE-REALISTIC rule unless
+> stated: the field for round i is every entry in round i-1's sections, so
+> round i is never consulted for the field.
+
+### 13.1 Where GOAL 1 stands, and what each piece is worth
+
+| engine | rooms exact | whole rounds |
+|---|---|---|
+| `round % 2` side lock, no bye pseudo-entry | 52274/116753 = 44.77% | 793/4206 = 18.85% |
+| + the side_locked detector | (see §13.2) | |
+| entry state before the bye work | 54692/116753 = 46.84% | 661/4206 = 15.72% |
+| **current, live-realistic field** | **57358/116753 = 49.13%** | **841/4206 = 20.00%** |
+| current, perfect field | 58737/116753 = 50.31% | 864/4206 = 20.49% |
+
+Random baseline: under a uniformly random perfect matching a specific pair
+appears with probability `1/(N-1)`, giving **2127/116753 = 1.8%**. Quote it next
+to the headline; a metric never compared against chance is a metric that can be
+silently broken, and this project shipped a 0.003% figure for most of a session
+on a stratum where chance scores 2.40%.
+
+**The live-realistic row is the product number.** The perfect-field row prices
+ENGINE changes in isolation and must not be quoted to a user. The true live
+figure is between them, and closer to the top: the field rule reconstructs the
+true field exactly on **3439/4207 = 81.7%** of rounds, and its error is
+one-directional (+1 entry on 515 rounds, +2 on 128, −1 on only 28) because it
+over-includes teams that dropped between rounds. An extension reading the live
+entry list knows those drops, so 81.7% is a floor and so is 49.13%.
+
+> Score field reconstruction on EXACT SET MATCH, not entry-wise. Entry-wise it
+> reads 99.94% and looks solved. `pair_debate.mas:287` branches on
+> `$entry_count % 2`, so one wrong entry flips the bye on or off and re-brackets
+> the whole event — the failure is not graceful and the entry-wise figure hides
+> it. The dump's own `active`/`dropped` flags score WORSE (71.8%): they are
+> end-of-tournament state and delete every team that dropped at any later point.
+
+### 13.2 The side_locked detector — the largest single thing in the engine, and it was never measured
+
+`side_locked` is not a tuning knob, it is the CHOICE OF WHICH REGIME TO FOLD
+UNDER. `:79` defaults it to `round->name % 2`, which is public — but
+`no_side_constraints` (event) and `sidelock_against` (round) both override it and
+both are stripped from every dump (§2). Getting it wrong does not degrade a
+round, it destroys it.
+
+**The detector.** `make_pairing_hash.mas:352-360` sets `sidedue` to the opposite
+of the previous round's side under a lock and to **0** when free, so the R-1→R
+side FLIP RATE reads the lock directly off published results. `State.flip_ok` /
+`flip_tot` pool that rate across every EVEN round already played (`replay` skips
+odd names), and `pair_round_debate` uses it to SET `side_locked = False` — it
+decides, it does not merely exclude rounds. It is **causal**: `replay(pre, i)`
+sees only rounds before the one being predicted.
+
+**Pricing, by switching it off.** The whole delta is confined to the rounds whose
+call it changes, and both untouched strata are bit-identical — a control that
+cannot move if the mechanism is what we think it is. The two arms are joined
+per round, and **the join asserts that the per-round denominator is identical in
+both arms before anything is compared** — a silently moved denominator is
+§12a-ii in join form and would read as a clean result:
+
+| stratum | rounds | rooms | detector OFF | detector ON | delta |
+|---|---|---|---|---|---|
+| **CHANGED — called FREE** | **367** | **15031** | **1493 = 9.9%** | **6577 = 43.8%** | **+5084** |
+| even, unchanged (both LOCKED) | 1586 | 39795 | 20273 = 50.9% | 20273 = 50.9% | **+0** |
+| odd (detector inert) | 2253 | 61927 | 30508 = 49.3% | 30508 = 49.3% | **+0** |
+| TOTAL | 4206 | 116753 | 52274 = 44.8% | 57358 = 49.1% | +5084 |
+
+**+5084 rooms / +4.36 points — larger than the bye pseudo-entry fix (+2639).**
+Note the OFF column on the changed rounds: **9.9%**. Pairing a genuinely free
+round under a lock is destruction, not degradation, which is the settings sweep's
+"0.0% of whole fields survive a `side_locked` flip" appearing independently in
+the rooms metric.
+
+> **This detector was inherited, carried the metric from the beginning, and had
+> never been turned off to see what it was worth.** Measuring an existing
+> component can be worth more than building a new one — it tells you where the
+> value actually is. Before doing this, the layer's headline improvement was
+> attributed almost entirely to work done during the session.
+
+**The threshold is optimal, and NOT fitted.** Sweeping it against rooms-exact
+would be fitting (§12a-ii). It does not matter here, because rooms-exact and
+HELD-OUT accuracy peak at the same value — and held-out accuracy is scored
+against round i's OWN sides, which the detector never sees:
+
+| threshold | rooms exact | held-out accuracy (truth ≥ 0.70) | even rounds called FREE |
+|---|---|---|---|
+| OFF | 52274 = 44.77% | — | 0 |
+| **0.75 (committed)** | **57358 = 49.13%** | **1733/1887 = 91.8%** | 367 |
+| 0.85 | 57328 = 49.10% | 1719/1887 = 91.1% | 389 |
+| 0.90 | 57246 = 49.03% | 1689/1887 = 89.5% | 419 |
+
+Two criteria on different data, same answer. No change was made.
+
+**A retracted claim, recorded because the retraction is the finding.** The error
+is one-sided — at truth ≥ 0.70 the detector says LOCKED-when-free **142** times
+against FREE-when-locked **12** — and the obvious reading is that it under-calls
+FREE and there is headroom in a looser threshold. **There is not.** Raising 0.75
+→ 0.90 recovers **4** of the 142 while creating **48** new false-frees, and both
+rooms and held-out accuracy fall. The flip-rate signal does not separate the
+remaining cases at any threshold, so **the conservative bias is correct rather
+than a miscalibration.**
+
+**Precision, not recall, is what the free calls have.** Among the 367 changed
+rounds: **274 improved, 58 got worse, 35 unchanged; +5271 rooms gained against
+−187 lost.** So the free calls are right about 28:1. Recall is the gap — roughly
+**74%** of genuinely free rounds get called — and the 142 misses are rounds never
+called, not rounds called wrongly. Low recall and low precision have different
+fixes and the threshold is the wrong instrument for recall.
+
+> **Bound on that 74%.** The held-out truth is round i's own flip rate ≥ 0.70 —
+> held out from the detector, but the SAME KIND of statistic, not an independent
+> observable. If some of the 142 are genuinely locked rounds whose flip rate was
+> dragged below 0.70 by byes and absences, the detector is right and the truth
+> proxy is wrong. The uncertainty runs in the flattering direction. Independent
+> validation against real Perl exists and is `oracle`'s to record here.
+
+Coverage is **1590/1887 = 84.3%** of even rounds; the rest are an event's first
+even round, which has no prior even round to pool and falls back to `round % 2`.
+Pooling across all prior even rounds beats labelling from the first one.
+
+### 13.3 The coinflip is closed — three independent confirmations, no work item
+
+Recorded because it was twice proposed as a fold-level lever and is not one.
+§3.1 and §5.9a establish the tiebreak itself; this is the pairing-side closure.
+
+1. **Already implemented and already applied.** `coinflip()` is source-exact —
+   `str(entry_id * epoch)[-8:-3]` is precisely Perl's `substr($s, -8, -3)`, where
+   a NEGATIVE length means "leave that many characters off the end". **3374/4206
+   = 80.2%** of scored rounds carry a coinflip tier in the protocol applied.
+2. **It is a SEEDING tier, not a fold tiebreaker.** It enters through
+   `seed_order` → dense `seed` → SOP. `bracket_pair`'s sort at `:1483-1492` is
+   `SOP` then `seed` and **nothing else** — ties below that fall to
+   `keys(%bracket)`, Perl hash order. There is no third key for a coinflip to be.
+3. **And that site is tiny.** Entries tied on BOTH SOP and seed: **2966/378060 =
+   0.78%**; brackets containing such a tie: 349/26312 = 1.33%. Even a faithful,
+   perfect third key would be worth ≈1.3 points, and none is faithful.
+
+Independently, substituting Tabroom's published coinflip into 1,020 events moves
+**zero** entries (§12) — decisive given that 55.70% of the field is tied on every
+higher tier at the round-1 boundary.
+
+### 13.4 Two invented determinisms, disclosed
+
+Both are places the port is more decisive than the source. Neither is removed;
+both are labelled at the site so they cannot be silently load-bearing.
+
+| site | deviation | measured |
+|---|---|---|
+| the bracket-walk `guard` | `guard < 4 * (hibracket + 2)` is **not in `pair_debate.mas:410`**, which is a bare `while ($x > -1)`. Where the real engine loops, the port returns a TRUNCATED pairing, and a truncated pairing is indistinguishable from a wrong one in any agreement metric. | `pair_core_guard_hits` = **0 trips** across 4206 rounds. Latent in the hard strata, not currently active. |
+| `bracket_pair`'s third sort key | the port appends the entry id after `(SOP, seed)`; the source has no third key and falls to hash order. | reached by 2966/378060 = 0.78% of entries (§13.3). Kept because replacing determinism with a coin toss adds metric noise for no gain. |
+
+A third faithfulness gap is counted rather than acted on: `:360-366` bails to
+disaster mode when `min_possible_opponents == 0`, i.e. Tabroom declines to pair
+the field at all. The port pairs it anyway — **21/4206 = 0.50%** of rounds.
+Routing those to `pair_powered.mas` is a behaviour change of unknown sign and
+wants its own measurement, not a drive-by.
+
+### 13.5 Why the remaining headroom is NOT in the pairing layer
+
+Splitting rooms-exact by whether the port reproduces the event's published
+seeding exactly, **size-matched** because seeding and pairing are both harder on
+big fields (§12a-ii):
+
+| field size | seeding EXACT | seeding NOT exact | gap |
+|---|---|---|---|
+| 06-15 | 1325/2301 = 57.6% | 352/710 = 49.6% | +8.0 |
+| 16-31 | 5193/8464 = **61.4%** | 1438/3951 = 36.4% | **+25.0** |
+| 32+ | 36447/63053 = **57.8%** | 13982/38274 = 36.5% | **+21.3** |
+
+A 21-25 point gap in the two bands holding 93% of the rooms, surviving
+size-matching. Consistent with the fold measuring 99.2-99.4% against real Perl
+when handed rig seeds: where the seeds are right the fold delivers, and where
+they are wrong it cannot.
+
+> **This is an association between an event-level property and a round-level
+> metric. It is deliberately NOT converted into a rooms prize.** The
+> displacement→rooms chain must not be closed by one agent — a previous attempt
+> overstated it 8× through per-entry double counting. What is asserted is the
+> direction and that it is size-matched.
+
+Two further results say the residual is not bracket composition either. Of 57622
+misses, **84.2% are the wrong opponent in the RIGHT win bracket** against a
+**31.8%** random baseline, with a baseline-engine control at 15.4% cross-bracket
+against the fixed engine's 15.8% — the bye work did not consume a cross-bracket
+residual, there was never predominantly one. And of the same-bracket misses,
+**99.9% (free) / 90.6% (side-locked)** are cases where the true opponent was
+LEGAL AND AVAILABLE and simply ordered past; constraint over-exclusion is
+0.1-0.2%. **The lever is the SOP ordering key, and SOP is built from seeds.**
+
+### 13.6 The closure, with its bound
+
+**"Done" means: no remaining lever in this layer that a gain can be measured
+from. It does NOT mean provably at the ceiling.** The case:
+
+- fold execution is at or above the oracle's own run-to-run noise floor on every
+  stratum that instrument can resolve, odd and even, side-locked and free;
+- bracket boundaries are contradicted on only **12/1871 = 0.64%** of even fields
+  by a parity argument that needs no oracle (§13.7);
+- the one fold-internal tiebreak site is ≤1.3 points and has no faithful fix;
+- `side_locked` and the coinflip are both closed above;
+- and the residual tracks seeding accuracy, size-matched.
+
+**The honest gap.** Even on the seeding-EXACT arm the port sits at ~58-61%
+against a ~95.6% effective ceiling. Those ~35 points are **not decomposed**. They
+are some mixture of: event-level FINAL seeding being an imperfect proxy for the
+per-round INTERMEDIATE seeding the fold actually consumes; the ~1.6-point
+nondeterminism cost (§5b); settings that cannot be recovered from a public dump;
+and strata the exact-diff instrument cannot resolve. No claim is made about which
+dominates.
+
+> If someone later finds a large lever in there, that would not be surprising.
+> The claim is **"no lever is visible from here"**, not "none exists."
+
+### 13.7 A parity check on bracket boundaries that needs no oracle
+
+Worth keeping as a technique. An entry's bracket IS its win count (`:799`,
+`wins >= $winbracket`), and bracket sizes force a known MINIMUM number of
+cross-bracket rooms: walking win levels from the top, each level whose cumulative
+count is odd must import exactly one entry from below. Cross-bracket rooms are
+directly observable in the dump.
+
+`observed > required` is **uninformative** — side lock's `aff == neg` rule
+(`:1266-1267`), the school-domination test and bracket collapse all force extra
+pullups. `observed < required` is a **proof** that the win counts are wrong,
+because an odd bracket cannot be paired without a pullup. It fires on
+**12/1871 = 0.64%** of even-field highlow rounds, and 9/1170 = 0.77% of
+even + non-side-locked.
+
+This bounds one direction only: it says how often win counts are DEMONSTRABLY
+wrong, not how often they are right. A wrong win count that happens to preserve
+every bracket parity is invisible to it.
+
+### 13.8 Method notes earned in this layer
+
+- **A control that cannot move is worth more than an aggregate.** Both the bye
+  fix and the side_locked pricing were validated by strata that were
+  bit-identical across arms (NOBYE 29333 both ways; even-unchanged and odd both
+  +0). Design the arm that must not move, then check it did not.
+- **Join two arms only after asserting the per-round denominator is identical in
+  both.** A silently moved denominator is §12a-ii in join form and reads as a
+  clean result.
+- **Read a classifier's unanimity as a warning.** When every divergence in a
+  stratum lands in one category, ask whether that stratum can produce the other
+  category at all. Two instrument bugs this session were caught this way and one
+  was not, and shipped.
+- **`from module import *` skips underscore-prefixed names.** Measurement
+  switches kept underscored in the engine were invisible to the harness, and
+  four sweep arms exited silently with empty output rather than an error.
+- **A scripted edit can no-op.** A string replacement whose target spanned an
+  f-string boundary silently matched nothing, and the run came back with the new
+  counters MISSING rather than wrong. Grep the file for a marker before trusting
+  the output — one command (§12a-iv).
+- **Never produce a data file through shell text utilities in this environment**
+  — the RTK hook filters `head`/`sed`/`awk` and corrupts on write. Use python.
+
