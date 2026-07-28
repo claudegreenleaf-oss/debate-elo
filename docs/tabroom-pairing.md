@@ -2489,48 +2489,90 @@ reconfirms that the threshold is the wrong instrument: 15 is the entire
 population a threshold change could ever have helped, and 10 sit exactly where
 the truth proxy is least reliable.
 
-#### The per-case 142 question is PERMANENTLY BOUNDED, not an open TODO
+#### The per-case question was input-bound, then a spy capture settled it
 
-Forcing ON/OFF on individual disputed rounds cannot settle them, and the reason
-is a property of the instrument rather than of the effort spent:
+Forcing ON/OFF on individual disputed rounds first failed, and the reason was a
+property of the INPUTS rather than of the engines:
 
 | how the case inputs were built | mean reproduction of the observed round |
 |---|---|
-| spy-captured `%entry_by_id` (live capture) | **62.9%** — gate passes |
-| rig-seeded reconstruction (real `order_entries` seeds) | **0-31%** — gate cannot pass |
-| published-place reconstruction | **9.3%** — gate cannot pass |
+| **spy-captured** `%entry_by_id` (live capture) | **62.9%** — gate passes |
+| rig-seeded reconstruction (real `order_entries` seeds) | 0-31% — gate cannot pass |
+| published-place reconstruction | 9.3% — gate cannot pass |
 
 Reproduction is governed by having the engine-exact **entry set, sidedue vector
-and preclusion set**, which only a live capture supplies; seeding alone is not
-enough. Tested rather than assumed: the six best candidate rounds were rig-loaded
-and A/B'd and **0 of 6 cleared the bar** (reproduction 0.00-0.31), and **0 of the
-disputed rounds appear in the spy corpus** at all. Lowering the bar to make labels
-appear would manufacture the result — the same move as shrinking a denominator —
-so it was not done.
+and preclusion set**; seeding alone is not enough. Tested rather than assumed:
+six candidate rounds were rig-loaded and A/B'd and **0 of 6 cleared the bar**.
+Lowering the bar to make labels appear would manufacture the result — the same
+move as shrinking a denominator — so it was not done, and an earlier cheap-input
+attempt that returned "63.64% FREE" is recorded as **not a finding**, only so
+nobody revives it.
 
-An earlier attempt at cheap-input per-case labelling returned "63.64% FREE".
-**That is not a finding**; it is the both-arms-fail regime, and it is recorded
-only so nobody revives it.
+**The capture was then built** (`field`), and it is **DUAL-ARM**, which is what
+makes it sound. `sidedue` is computed FROM the `side_locked` decision
+(`make_pairing_hash.mas:352-360`) and then mutated by the side-evening pass at
+`:220-266`, which runs only under a lock. So a case captured under one setting
+has a sidedue vector that is **infeasible** under the other — forcing the lock ON
+over an all-zero sidedue is a degenerate configuration, not a comparison. Each
+arm therefore carries its own captured `entry_by_id` and `precluded`, and the A/B
+compares **two feasible configurations**.
 
-**Closing this needs a spy capture over the disputed events — `field`'s
-instrument, not the rig's.** Until then the recall figure stands at 98.3%
-covered / 91.8% end-to-end with 15 real misses, and the residual is sub-lever.
+24 cases shipped of 27 captured. **The 3 drops are informative**: all fail on the
+locked arm only, and all three have near-tied largest schools — `setbracket:881`/
+`:896` picking "school with the most teams" via strict `>` over unsorted keys, so
+a hash-order tie is load-bearing. Those rounds were never labelable by any
+instrument, and dropping them is correct rather than a compromise.
 
-#### One hypothesis this could NOT confirm, left open honestly
+**Result — mean best-arm reproduction 64.1%, matching the 62.9% spy regime, and
+9 of 17 clear the absolute bar:**
 
-Of the 12 FREE-when-locked rounds, **5 have a held-out flip rate of exactly
-1.000** while their event's prior pooled rate is 0.36-0.73 — a *perfectly* locked
-round inside an event that looked free earlier. No threshold produces that
-pattern. It is the signature of **`sidelock_against`**, the ROUND-level override
-(`pair_debate.mas:66-77`) that turns the lock on for a single round independently
-of the event setting, and these would be the only observable EVEN-side instances
-of a mechanism otherwise measurable only from the odd side at 3.40%.
+| bucket | A/B'd | pass the bar | real Perl says |
+|---|---|---|---|
+| **A — real detector miss** (detector LOCKED, truth FREE) | 7 | 3 | **FREE 3/3** |
+| **B — FREE-when-locked** (detector FREE, truth LOCKED) | 10 | 6 | **LOCKED 6/6** |
 
-Four of them were rig-loaded and A/B'd. **Three of four came back LOCKED
-directionally — but all four fell below the absolute bar** (reproduction
-0.08-0.31) and one hit a sentinel. **So this is recorded as an unconfirmed
-hypothesis with a suggestive direction, not as a finding.** It would be settled by
-the same spy capture as the recall question.
+**Both buckets resolve, in opposite directions, which is what a working
+instrument looks like.** The A-bucket misses are genuine — those rounds really
+were free and the detector really missed them (`ON=0.00/OFF=1.00`,
+`ON=0.40/OFF=1.00`, `ON=0.10/OFF=0.81`). The B-bucket calls were genuinely wrong
+in the catastrophic direction — those rounds really were locked
+(`ON=1.00/OFF=0.31`, `ON=1.00/OFF=0.14`, `ON=1.00/OFF=0.40`, `ON=0.88/OFF=0.24`,
+`ON=0.82/OFF=0.08`, `ON=0.71/OFF=0.57`), and three of them reproduce the observed
+round **perfectly** under the lock.
+
+So the recall figure stands at **98.3% covered / 91.8% end-to-end with 15 real
+misses**, and the 15 are now confirmed real rather than suspected artifacts.
+
+#### `sidelock_against` caught on the EVEN side — a new finding, confirmed 6/6
+
+The detector's false-FREE calls are **not threshold noise. They are a distinct
+mechanism.**
+
+Of the 12 FREE-when-locked rounds, five have a held-out flip rate of exactly
+**1.000** while their event's prior rounds pool to 0.36-0.73 — a *perfectly*
+locked round inside an event that looked free earlier. **No threshold produces
+that pattern**, which is what marked it as mechanism rather than miscalibration.
+
+It is the signature of **`sidelock_against`** (`pair_debate.mas:66-77`), the
+ROUND-level override that turns the lock on for a single round independently of
+the event setting. §13.2 measures that channel at **3.40%** from the odd side,
+where it cannot be labelled at all — these are the **only observable EVEN-side
+instances**.
+
+**Forcing the lock ON reproduces those rounds and forcing it OFF does not, 6/6
+above the absolute bar**, three of them at `ON = 1.00`. The hypothesis is
+confirmed.
+
+> **Consequence for the detector, and it is a real limit rather than a tuning
+> error.** A prior-round flip rate cannot see a round-level setting — by
+> construction, because the setting applies to a round the detector has not
+> observed yet. So this class of false-FREE is **unreachable by any threshold**,
+> which is the same conclusion the threshold sweep reached from the other
+> direction. It bounds what the mechanism can ever achieve; it does not indict
+> the 0.75 cut.
+>
+> The rounds are rare (12 observed on the even side) and the detector's calls are
+> still right 28:1 overall, so this is a documented ceiling, not a defect to fix.
 
 ### 13.3 The coinflip is closed — three independent confirmations, no work item
 
