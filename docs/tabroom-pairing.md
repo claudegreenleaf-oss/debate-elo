@@ -408,6 +408,64 @@ every entry is in one bracket, it really is the worst seed (296/300).
 
 > Reading an assignment tells you the value; it does not tell you the **reachable set**.
 
+#### The MECHANISM above is confirmed. The CONSEQUENCE is corrected on real data.
+
+The `mid-field overall / 54th percentile` figure was measured on **synthetic**
+fields. Re-measured against real Perl on **real rig-seeded fields** — 157 odd
+cases, the recipient read directly out of the engine's own output:
+
+| | real fields | synthetic (the figures above) |
+|---|---|---|
+| **highlow**, recipient's mean seed percentile | **94.3%** (n=147) | 54% |
+| **highlow**, recipient is worst-seeded | **96/147** | 18/300 |
+| **highhigh**, mean percentile | 99.3% (n=11) | ~99% |
+
+**The mechanism is exactly as described** and is confirmed, not overturned:
+146/157 recipients carry `wins = 0`, i.e. they sit in the bottom win bracket,
+and within that bracket the recipient sits at the **83.9th percentile** — the
+fold does hand the bye that bracket's worst-ish seed, precisely as the paragraph
+above says.
+
+**What changes is the step from there to "mid-field overall".** On real data
+seed and win count are strongly correlated, so the bottom win bracket *is* the
+tail of the field, and "worst within the bottom bracket" comes out near-worst
+**overall**. The synthetic generator decorrelated seed from wins, which spread
+the bottom bracket across the whole seed range and produced the 54%.
+
+> **This is the "a number can be correct and its EXPLANATION wrong" trap in its
+> synthetic-versus-real form.** Both measurements are correct about their own
+> population. The synthetic one is not wrong arithmetic — it is a correct
+> measurement of a field structure that does not occur. Any claim of the form
+> "the fold hands the bye to X" has to name the population, because the fold
+> consumes the seed/wins correlation and a generator that does not reproduce
+> that correlation cannot answer the question.
+
+For the product this is the user-visible form: **on real data the bye goes to
+approximately the worst-seeded eligible team, not to a mid-field one.**
+
+#### Verified against real Perl — the bye is not asserted, it is diffed
+
+157 comparable odd cases, configuration equality asserted, sentinel rule live:
+
+| | |
+|---|---|
+| bye RECIPIENT matches real Perl | **155/157 = 98.73%** |
+| fold with the bye pair excluded | **10320/10368 = 99.54%**, 149/157 cases exact |
+| side-locked highlow, recipient | **71/71** |
+
+Two independent transcriptions of `:272-328` — the port's and the oracle's —
+agree attribute for attribute on `wins`, `bracket`, `SOP`, `oppseed`,
+`opp_wins`, the `top_ofer_seed - 1` / `entry_count + 1` split on round type, and
+the `sidedue` census that excludes `-1` from counting itself.
+
+**The preclusion set is a separate question from the fold, and it is worth
+measuring separately.** Removing `precluded{entry}{-1}` entirely and changing
+nothing else moves the bye recipient in **29/156 = 18.6%** of odd cases (and
+2.76% of all pairings). So *which* entries are recorded as having had a bye is
+worth up to 18.6% of recipients on its own — a derivation problem, upstream of
+and independent from the fold that consumes it.
+
+
 An entry that has already had a bye is precluded from it (`make_pairing_hash:305-306`),
 verified respected 300/300. If every entry is bye-precluded the field is unpairable —
 `min_possible_opponents == 0` and `:360-366` bails to disaster mode (verified 120/120).
