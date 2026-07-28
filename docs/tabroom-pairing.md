@@ -172,24 +172,35 @@ the ordering does not have, and every opponent seed referencing an entry in a
 manufactured tie block moved. A dependent metric caught what the target metric
 rewarded. Keep `OSdPm` in view whenever you touch points.
 
-**Truncation vs rounding is GENERATION-DEPENDENT.** The current generator does
-not truncate: `generate_results.mhtml:339-340` is
-`sprintf("%.2f", $entries->{tbs}{$entry}{$key})` on a value that has already
-been through `nearest()`, so both operations are no-ops and the two are
-indistinguishable — measured at 2270/3301 = 68.77% agreement *identically both
-ways* on fractional values. But on the OLDER (`P`-prefixed) generation the
-published side truncates, consistently, by exactly one hundredth:
+**TRUNCATE-VERSUS-ROUND ON THE PUBLISHED SIDE IS OPEN, NOT SETTLED, AND NO
+CURRENT INSTRUMENT CAN ANSWER IT.** This paragraph previously asserted, on my
+authority, that truncation was old-generation behaviour and rounding current.
+**That was withdrawn by the agent who supplied the evidence, and I am recording
+the withdrawal rather than the claim.** Two reasons, both worth keeping:
 
-```
-POSd   rig 21.67   published 21.66     (raw 21.666…)
-POpW   rig  3.17   published  3.16
-PRand  rig 14.81   published  0.14     (raw 0.1481 — truncated, not 0.15)
-```
+1. The supporting samples were **hand-picked**. Characterised in full, the 651
+   unexplained points / `opp_seed` / `opp_wins` values are **81.9% large and
+   two-sided** — 352 above +0.05, 181 below −0.05, only 83 at the +0.01 a
+   truncation rule predicts. Real `POSd` cases run from −6.8 to +7.6. A
+   one-hundredth formatting rule cannot produce that.
+2. **The rig structurally cannot see the quantity in question.** `_probe.mas`
+   reads `$entries{"tbs"}` after `order_entries.mas` returns, which is *after*
+   the `nearest()` at `:4002-4005`. Truncating an already-rounded value is a
+   no-op, so "published truncates" scored 0 in all three tag generations — not
+   because it is false but because the instrument is blind to it. Answering it
+   needs a hook before `:3999`, i.e. patching `order_entries.mas` and giving up
+   the verbatim guarantee.
 
-The `9.1887 → 9.18` example this section used to cite is **old-generation
-behaviour**, and labelling it as such is the difference between a rule and a
-contradiction. A comparator that applies one rule to both generations scores
-correct values wrong on whichever one it guessed against.
+What IS established from source, and is enough to work with: the reduction that
+matters happens **upstream**, at `Math::Round::nearest(1/10**tb_digits)`
+(`:4002-4005`), and `generate_results.mhtml:339-340` then merely
+`sprintf("%.2f", …)` the already-reduced value. So **a comparator should model
+the published number as ROUNDED TO `tb_digits`, and apply that at comparison
+time only.** Applying a truncation at the wrong stage manufactures ties.
+
+The `9.1887 → 9.18` example this section used to cite is **unexplained** under
+the current reading and should be treated as an open observation rather than as
+the statement of a rule.
 
 ### 3.1 The coinflip tiebreak is not random — verified
 
