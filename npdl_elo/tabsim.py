@@ -38,6 +38,14 @@ pair_core_guard_hits = [0]
 # How many rounds real Tabroom would have REFUSED to pair -- `pair_debate.mas`
 # `:360-366`, min_possible_opponents == 0 -> disaster mode. See the site.
 pair_core_bail_cases = [0]
+# pair_debate.mas:1483-1492 sorts the bracket by SOP then `seed` and NOTHING
+# ELSE, so an entry pair tied on both falls through to `keys(%bracket)` -- Perl
+# hash order, i.e. genuinely nondeterministic. This port appends the entry id as
+# a third key, which is an INVENTED determinism, not a transcription. These
+# counters measure how much of the fold rides on it:
+#   [entries in a (SOP,seed) tie, entries sorted, brackets with >=1 such tie,
+#    brackets]
+pair_core_sort_ties = [0, 0, 0, 0]
 
 
 # --------------------------------------------------------------------------
@@ -1417,6 +1425,14 @@ def pair_core(entry_by_id, precluded, side_locked, round_type,
         """pair_debate.mas:1452-1635. A literal high-low: walk the bracket best
         first, and for each take the WORST still-available legal opponent."""
         if pmethod == "sop":
+            _seen = {}
+            for _k in bracket:
+                _seen[(SOPV[_k], SEED[_k])] = _seen.get((SOPV[_k], SEED[_k]), 0) + 1
+            _tied = sum(v for v in _seen.values() if v > 1)
+            pair_core_sort_ties[0] += _tied
+            pair_core_sort_ties[1] += len(bracket)
+            pair_core_sort_ties[2] += (_tied > 0)
+            pair_core_sort_ties[3] += 1
             fwd = sorted(bracket, key=lambda k: (SOPV[k], SEED[k], k))
             rev = sorted(bracket, key=lambda k: (-SOPV[k], -SEED[k], -k))
         elif pmethod == "highhigh":
