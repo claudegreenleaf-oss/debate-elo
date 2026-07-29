@@ -1,7 +1,8 @@
 # Prompt — the Liquid Glass build
 
 Paste everything below the rule into a fresh Claude Code session at the repo
-root (`~/Code/THOMAS/Debate Elo`). Assumes `58442bc2` is in place.
+root (`~/Code/THOMAS/Debate Elo`), on the `debate-elo` branch at or after
+`cc705ea9`.
 
 ---
 
@@ -12,39 +13,69 @@ fallbacks — and it records two traps that will bite this work specifically.
 Treat it as the brief. Implement it; push back in a sentence if something in it
 is wrong, then keep going.
 
-This is an ambitious build. Five architecture decisions are already made. They
-are not up for debate, but if one is wrong on contact with the code, say so in a
-sentence and proceed with your fix.
+This is an ambitious build — the goal is that it looks considered, not assembled.
+Six architecture decisions are already made. They are not up for debate, but if
+one is wrong on contact with the code, say so in a sentence and proceed with your
+fix.
 
-## 0. The stack: a build, React at the edges, one file out
+## 0. The stack: Vite + React + TypeScript, one file out
 
-A build step is now allowed. **A single self-contained offline HTML file is still
-required** — these are separate things, and a bundler with a single-file inlining
-plugin (e.g. `vite-plugin-singlefile`) gives you both. Do not trade the deploy
-story for the toolchain; the page must still work opened from disk with no
-server.
+Rewrite the view layer in React. No seam, no islands, no two rendering models —
+the whole tree is React. I want this to look considered, not assembled, and a
+hybrid would have capped how good it could get: glass primitives could not wrap
+table rows, and the morphs would only work on half the page.
 
-React is allowed, and the right amount of it is **islands for the new chrome
-only**:
+**But this is a view-layer rewrite, not a rewrite of the product.** I measured
+it. Of 5,465 lines across `app.js`–`app8.js`, only about **905 lines (17%)**
+touch markup or the DOM. The other **~4,560 lines are pure compute** — community
+detection and modularity, six-degrees BFS, the force layout, ranking and
+quantiles, the reliability curve, the colour maths. That code is correct, it is
+tested by the numbers it produces, and it is framework-agnostic.
 
-- **React:** the command palette, the side panel, the column picker, the glass
-  primitives. These are genuinely stateful — fuzzy search over 12,400 entities
-  with keyboard navigation is miserable as string concatenation, which is what
-  the page does today.
-- **Not React:** the thirteen existing table and chart builders, `PAGE-API.md`'s
-  documented globals, the store, the router. They work. Rewriting them buys no
-  visible improvement and costs weeks of risk.
+So:
 
-Virtualise the table with a **framework-agnostic** virtualiser (e.g.
-`@tanstack/virtual-core`) so the vanilla tables get the row cap without being
-rewritten. The seam between React chrome and vanilla content is deliberate — keep
-it explicit and thin, one mount point per island, and do not let React creep into
-the table code under this pass.
+- **Preserve the compute layer.** Lift those functions into `src/lib/*.ts`
+  essentially unchanged — same algorithms, same outputs. Add types at the
+  boundaries; do not "improve" the maths. If a number on the rebuilt page differs
+  from the number on the current page, that is a bug, and I want a diff proving
+  they match.
+- **Rewrite the ~900 lines of view** as components. This is the part that has
+  been capping quality: every hover state, focus ring and transition is currently
+  hand-wired inside template literals, which is why the page cannot animate well.
+- **Keep the CSS design system exactly as it is.** The 24 files in
+  `tools/page/foundations|chrome|components|features` are custom properties and
+  classes — framework-agnostic by construction. Do **not** convert to CSS-in-JS,
+  Tailwind, or CSS modules. Keeping them means `foundations/tokens.css` stays the
+  one place a value is defined, and the published Claude Design project stays
+  valid.
 
-If you conclude mid-build that the seam is worse than committing either way, stop
-and tell me rather than migrating the tables quietly. A full React migration is a
-separate project with its own justification, not something to smuggle in under a
-visual polish pass.
+Stack:
+
+- **Vite + React + TypeScript.** Single-file output via `vite-plugin-singlefile`
+  or equivalent — **a self-contained offline HTML file is still required.** It
+  must open from disk with no server and no network. That property is not
+  negotiable; the toolchain is.
+- **`@tanstack/react-virtual`** for the table body. Virtualisation is what buys
+  the compositing budget for the glass.
+- **`liquid-glass-react`** as a real dependency, wrapped in project-level
+  primitives so no component reaches for it directly.
+- **One tool owns the output.** Today `make_page.py` reads `manifest.json` and
+  inlines the data bundle. Either Vite absorbs that or the Python keeps it, but
+  not both — two systems that each think they own the final file is exactly the
+  cobbled-together outcome to avoid. Say which you chose.
+- `manifest.json` keeps its job: it is still the single source of truth for which
+  features exist, their labels, and their order. It should now drive the route
+  registry and lazy imports.
+
+Two things stay imperative, correctly: the **network canvas** and the **ambient
+backdrop canvas**. Canvas is an imperative API; wrap each in one component with a
+ref and keep the draw loop out of React's render path. That is the right design,
+not a compromise.
+
+Preserve every behaviour: hash routing and deep links, `store` persistence,
+every keyboard shortcut, the `?` sheet, the season selector, the shuffle button,
+tooltips, and all thirteen features. `PAGE-API.md` documents the current data
+contract — update it to describe the new module layout rather than deleting it.
 
 ## 1. Glass is made of the dataset
 
@@ -86,13 +117,18 @@ tournaments and judges.
 
 Default to rank, debater, school, Elo (with its uncertainty band and round
 count), signal, form, last season. The other eleven go behind a glass column
-picker, persisted per table through the existing `store` helper.
+picker, persisted per table.
 
 This is disclosure, not removal — every fact stays reachable, and the seven that
-remain keep everything currently stacked beneath them. The shared `table()`
-builder in `app2.js` already emits a `<colgroup>`; give the column specs real
-per-column width intent while you are there, and the horizontal scroll should
-mostly disappear at desktop widths.
+remain keep everything currently stacked beneath them.
+
+The current `table()` builder in `app2.js` is the single most valuable thing to
+study before you replace it: thirteen tables are declared through it as column
+specs with `{ k, t, n, h, f, w }`, and that declarative shape is already right.
+Keep it. A `<DataTable columns={...} />` taking the same spec objects, with
+virtualised rows and reactive column visibility, is the direct translation — and
+give the specs real per-column width intent while you are there so the horizontal
+scroll mostly disappears at desktop widths.
 
 ## 4. Detail: a glass side panel, not a modal
 
@@ -294,12 +330,13 @@ The structure is modular — use it rather than working around it.
   backdrop manifest-level switches, not commented-out CSS.
 - Keep every flat definition intact underneath its glass rule, so the fallbacks
   are real rather than an afterthought.
-- `make_page.py` and `manifest.json` stay the assembly layer. If a bundler now
-  produces the JS, the manifest still declares what goes in and the Python still
-  emits the final file — do not scatter the build across two systems that both
-  think they own the output.
 - No CDN and no webfont at runtime. Dependencies are bundled, not fetched. The
   output opens from disk with no network.
+- Land it in reviewable stages, not one commit. Suggested order: build + compute
+  layer extracted with a numeric diff proving parity; then the shell, router and
+  tables in React at visual parity with today; then the glass; then the palette,
+  side panel and column picker; then the animation. I want to be able to see it
+  working at each stage.
 
 ## Verify by rendering
 
@@ -334,11 +371,15 @@ in there were found by rendering the page, not by reading it.
 Working code on a branch, plus:
 
 1. Before/after screenshots of everything above.
-2. The performance numbers, including anything you left flat and why.
-3. A note in `design-system/readme.md`: what shipped at which tier, what stayed
+2. **A numeric parity diff** — the same leaderboards, ratings, uncertainty bands,
+   round counts and rankings out of the rebuilt page as out of the current one.
+   The view is being rewritten; the numbers must not move. This is the single
+   most important check in the list.
+3. The performance numbers, including anything you left flat and why.
+4. A note in `design-system/readme.md`: what shipped at which tier, what stayed
    flat, the row cap you landed on, the seven columns you chose, and which prior
    art you adapted.
-4. Updated preview cards in `design-system/`, plus new ones for the palette,
+5. Updated preview cards in `design-system/`, plus new ones for the palette,
    pill, side panel and column picker. Tell me if the Claude Design project
    needs a redeploy.
 
