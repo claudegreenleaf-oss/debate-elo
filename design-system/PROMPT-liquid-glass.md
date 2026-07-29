@@ -74,6 +74,102 @@ The existing `dialog` and everything `dl-body` renders should move into it. Keep
 a real `<dialog>` underneath for the keyboard sheet and anything genuinely modal.
 Escape closes, focus is trapped while open, focus returns on close.
 
+## 5. The animation is the material
+
+This is the part I most want you to think hard about. Static glass is
+glassmorphism — a 2020 blur with a border. What makes it *Liquid* Glass is that
+it behaves like a physical lens under interaction. Four behaviours, in the order
+they matter here:
+
+**Morphing between shapes.** The single most distinguishing behaviour, and the
+one everyone skips. The pill should *become* the palette — one continuous
+surface changing shape — not fade out while a dialog fades in. Likewise a row
+becoming the side panel. Use the **View Transitions API** with
+`view-transition-name` on the shared surface; it went cross-browser mid-2025, so
+it is available to you now. This is where most of the perceived quality lives.
+
+**Lensing under interaction.** Refraction and the specular rim intensify on
+hover and press, so the surface reads as flexing rather than as a state change.
+Ties into the spec's `scale(.95)` press: the press and the lens are one gesture.
+
+**A specular highlight that tracks motion.** On iOS this follows device
+orientation; on the web it follows the pointer. One `pointermove` listener
+writing two CSS custom properties, consumed by a radial-gradient — throttle to
+`requestAnimationFrame`, and do not attach it per surface.
+
+**Adaptive translucency.** The material responds to what is behind it as you
+scroll: the pill contracts and its tint densifies as content moves under it. Do
+this with **CSS scroll-driven animations** (`scroll-timeline` / `view-timeline`)
+— Chrome/Edge 115+, Firefox 132+, Safari 18+, ~84% global support, and it runs
+on the compositor with zero main-thread JavaScript. On a page that also has to
+scroll a virtualised table at 60fps, that is not a stylistic preference.
+
+For the rim itself, the technique that separates a real lens from a blur is
+**chromatic aberration**: three `feDisplacementMap` passes at staggered scales,
+each isolated to one channel with `feColorMatrix`, recombined with
+`feBlend mode="screen"`. Pair with `feSpecularLighting` at tier 3. Isolate paint
+bounds with `contain: strict` — this is specifically what protects INP when
+rasterisation gets heavy.
+
+Hard rules on motion:
+
+- **Never animate a blur radius.** Animate opacity or transform, or cross-fade
+  two pre-blurred layers. Animating `backdrop-filter` re-rasterises every frame.
+- Anything that can run during scroll uses compositor-only properties.
+- Every motion has a still state that is already correct. `prefers-reduced-motion`
+  removes motion, never information.
+- Motion must not push past the four-surface compositing budget. If a transition
+  needs a fifth glass layer for 300ms, that is fine; a fifth permanent one is not.
+
+## Prior art — read this before you invent any of it
+
+I searched GitHub and the CSS-technique writeups so you don't have to. **Adapt,
+don't reinvent** — but mind the constraint that rules most of it out: this page
+is a single self-contained offline file with no build step, no modules and no
+libraries. React and WebGL implementations are *reference only*.
+
+**Directly adaptable — vanilla CSS/SVG/JS:**
+
+| Stars | Repo | Why |
+|---|---|---|
+| 1,088 | `shuding/liquid-glass` | Copy-paste Liquid Glass shader with SVG. Vanilla, no deps. Start here. |
+| 814 | `lucasromerodb/liquid-glass-effect-macos` | Pure HTML/CSS macOS-style demo |
+| 786 | `naughtyduk/liquidGL` | Ultra-light glassmorphism, deliberately small |
+| 730 | `archisvaze/liquid-glass` | Interactive iOS 26-style demo for the web |
+| 621 | `dashersw/liquid-glass-js` | Glass effects library, vanilla |
+| 224 | `deepika-builds/liquid-glass` | Real refraction via SVG displacement, one file, zero dependencies |
+| 80 | `nikdelvin/liquid-glass` | Aims at pixel-perfect iOS 26 using only CSS and SVG filters |
+| 0 | `dpawlikowski/liquid-glass` | Pure CSS+SVG with chromatic aberration, no WebGL or canvas. Unvetted — read it, don't trust it. |
+
+**Reference only — wrong platform, right ideas:**
+
+| Stars | Repo | Why |
+|---|---|---|
+| 5,739 | `rdev/liquid-glass-react` | The most-starred web implementation; the technique is worth reading |
+| 2,409 | `AndrewPrifer/liquid-dom` | Refracts the live DOM |
+| 546 | `iyinchao/liquid-glass-studio` | WebGL2/WebGPU, the highest-fidelity recreation. Use it to calibrate what the material *should* look like, then get as close as CSS+SVG allows. |
+| 462 | `samasante/liquid-glass` | Headless lens refracting live DOM in Safari |
+
+**Technique writeups** — the first is the deep one:
+
+- `kube.io/blog/liquid-glass-css-svg/` — refraction with CSS and SVG, properly explained
+- `blog.logrocket.com/how-create-liquid-glass-effects-css-and-svg/`
+- `medium.com/ekino-france/liquid-glass-in-css-and-svg-839985fcb88d`
+- `glass.outpacestudios.com` — live reference to compare against
+
+**Visual inspiration**, for the simplification half of the job as much as the
+glass: [dribbble.com](https://dribbble.com) (search "liquid glass dashboard",
+"data table UI"), [webdesignerwall.com](https://webdesignerwall.com),
+[cssnippets.shefali.dev](https://cssnippets.shefali.dev),
+[freefrontend.com/css-liquid-glass/](https://freefrontend.com/css-liquid-glass/),
+[codefronts.com/design-styles/css-liquid-glass/](https://codefronts.com/design-styles/css-liquid-glass/).
+Look at these for the *feel* of a calm, uncluttered analytical surface — then
+throw away anything that costs a fact. Most Dribbble data-table concepts show
+nine rows of fake data and would collapse under twelve thousand real ones.
+
+State what you took from where. If you pull a displacement-map recipe or a
+filter chain from one of these, say so in a comment next to it.
+
 ## The simplification brief
 
 The page currently reads as a stack of bordered boxes — box inside box inside
@@ -148,6 +244,12 @@ Minimum coverage:
 - The side panel open over a scrolling table
 - The command palette open, and mid-query
 - The column picker open
+- **The pill→palette morph mid-transition**, and the row→panel morph
+  mid-transition. Capture these as short traces or stepped frames — a still of
+  the end state proves nothing about the animation, which is the part I care
+  most about.
+- Frame time during the morphs, and during a pointer sweep across a glass
+  surface with the specular highlight tracking
 - Methodology, for the prose surface
 - 620px and below
 - `prefers-reduced-transparency`, `prefers-contrast: more`,
@@ -165,7 +267,8 @@ Working code on a branch, plus:
 1. Before/after screenshots of everything above.
 2. The performance numbers, including anything you left flat and why.
 3. A note in `design-system/readme.md`: what shipped at which tier, what stayed
-   flat, the row cap you landed on, and the seven columns you chose.
+   flat, the row cap you landed on, the seven columns you chose, and which prior
+   art you adapted.
 4. Updated preview cards in `design-system/`, plus new ones for the palette,
    pill, side panel and column picker. Tell me if the Claude Design project
    needs a redeploy.
