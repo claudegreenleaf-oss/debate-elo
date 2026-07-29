@@ -1,104 +1,175 @@
-# Prompt — Liquid Glass pass on the Debate Elo explorer
+# Prompt — the Liquid Glass build
 
-Paste the block below into a fresh Claude Code session at the repo root
-(`~/Code/THOMAS/Debate Elo`). It assumes commits `63976c1f` and `9017f599` are
-in place.
+Paste everything below the rule into a fresh Claude Code session at the repo
+root (`~/Code/THOMAS/Debate Elo`). Assumes `58442bc2` is in place.
 
 ---
 
-Read `design-system/readme.md` first, in full. It is the design system for this
-page and it already specifies the glass layer — the tiers, the tokens, the
-contrast floor, the places glass may and may not go, the compositing budget and
-the required fallbacks. Treat that section as the brief. Do not redesign it;
-implement it, and push back in one sentence if something in it is wrong.
+Read `design-system/readme.md` in full before touching anything. It specifies
+the glass layer already — four material layers, three tiers, the tint's contrast
+floor, where glass may and may not go, the four-surface budget, the required
+fallbacks — and it records two traps that will bite this work specifically.
+Treat it as the brief. Implement it; push back in a sentence if something in it
+is wrong, then keep going.
 
-## What I want
+This is an ambitious build. Four architecture decisions are already made. They
+are not up for debate, but if one is wrong on contact with the code, say so in a
+sentence and proceed with your fix.
 
-Build the glass layer, and in the same pass simplify the visual landscape. The
-page currently reads as a stack of bordered boxes — box inside box inside box.
-I want it to read as a few calm surfaces floating over content, with the
-information density completely intact. Fewer visible containers, not less
-information.
+## 1. Glass is made of the dataset
 
-Concretely, "simplify" means:
+An ambient backdrop sits fixed behind the entire page: the partnership network,
+drawn very faintly and drifting slowly. Glass refracts real data.
 
-- **Kill the box-in-box nesting.** A `.scroll` inside a panel inside `.wrap`,
-  each with its own hairline, is three borders describing one thing. Let one
-  surface own the edge and let whitespace and type hierarchy do the rest.
+- Precompute the layout **once** — reuse the stored network layout if there is
+  one — draw it to an offscreen canvas, and drift it with a `transform`. Do not
+  run a force simulation behind the page. Ever.
+- ~4% opacity on light, a little more on dark. It must be felt, not seen: if a
+  reader notices it as a picture rather than as texture, it is too strong.
+- It stops entirely under `prefers-reduced-motion`, and disappears under
+  `prefers-reduced-transparency`.
+
+Note the interaction with layout, because it decides whether any of this reads:
+content surfaces are opaque, so glass overlapping a table refracts *the table*,
+which is correct. The network only shows through in the gutters and margins.
+**This is why the simplification below matters** — the whitespace you win by
+deleting borders is the surface the material lives on. Treat generosity of
+margin as a glass requirement, not a taste preference.
+
+## 2. Navigation: a floating glass pill plus ⌘K
+
+Five primary tabs in a floating glass pill. The other eight move into a command
+palette on ⌘K / Ctrl-K that searches **tabs and entities together** — typing
+"riv" offers the Rivalries tab, and typing a name offers debaters, schools,
+tournaments and judges.
+
+- Primary five: Search, Debaters, Head to head, Network, Methodology. Everything
+  else is palette-reachable, and the pill gets an overflow affordance.
+- The palette is the page's new front door. It subsumes the existing `/` search
+  focus and should feel instant against 12,400 debaters — index once, reuse.
+- Keep the existing hash routing working: `TABS` still comes from
+  `manifest.json`, and a link to any tab must still resolve. Extend the router,
+  do not replace it.
+- `?` still opens the keyboard sheet, and it needs to document the palette.
+
+## 3. Tables: seven columns, eleven behind a glass picker
+
+Default to rank, debater, school, Elo (with its uncertainty band and round
+count), signal, form, last season. The other eleven go behind a glass column
+picker, persisted per table through the existing `store` helper.
+
+This is disclosure, not removal — every fact stays reachable, and the seven that
+remain keep everything currently stacked beneath them. The shared `table()`
+builder in `app2.js` already emits a `<colgroup>`; give the column specs real
+per-column width intent while you are there, and the horizontal scroll should
+mostly disappear at desktop widths.
+
+## 4. Detail: a glass side panel, not a modal
+
+A row opens a glass sheet sliding in from the right. The table stays visible, so
+you can click down a leaderboard and compare without losing your place — that is
+the point of the change, so do not let the panel cover the identity columns.
+
+The existing `dialog` and everything `dl-body` renders should move into it. Keep
+a real `<dialog>` underneath for the keyboard sheet and anything genuinely modal.
+Escape closes, focus is trapped while open, focus returns on close.
+
+## The simplification brief
+
+The page currently reads as a stack of bordered boxes — box inside box inside
+box. I want a few calm surfaces floating over content, with density completely
+intact. Fewer visible containers, not less information.
+
+- **Kill the box-in-box nesting.** `.scroll` inside a panel inside `.wrap`, each
+  with a hairline, is three borders describing one thing. One surface owns the
+  edge.
+- **One border weight, one hairline colour.** Audit what actually varies and
+  delete the rest.
 - **Reduce the eyebrow density.** Mono-uppercase micro-labels appear at four
-  sizes in a dozen places. There should be one eyebrow treatment, used less.
-- **Fewer default columns.** The Debaters table ships eighteen and scrolls
-  sideways. Pick the six or seven that carry the story, put the rest behind a
-  column picker, and remember the choice. This is the single biggest legibility
-  win available and it is a real design decision — make it and justify it.
-- **One border weight, one hairline colour.** Audit what actually varies.
+  sizes in a dozen places. One treatment, used less.
+- **Spend the recovered space on margin**, per decision 1.
 
-Non-negotiable: **information accessibility is preserved.** Every figure keeps
-its uncertainty band, its rank band and its round count. Nothing gets rounded,
-truncated, hidden behind a hover, or encoded by colour alone. Density stays.
-If simplifying costs a fact, don't do it — tell me instead.
+## Non-negotiable
+
+**Information accessibility is preserved.** Every figure keeps its uncertainty
+band, rank band and round count. Nothing gets rounded, truncated, hidden behind
+a hover, or encoded by colour alone. Figures stay tabular. Density stays. If
+simplifying would cost a fact, don't — tell me instead.
+
+Text over glass must clear 4.5:1 body / 3:1 large against a **worst-case**
+backdrop, computed both ways, not eyeballed. Blur is not contrast; the tint's
+opacity is what carries it.
+
+Everything reachable by keyboard, and the palette and side panel must be
+announced properly — this build adds two new interaction surfaces and both are
+easy to get wrong for a screen reader.
 
 ## Performance
 
-You may cap and virtualise the table body aggressively — that is sanctioned, and
-it is what buys the compositing budget for glass. Optimise excessively:
-virtualise or page the rows, `contain: paint` the glass surfaces, hold to the
-four-surface budget, never animate a blur radius, and keep glass off anything
-that repeats.
+Cap and virtualise the table body aggressively. That is sanctioned, and it is
+what buys the compositing budget for the glass. Optimise excessively: virtualise
+or page rows, `contain: paint` every glass surface, hold the four-surface
+budget, never animate a blur radius, keep glass off anything that repeats.
 
-Measure it. I want before/after numbers on at least: time to interactive on the
-Debaters tab, frame time while scrolling it, and layer count. If glass costs
-more than it earns on a given surface, leave that surface flat and say so.
+Measure it. Before/after on: time to interactive on Debaters, frame time while
+scrolling it, frame time with the side panel open over a scrolling table, and
+composited layer count. **If glass costs more than it earns on a surface, leave
+that surface flat and tell me.** I would rather have four surfaces that sing
+than nine that stutter.
 
 ## How to work
 
-The structure is already modular — use it rather than working around it:
+The structure is modular — use it rather than working around it.
 
-- `foundations/tokens.css` is the only place a value is defined. Add the
-  `--glass-*` tokens there.
-- Glass belongs in `chrome/` and in the specific components that float
-  (`dialog`, `controls` popover, `tooltip`, `chart` readout). It does not belong
-  in `tables`, `stat-grid`, or any `features/*` content surface.
-- `manifest.json` drives the build. If glass is worth toggling, make it a
-  manifest-level switch rather than commenting CSS out.
-- Keep the flat definitions intact underneath. Every glass rule sits on top of a
-  working opaque one, so the fallbacks are real and not an afterthought.
+- `foundations/tokens.css` is the only place a value is defined. `--glass-*`
+  goes there.
+- Glass belongs in `chrome/` and in the components that float — dialog/side
+  panel, the popovers, tooltip, chart readout. It does not belong in `tables`,
+  `stat-grid`, or any `features/*` content surface.
+- New surfaces get their own files: `chrome/palette.css`, `chrome/pill.css`,
+  `components/side-panel.css`, `components/column-picker.css`,
+  `foundations/backdrop.css`.
+- `manifest.json` drives the build. Make the glass layer and the ambient
+  backdrop manifest-level switches, not commented-out CSS.
+- Keep every flat definition intact underneath its glass rule, so the fallbacks
+  are real rather than an afterthought.
+- The page stays a single self-contained offline file. No CDN, no webfont, no
+  build step beyond `make_page.py`.
 
-## Verify by rendering, not by building
+## Verify by rendering
 
-The build succeeding proves nothing here. There is a working harness in this
-session's pattern: `python3 tools/make_page.py data/bundle.json <out>.html`,
-then Playwright + Chromium (both installed) to screenshot, capture console
-errors, and read computed styles. Use it.
+The build succeeding proves nothing. Playwright and Chromium are installed.
+Build with `python3 tools/make_page.py data/bundle.json <out>.html`, then
+screenshot, capture console errors, and read computed styles.
 
-Check at minimum:
+Minimum coverage:
 
-- Debaters tab, light and dark, at the top and scrolled
-- The dialog open over a table
-- The filter popover open
+- Debaters light and dark, at the top and scrolled
+- The side panel open over a scrolling table
+- The command palette open, and mid-query
+- The column picker open
 - Methodology, for the prose surface
-- A narrow viewport (620px and below)
-- `prefers-reduced-transparency`, `prefers-contrast: more`, and
-  `prefers-reduced-motion` all forced on — glass must collapse to opaque with no
-  layout shift
-- Contrast of text over glass against a black and a white backdrop, computed,
-  not eyeballed
+- 620px and below
+- `prefers-reduced-transparency`, `prefers-contrast: more`,
+  `prefers-reduced-motion` each forced — glass collapses to opaque, backdrop
+  stops, **no layout shift**
+- Computed contrast of text over glass against black and white backdrops
 
-Two traps are documented in `readme.md` under *Known-sharp edges* and both will
-bite this work specifically. Re-read them before you touch `th` or the font
-stack.
+Re-read *Known-sharp edges* before you touch `th` or the font stack. Both traps
+in there were found by rendering the page, not by reading it.
 
 ## Deliverable
 
 Working code on a branch, plus:
 
-1. Before/after screenshots of the surfaces above.
-2. The performance numbers.
-3. A short note in `design-system/readme.md` recording what shipped at which
-   tier, what stayed flat and why, and what the row cap ended up being.
-4. Updated preview cards in `design-system/` for anything whose appearance
-   changed, and tell me if the Claude Design project needs a redeploy.
+1. Before/after screenshots of everything above.
+2. The performance numbers, including anything you left flat and why.
+3. A note in `design-system/readme.md`: what shipped at which tier, what stayed
+   flat, the row cap you landed on, and the seven columns you chose.
+4. Updated preview cards in `design-system/`, plus new ones for the palette,
+   pill, side panel and column picker. Tell me if the Claude Design project
+   needs a redeploy.
 
-Show me the screenshots before committing. If a judgement call is genuinely
-mine — how many default columns, how far the glass goes on the masthead — make
-the call, ship it, and flag it rather than stopping to ask.
+Show me screenshots before committing. Where a call is genuinely mine — how far
+the pill floats, how strong the backdrop is — make it, ship it, flag it. Don't
+stop to ask.

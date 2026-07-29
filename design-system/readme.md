@@ -209,6 +209,21 @@ Things the live page does not yet have a designed answer for, in rough priority:
    `--glass-*` yet; `nav` carries a plain `backdrop-filter` and the rest of the
    chrome is flat. Implementing it also means capping or virtualising the table
    body, because the row cap is what buys the compositing budget.
+
+   Four architecture decisions are settled and waiting in
+   `PROMPT-liquid-glass.md`:
+
+   - **Glass is made of the dataset.** An ambient backdrop of the partnership
+     network, ~4% opacity, drifting, fixed behind the page. Glass over an opaque
+     table refracts the table, which is correct; the network reads in the
+     gutters — which makes margin generosity a material requirement rather than
+     a taste preference.
+   - **A floating glass pill plus ⌘K.** Five primary tabs; the other eight move
+     into a command palette that searches tabs and entities together.
+   - **Seven default columns, eleven behind a glass picker**, persisted per
+     table. Disclosure, not removal.
+   - **A glass side panel replaces the row dialog**, so the table stays visible
+     and a leaderboard can be read down without losing your place.
 1. **Per-column width intent.** The shared table builder now emits a
    `<colgroup>`, defaulting to 76px numeric / 150px text. Real per-column widths
    (region wants ~80px, best-break ~90px, name ~200px) would cut the horizontal
