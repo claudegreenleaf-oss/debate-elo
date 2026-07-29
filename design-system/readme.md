@@ -9,6 +9,13 @@ It is derived from the Apple web design specification at
 `getdesign.md/design-md/apple/DESIGN.md`, adapted for a dense analytical tool
 rather than a photography-first marketing site.
 
+The system is specified in two layers. The **flat layer** — everything below
+except *The glass layer* — is the baseline and is complete on its own; the page
+ships correctly with no translucency at all. The **glass layer** is an optional
+material pass on top of it, specified but not mandated. Any surface may fall
+back to its flat definition at any time, for a user preference, a capability
+gap, or a performance budget, without the layout changing.
+
 ---
 
 ## What the product actually is
@@ -83,6 +90,94 @@ Each of these is deliberate, and each is marked in the CSS where it occurs.
 | Exactly one shadow, on product renders only | One shadow token, spent on floating layers (the filter popover, the autocomplete, the methodology tooltip) | There are no product renders. Depth otherwise comes from surface alternation and `backdrop-filter`, as the spec prefers. |
 | Never a second accent colour | One interactive blue; a separate scoped data palette | A chart with one hue cannot encode a category. See rule 2 above. |
 | Breakpoints at 419/640/735/833/1023/1068/1440 | 620 and 380 | No hero art to re-crop. The real constraint is the width at which a table stops fitting. |
+| No decorative gradients; exactly one shadow | Both hold in the flat layer. The glass layer adds gradients and inset highlights, but only as *material* — a specular edge describing a surface, never ornament | See *The glass layer*. This is the one place the two Apple design languages genuinely disagree, and the newer one wins on chrome only. |
+
+---
+
+## The glass layer
+
+Optional. `getdesign.md`'s Apple spec predates Liquid Glass and forbids the
+gradients it depends on; where the two disagree, Liquid Glass wins on **chrome
+and floating layers**, and the older spec wins everywhere else. Content surfaces
+— tables, cards, charts, the stat grid — stay flat and opaque. A number is read
+against a stable background or it is not read.
+
+### What a glass surface is
+
+Four layers, in this order. Fewer than four is frost, not glass:
+
+1. **Backdrop** — `backdrop-filter: saturate(var(--glass-sat)) blur(var(--glass-blur))`
+2. **Tint** — a semi-opaque fill *over* the blur. Carries the contrast floor.
+3. **Specular edge** — a 1px inset highlight, brighter on the top edge than the
+   bottom. This is what reads as a physical surface rather than a blur.
+4. **Lensing** — edge refraction. Optional; see tiers.
+
+### Tokens
+
+```
+--glass-blur      20px          /* saturate(180%) blur(20px) is the spec baseline */
+--glass-sat       180%
+--glass-tint      >= 62% opaque /* the contrast floor — see below */
+--glass-edge      1px, top-biased white gradient
+--glass-spec      inset highlight
+--glass-lens      displacement scale, 0 when unsupported
+```
+
+### Tiers
+
+| Tier | What it adds | Cost | Where |
+|---|---|---|---|
+| **1 — Frost** | backdrop + tint + specular edge, CSS only | ~free | The floor. Every glass surface must look correct at this tier. |
+| **2 — Lensed** | edge refraction via a layered gradient mask | low | Chrome, dialog, popovers |
+| **3 — Refracted** | true displacement (`feDisplacementMap`) | high | Masthead and dialog only, behind `@supports` and a runtime capability check |
+
+Tier 1 is the contract. Tiers 2 and 3 are enhancements that must degrade to
+tier 1 silently.
+
+### The contrast floor
+
+Blur is not contrast. A blurred backdrop can be any luminance, so text over
+glass cannot be verified against it. The tint therefore carries a **minimum
+opacity** chosen so that the worst-case backdrop still clears **4.5:1** for body
+text and **3:1** for large text and UI marks. Verify against a black backdrop
+and a white one, not against a screenshot.
+
+### Where glass may go
+
+Glass is for surfaces that **float over content**:
+
+- the masthead and the tab bar
+- the filter popover, the autocomplete, the season menu
+- the dialog and its sticky header
+- the chart hover readout and the methodology tooltip
+- the keyboard sheet
+
+### Where glass may never go
+
+- **Anything that repeats.** Rows, cells, chips, badges, legend swatches. One
+  glass surface is a composite layer; a thousand is a stalled tab.
+- **`<th>`.** `backdrop-filter` on a table header applies per *cell* — eighteen
+  backdrop layers per header row. A sticky glass table header must be a single
+  overlay element positioned over the header, never the cells themselves.
+- **Behind a figure.** No rating, uncertainty band, axis label or matrix cell
+  may sit on a translucent background.
+- **Charts.** The plot area is opaque. Lensing distorts position, and position
+  is the encoding.
+
+### Budget
+
+At most **four** glass surfaces composited at once. Every glass surface is
+`position: fixed` or `sticky`, is `contain: paint`, and does not animate its
+blur radius — animate opacity or transform instead.
+
+### Required fallbacks
+
+Each of these collapses glass to its flat definition, with no layout shift:
+
+- `@media (prefers-reduced-transparency: reduce)` → opaque
+- `@media (prefers-contrast: more)` → opaque
+- `@supports not (backdrop-filter: blur(1px))` → opaque
+- `@media (prefers-reduced-motion: reduce)` → no sheen movement, no lensing animation
 
 ---
 
@@ -110,6 +205,10 @@ Each of these is deliberate, and each is marked in the CSS where it occurs.
 
 Things the live page does not yet have a designed answer for, in rough priority:
 
+0. **The glass layer is specified but not built.** Nothing in `tools/page/` uses
+   `--glass-*` yet; `nav` carries a plain `backdrop-filter` and the rest of the
+   chrome is flat. Implementing it also means capping or virtualising the table
+   body, because the row cap is what buys the compositing budget.
 1. **Per-column width intent.** The shared table builder now emits a
    `<colgroup>`, defaulting to 76px numeric / 150px text. Real per-column widths
    (region wants ~80px, best-break ~90px, name ~200px) would cut the horizontal
