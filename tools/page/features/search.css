@@ -1,0 +1,44 @@
+/* ===========================================================================
+   SEARCH — the landing tab
+
+   The field is DESIGN.md's search-input: canvas, hairline, pill radius. It is
+   set larger than the spec's utility search because it is the first thing on
+   the page and the only thing on this tab.
+
+   Result kinds are distinguished by typeface and size before colour, so the
+   list stays readable to anyone who cannot separate the hues.
+   =========================================================================== */
+
+.hero { padding: var(--s-xxl) 0 18px; text-align: center; }
+.hero input {
+  width: 100%; max-width: 620px;
+  font: 400 21px/1.19 var(--display); letter-spacing: -.374px;
+  padding: 13px var(--s-lg);
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  border-radius: var(--r-pill);
+}
+.hero input:focus { outline: 2px solid var(--accent-focus); outline-offset: -1px; }
+
+#results {
+  max-width: 720px; margin: var(--s-md) auto 0;
+  display: flex; flex-direction: column; gap: 1px;
+}
+.res {
+  display: block; width: 100%; text-align: left; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  padding: 9px 13px; cursor: pointer; font-family: var(--body); color: var(--ink);
+  animation: pop var(--dur) var(--ease) both; animation-delay: calc(var(--i) * 14ms);
+}
+.res:hover, .res.sel { background: var(--accent-soft); border-color: var(--accent); }
+.res .nm { font-weight: 600; }
+.res .meta {
+  display: block; font-family: var(--mono); font-size: 11px; color: var(--muted);
+  margin-top: 1px; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* Entity kinds are distinguished by type, not only by colour. */
+.k-deb    { font-family: var(--body); font-size: 15.5px; }
+.k-team   { font-family: var(--body); font-style: italic; font-size: 14.5px; }
+.k-school { font-family: var(--body); font-size: 15px; font-weight: 600; letter-spacing: -.224px; }
+.k-tourn  { font-family: var(--mono); font-size: 13px; letter-spacing: -.02em; }
+.k-judge  { font-family: var(--body); font-size: 13.5px; font-weight: 400; color: var(--ink-soft); }

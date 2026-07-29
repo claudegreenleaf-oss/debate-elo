@@ -1,0 +1,132 @@
+/* ===========================================================================
+   TOKENS — Apple DESIGN.md
+
+   The one file to edit to re-skin the whole page. Every colour, size, radius
+   and duration below is referenced by name downstream; no component file
+   contains a literal hex, a raw radius, or a bare duration.
+
+   The spec's central rule is one blue for every interactive element,
+   exclusively. That holds here without exception: --accent and --accent-focus
+   are the only colours a control may use to say it is a control.
+
+   Data ink is a separate, scoped palette that never signals interactivity —
+   see foundations/data-ink.css, plus the --h/--alt seeds the network and
+   rivalry canvases read through netPalette() and rivHues(). The #shuffle
+   button re-rolls that data palette only; the chrome is fixed hex and cannot
+   drift with it. This is the one place the page departs from a literal reading
+   of the spec, and it is what Apple itself does: a single blue interface over
+   multi-hue data, as in Health or Screen Time.
+   =========================================================================== */
+:root {
+  /* -- data-ink seeds. Read by JS, re-rolled by #shuffle. Chrome ignores them.
+        Seeded to the accent's own hue so an unshuffled page reads as one
+        family. -- */
+  --h: 211; --alt: 320; --sat: 34%; --aL: 32%;
+
+  /* -- brand & interactive -- */
+  --accent: #0066cc;        /* primary       — links, sort marks, selection */
+  --accent-focus: #0071e3;  /* primary-focus — the 2px keyboard ring */
+  --accent-soft: color-mix(in srgb, var(--accent) 8%, var(--surface));
+
+  /* -- surfaces -- */
+  --paper: #f5f5f7;         /* canvas-parchment — the page behind everything */
+  --surface: #ffffff;       /* canvas           — tables, cards, controls */
+  --raised: #fafafc;        /* surface-pearl    — a step up from canvas */
+
+  /* -- text -- */
+  --ink: #1d1d1f;
+  --ink-soft: #333333;      /* ink-muted-80 */
+  --muted: #7a7a7a;         /* ink-muted-48 */
+
+  /* -- structure -- */
+  --line: #e0e0e0;          /* hairline     — 1px card and table borders */
+  --line-soft: #f0f0f0;     /* divider-soft — row rules inside a table */
+
+  /* -- semantic data ink. Not chrome: these encode a result, never an
+        affordance. Apple system colours, accessible variants. -- */
+  --good: #248a3d;          /* systemGreen  — win, gov */
+  --bad:  #d70015;          /* systemRed    — loss, opp */
+  --warn: #c93400;          /* systemOrange — a qualified number */
+  --accent2: #a8138a;       /* annotation   — peak marks, upsets, milestones */
+
+  /* -- type. The spec wants SF Pro Display at >=19px and SF Pro Text below.
+        -apple-system is the way to ask for that: on Apple platforms it *is*
+        SF Pro, and it switches optical size at 20px on its own, which is the
+        threshold the spec describes.
+
+        Naming "SF Pro Display" first instead looks equivalent and is not. On a
+        machine with the OTFs installed from Apple's developer downloads it
+        binds to those static files, which drops the optical sizing and fails
+        to rasterize in some engines — the page rendered completely textless in
+        headless Chromium. The literal names stay as a fallback for non-Apple
+        systems that happen to have them; Inter is the documented substitute
+        for everything else. -- */
+  --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter",
+             system-ui, sans-serif;
+  --body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
+          system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  /* -- radius ramp. The spec's grammar, whole. Mixing these arbitrarily is the
+        thing it explicitly forbids, so each step has exactly one job. -- */
+  --r-xs: 5px;              /* inline chips, micro badges */
+  --r-sm: 8px;              /* cards, table shells, inputs, buttons */
+  --r-md: 11px;             /* capsules, popovers, callouts */
+  --r-lg: 18px;             /* the dialog */
+  --r-pill: 9999px;         /* search, chips, primary actions, meters */
+
+  /* -- spacing, 8px base -- */
+  --s-xxs: 4px; --s-xs: 8px; --s-sm: 12px; --s-md: 17px;
+  --s-lg: 24px; --s-xl: 32px; --s-xxl: 48px; --s-section: 80px;
+
+  /* -- motion. scale(.95) on press is the spec's universal micro-interaction;
+        everything here is one of three durations on one curve. -- */
+  --dur-fast: .15s; --dur: .25s; --dur-slow: .4s;
+  --ease: cubic-bezier(.28, .11, .32, 1);
+  --press: scale(.95);
+
+  /* -- elevation. Exactly one shadow exists, and only a floating layer may use
+        it. Depth otherwise comes from surface alternation or blur. -- */
+  --shadow: rgba(0, 0, 0, .22) 3px 5px 30px 0;
+  --blur: saturate(180%) blur(20px);
+  --veil: color-mix(in srgb, var(--paper) 72%, transparent);
+
+  /* -- the sticky tab bar's height. Table headers rest below it rather than
+        under it; nav never wraps, so this is stable. -- */
+  --nav-h: 45px;
+}
+
+/* Dark. Built from the spec's own tile darks (#272729 / #2a2a2c) over true
+   black, with primary-on-dark (#2997ff) as the accent exactly as specified. */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --accent: #2997ff;        /* primary-on-dark */
+  --accent-focus: #2997ff;
+  --paper: #000000;         /* surface-black */
+  --surface: #1d1d1f;
+  --raised: #272729;        /* surface-tile-1 */
+  --ink: #f5f5f7;
+  --ink-soft: #cccccc;      /* body-muted */
+  --muted: #86868b;
+  --line: #38383a;
+  --line-soft: #2a2a2c;     /* surface-tile-2 */
+  --good: #30d158;
+  --bad:  #ff453a;
+  --warn: #ff9f0a;
+  --accent2: #cc3db4;
+} }
+:root[data-theme="dark"] {
+  --accent: #2997ff;
+  --accent-focus: #2997ff;
+  --paper: #000000;
+  --surface: #1d1d1f;
+  --raised: #272729;
+  --ink: #f5f5f7;
+  --ink-soft: #cccccc;
+  --muted: #86868b;
+  --line: #38383a;
+  --line-soft: #2a2a2c;
+  --good: #30d158;
+  --bad:  #ff453a;
+  --warn: #ff9f0a;
+  --accent2: #cc3db4;
+}

@@ -1,0 +1,85 @@
+/* ===========================================================================
+   FEEDBACK — the one form on the site
+
+   .fb-send is DESIGN.md's button-primary, exactly: primary blue, white label
+   at 17px/400, 11px 22px padding, pill radius, scale(.95) on press.
+
+   DESIGN.md lists form validation as a known gap, so the error treatment here
+   is this page's own: --bad on the border and a line beneath, never colour
+   alone, and the message names what to fix.
+   =========================================================================== */
+
+.fb { max-width: 680px; }
+.fb h2 { font: 600 28px/1.14 var(--display); letter-spacing: -.374px; margin: 6px 0; }
+.fb-lede {
+  font: 400 17px/1.47 var(--body); letter-spacing: -.374px;
+  color: var(--muted); margin: 0 0 var(--s-lg); max-width: 58ch;
+}
+
+.fb-field { display: block; margin-bottom: var(--s-md); }
+.fb-field > span {
+  display: flex; align-items: center; font-family: var(--mono); font-size: 9.5px;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 5px;
+}
+.fb-field .opt {
+  font-style: normal; text-transform: none; letter-spacing: 0;
+  margin-left: 5px; color: var(--muted); opacity: .7;
+}
+.fb-field select, .fb-field input[type=text], .fb-field textarea {
+  width: 100%; font-family: var(--body); font-size: 14px; padding: 9px 11px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  border-radius: var(--r-sm);
+}
+.fb-field textarea { resize: vertical; line-height: 1.5; min-height: 110px; }
+.fb-field select:focus, .fb-field input:focus, .fb-field textarea:focus {
+  outline: 2px solid var(--accent-focus); outline-offset: -1px;
+}
+.fb-field .bad { border-color: var(--bad); }
+.fb-err {
+  display: block; font-style: normal; font-size: 12px;
+  color: var(--bad); margin-top: var(--s-xxs);
+}
+.fb-err:empty { display: none; }
+.fb-count {
+  display: block; font-style: normal; font-family: var(--mono); font-size: 10.5px;
+  color: var(--muted); margin-top: var(--s-xxs); text-align: right;
+}
+
+.fb-actions {
+  display: flex; gap: 9px; flex-wrap: wrap; align-items: center; margin: var(--s-lg) 0 var(--s-sm);
+}
+/* button-primary */
+.fb-send {
+  font: 400 17px/1.24 var(--body); letter-spacing: -.374px;
+  padding: 11px 22px; background: var(--accent); color: #ffffff;
+  border: 1px solid var(--accent); border-radius: var(--r-pill); cursor: pointer;
+}
+.fb-send:hover { filter: brightness(1.08); }
+.fb-copy {
+  font-family: var(--mono); font-size: 11px; text-transform: uppercase;
+  letter-spacing: .06em; background: none; border: 1px solid var(--line);
+  color: var(--muted); padding: 9px var(--s-sm); border-radius: var(--r-pill); cursor: pointer;
+}
+.fb-copy:hover { border-color: var(--accent); color: var(--accent); }
+.fb-copy.ok { border-color: var(--good); color: var(--good); }
+.fb-note code { font-family: var(--mono); font-size: 11px; }
+
+.fb-state {
+  border: 1px solid var(--line); border-left-width: 3px; background: var(--surface);
+  padding: var(--s-sm) 14px; border-radius: var(--r-md); font-size: 13.5px; margin-top: var(--s-md);
+}
+.fb-state[hidden] { display: none; }
+.fb-state.ok { border-left-color: var(--good); }
+.fb-state.bad { border-left-color: var(--bad); }
+.fb-state b {
+  font-family: var(--mono); font-size: 10px; letter-spacing: .08em;
+  text-transform: uppercase; margin-right: 7px;
+}
+.fb-state.ok b { color: var(--good); }
+.fb-state.bad b { color: var(--bad); }
+.fb-state a { color: var(--accent); }
+
+@media (max-width: 620px) {
+  .fb-actions { flex-direction: column; align-items: stretch; }
+  .fb-send, .fb-copy { width: 100%; }
+}

@@ -1,0 +1,62 @@
+/* ===========================================================================
+   DIALOG — the detail sheet behind every clickable row
+
+   --r-lg, the largest radius in the grammar, because it is the largest
+   floating surface. Its backdrop is a scrim of --ink rather than plain black,
+   so it tints with the theme.
+   =========================================================================== */
+
+dialog {
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  max-width: 900px; width: 94vw; padding: 0; border-radius: var(--r-lg);
+  animation: dlg var(--dur) var(--ease) both;
+}
+dialog::backdrop { background: color-mix(in srgb, var(--ink) 55%, transparent); }
+
+.dl-head {
+  border-bottom: 1px solid var(--line); padding: var(--s-md) var(--s-lg);
+  display: flex; justify-content: space-between; align-items: flex-start;
+  gap: 14px; position: sticky; top: 0; background: var(--surface); z-index: 3;
+}
+.dl-head h3 {
+  font: 600 20px/1.2 var(--display); letter-spacing: -.374px;
+  margin: 0 0 2px; overflow-wrap: anywhere;
+}
+.dl-head .counts {
+  font-family: var(--mono); font-size: 11px; color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.dl-body { padding: var(--s-md) var(--s-lg) var(--s-lg); max-height: 72vh; overflow-y: auto; }
+.dl-body h4 {
+  font-family: var(--mono); font-size: 9.5px; letter-spacing: .09em;
+  text-transform: uppercase; color: var(--accent); margin: var(--s-lg) 0 7px;
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+
+/* ---- copy a link to what is open ---- */
+.dl-link {
+  font-family: var(--mono); font-size: 9.5px; text-transform: uppercase;
+  letter-spacing: .06em; background: none; border: 1px solid var(--line);
+  color: var(--muted); padding: var(--s-xxs) var(--s-xs); border-radius: var(--r-xs);
+  cursor: pointer; margin-left: auto; flex: none; align-self: center;
+}
+.dl-link:hover { border-color: var(--accent); color: var(--accent); }
+.dl-link.ok { border-color: var(--good); color: var(--good); }
+
+.close {
+  background: none; border: none; font-size: 22px; cursor: pointer;
+  color: var(--muted); line-height: 1; flex: none;
+}
+.close:hover { color: var(--bad); }
+
+/* The dialog is the whole screen on a phone, and its body gets the height. */
+@media (max-width: 620px) {
+  dialog {
+    width: 100vw; max-width: 100vw; border-radius: 0;
+    border-left: none; border-right: none; margin: 0; max-height: 100vh;
+  }
+  .dl-head { padding: var(--s-sm) 14px; }
+  .dl-head h3 { font-size: 17px; }
+  .dl-body { padding: var(--s-sm) 14px var(--s-lg); max-height: calc(100vh - 92px); }
+}

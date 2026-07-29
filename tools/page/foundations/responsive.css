@@ -1,0 +1,38 @@
+/* ===========================================================================
+   RESPONSIVE — the page frame on a small screen
+
+   Only frame-level rules live here: the body, the wrap, the masthead, the tab
+   bar, the hero, and the shared control row. Everything component- or
+   feature-specific keeps its own breakpoints in its own file, directly beneath
+   the rules it overrides — so changing how the stat grid behaves on a phone
+   means opening components/stat-grid.css, not this file.
+
+   Loaded last so these always win.
+
+   DESIGN.md's structural breakpoints are 419 / 640 / 735 / 833 / 1023 / 1068 /
+   1440. This page uses 620 and 380: it has no product renders or hero art to
+   re-crop, and its real constraint is the width at which a table stops fitting.
+   =========================================================================== */
+
+@media (max-width: 620px) {
+  body { font-size: 14.5px; }
+  .wrap { padding: 0 var(--s-sm) var(--s-section); }
+
+  header.top { padding: 14px 0 10px; gap: var(--s-xs); }
+  h1 { font-size: 19px; }
+  .tools { gap: 5px; }
+
+  nav { margin-bottom: var(--s-md); -webkit-overflow-scrolling: touch; }
+  nav button { padding: 10px 11px; font-size: 12.5px; }
+
+  .hero { padding: var(--s-lg) 0 var(--s-sm); }
+  .hero input { font-size: 17px; padding: var(--s-sm) 18px; }
+
+  .controls { gap: 7px; }
+  .controls input[type=search] { flex: 1 1 100%; }
+  .filters { flex: 1 1 100%; }
+  .ftoggle { width: 100%; }
+  .fbody { left: 0; right: 0; min-width: 0; }
+  .frange { grid-template-columns: 1fr 1fr; }
+  .frange span { grid-column: 1 / -1; }
+}

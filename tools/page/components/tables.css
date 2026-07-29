@@ -1,0 +1,135 @@
+/* ===========================================================================
+   TABLES — the page's primary surface
+
+   Columns hold their width and cells wrap, so a long school name never drags a
+   column sideways. Headers stick beneath the frosted tab bar (--nav-h) and
+   carry the same blur, so a scrolled table still reads as one object.
+
+   DEVIATION from DESIGN.md: the spec documents no hover state and puts body at
+   17px. Neither survives contact with a twelve-thousand-row table — row hover
+   is how you track a line across sixteen columns. Everything else here is the
+   spec: hairline rules, one accent, --r-sm shells, tabular figures.
+   =========================================================================== */
+
+.scroll {
+  overflow-x: auto; border: 1px solid var(--line);
+  background: var(--surface); border-radius: var(--r-sm);
+}
+
+/* min-width: max-content lets the colgroup the builder emits actually hold.
+   Without it, table-layout: fixed scales every column down to fit the
+   container, which is how seventeen columns ended up at seventy pixels each
+   and names broke mid-word. Now the table keeps its columns and .scroll
+   carries it sideways, which is what that container was always for. */
+table {
+  border-collapse: collapse; width: 100%; min-width: max-content;
+  font-size: 13px; table-layout: fixed;
+}
+col.w-name { width: 210px; } col.w-sm { width: 74px; } col.w-md { width: 120px; }
+col.w-lg { width: 260px; } col.w-xs { width: 56px; }
+
+/* break-word, not anywhere. `anywhere` also shrinks the column's min-content
+   width, which is what let a fixed-layout table squeeze "Shannon Bonet" down
+   to "Shann / on Bonet" and "Harriton" to "Harrito / n". break-word still
+   breaks an unbroken string that genuinely cannot fit, but tries the spaces
+   first and stops the column from collapsing to a few characters. */
+th, td {
+  padding: 7px 11px; text-align: left; border-bottom: 1px solid var(--line-soft);
+  vertical-align: top; overflow-wrap: break-word; word-break: normal; hyphens: auto;
+}
+td { max-width: 260px; }
+td.tn { max-width: 300px; }
+
+/* ---- header ---- */
+/* Opaque, not frosted. backdrop-filter here would apply per cell rather than
+   per row — sixteen separate backdrop layers on every header, over a table
+   thousands of rows long — and Chromium drops the whole tbody trying to
+   composite it. The frost belongs to nav, which is one element. */
+th {
+  font-family: var(--mono); font-size: 9.5px; letter-spacing: .07em;
+  text-transform: uppercase; color: var(--muted);
+  background: var(--paper);
+  /* top: 0, not an offset below the tab bar — .scroll has overflow-x, which
+     makes it the sticky container, so the offset would push the header down
+     over the first rows instead of clearing the nav. */
+  position: sticky; top: 0; cursor: pointer;
+  border-bottom: 1px solid var(--line); user-select: none;
+  white-space: nowrap; z-index: 2;
+  transition: color var(--dur-fast) var(--ease);
+}
+th:hover { color: var(--accent); }
+th[aria-sort] { color: var(--accent); }
+th::after {
+  content: ""; display: inline-block; width: 0; height: 0; margin-left: 5px;
+  vertical-align: 2px; opacity: 0;
+}
+th[aria-sort="descending"]::after {
+  opacity: 1; border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent; border-top: 5px solid var(--accent);
+}
+th[aria-sort="ascending"]::after {
+  opacity: 1; border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent; border-bottom: 5px solid var(--accent);
+}
+
+/* ---- rows ---- */
+tbody tr { animation: row var(--dur) var(--ease) both; animation-delay: calc(var(--i) * 8ms); }
+tbody tr:hover { background: var(--accent-soft); }
+tbody tr[data-open] { cursor: pointer; }
+tbody tr:last-child td { border-bottom: none; }
+
+th.num, td.num {
+  text-align: right; font-variant-numeric: tabular-nums;
+  font-family: var(--mono); font-size: 12px; white-space: nowrap; letter-spacing: 0;
+}
+
+/* ---- a competitive number carries its rank beneath it ---- */
+.rk {
+  display: block; font-size: 9.5px; color: var(--muted);
+  letter-spacing: .02em; margin-top: 1px; font-weight: 400;
+}
+.rd { color: var(--muted); font-size: 11px; }
+.up { color: var(--good); } .dn { color: var(--bad); }
+.w { color: var(--good); font-weight: 700; } .l { color: var(--bad); font-weight: 700; }
+.s { color: var(--muted); font-weight: 700; }
+.elim, .bal {
+  font-family: var(--mono); font-size: 9px; color: var(--muted);
+  border: 1px solid var(--line); border-radius: var(--r-xs);
+  padding: 0 3px; margin-left: var(--s-xxs);
+}
+.broke { color: var(--accent); font-weight: 600; }
+
+/* ---- uncertainty ----
+   The ± sits with the number it belongs to but must never be mistaken for it,
+   so it is smaller, muted, and never wraps away from its rating. */
+.se { font-size: 10.5px; color: var(--muted); font-weight: 400; white-space: nowrap; }
+.rk.band { color: var(--muted); font-variant-numeric: tabular-nums; }
+td .rk.band { font-size: 9px; }
+
+/* ---- how much record is behind a rating ----
+   Sits under the number in the slot the rank band uses, so a rating is never
+   read without the two facts that qualify it. */
+.rk.rec { color: var(--muted); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+td .rk.rec { font-size: 9px; }
+
+/* ---- signal: elo_rel, 0..1 ----
+   A bar rather than a bare decimal, because 0.50 against 0.58 means nothing
+   cold. Scaled 0.30-0.65, which is the range the whole database occupies. */
+.rel {
+  display: block; height: 3px; margin-top: 3px; background: var(--line);
+  border-radius: var(--r-pill); overflow: hidden;
+}
+.rel i { display: block; height: 100%; background: var(--accent); border-radius: var(--r-pill); }
+
+/* ---- empty state ----
+   A filter that matches nothing used to leave a header over blank space. */
+tr.empty td { text-align: center; padding: var(--s-xl) var(--s-md); color: var(--muted); }
+tr.empty b {
+  display: block; font: 600 17px/1.24 var(--body); letter-spacing: -.374px;
+  color: var(--ink); margin-bottom: var(--s-xxs);
+}
+tr.empty .more { margin-top: 10px; }
+
+@media (max-width: 620px) {
+  th, td { padding: 6px var(--s-xs); }
+}

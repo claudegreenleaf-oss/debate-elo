@@ -1,0 +1,55 @@
+/* ===========================================================================
+   CHIPS, BADGES, KEYS — the small inline marks
+
+   Chips are --r-pill, matching DESIGN.md's configurator-option-chip. Badges
+   that ride inside a table cell are --r-xs, the smallest step, so they read as
+   annotation rather than as another control.
+   =========================================================================== */
+
+/* ---- chips ---- */
+.chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 3px; font-family: var(--body);
+  font-size: 12px; background: var(--raised); border: 1px solid var(--line);
+  color: var(--ink); padding: var(--s-xxs) var(--s-xs); border-radius: var(--r-pill);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease),
+              color var(--dur-fast) var(--ease),
+              transform var(--dur-fast) var(--ease);
+}
+.chip:hover { border-color: var(--accent); color: var(--accent); }
+.chip span { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+
+/* ---- title badges ----
+   Laurel for the all-time tier, then a rosette that loses a ring per step
+   down: distinguishable by silhouette, not only by colour. The gold is the one
+   hue on the page that is neither chrome nor data — it is a rank insignia, and
+   it is deliberately outside both palettes. */
+svg.t {
+  width: 14px; height: 14px; vertical-align: -2px; margin-right: var(--s-xxs);
+  flex: none; stroke: currentColor;
+}
+.t-ATGM, .t-GM, .t-IM, .t-FM, .t-CM { fill: currentColor; }
+.t-ATGM { color: #b8860b; }
+.t-GM   { color: #c9a227; }
+.t-IM   { color: var(--accent); }
+.t-FM   { color: var(--muted); }
+.t-CM   { color: var(--line); }
+:root[data-theme="dark"] .t-CM, :root[data-theme="dark"] .t-FM { fill: var(--muted); }
+
+/* A number that needs qualifying carries this. */
+.q { color: var(--warn); font-weight: 600; margin-left: 3px; cursor: help; }
+
+/* ---- milestone marks ---- */
+svg.m {
+  width: 11px; height: 11px; vertical-align: -1px; margin-right: var(--s-xxs);
+  flex: none; fill: var(--accent2); opacity: .85;
+}
+svg.m[class*="m-I"] { opacity: .75; }
+
+/* ---- keyboard keys ---- */
+kbd {
+  font-family: var(--mono); font-size: 11px; background: var(--raised);
+  border: 1px solid var(--line); border-bottom-width: 2px;
+  border-radius: var(--r-xs); padding: 2px 6px; color: var(--ink); white-space: nowrap;
+}

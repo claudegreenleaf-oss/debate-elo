@@ -1,0 +1,53 @@
+/* ===========================================================================
+   BASE — reset, page frame, shared motion, global focus
+
+   DEVIATION from DESIGN.md: the spec sets body to 17px/1.47 and forbids going
+   below it. That is an editorial rule for prose, and this page is mostly a
+   twelve-thousand-row table. The UI baseline stays at 15px; actual prose gets
+   the spec's 17px/1.47/-0.374px through .prose in type.css. Every other part
+   of the type ramp is followed exactly.
+   =========================================================================== */
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 15px;
+  line-height: 1.5;
+  letter-spacing: -.01em;   /* the spec's tight cadence, at UI scale */
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  transition: background var(--dur-slow) var(--ease),
+              color var(--dur-slow) var(--ease);
+}
+
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 20px var(--s-section); }
+
+/* ---- shared motion ----
+   Five keyframes serve the whole page. Anything that animates uses one of
+   them at one of the three durations on the one curve. */
+@keyframes fade  { from { opacity: 0; transform: translateY(5px); } }
+@keyframes pop   { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes row   { from { opacity: 0; transform: translateY(3px); } }
+@keyframes pulse { 50% { opacity: .2; } }
+@keyframes dlg   { from { opacity: 0; transform: translateY(14px) scale(.985); } }
+
+/* The spec's universal micro-interaction: everything pressable scales to .95.
+   Applied once here rather than restated per component. */
+button:active, [role="tab"]:active, .chip:active, .res:active { transform: var(--press); }
+button, [role="tab"], .chip, .res { transition: transform var(--dur-fast) var(--ease); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  button:active, [role="tab"]:active, .chip:active, .res:active { transform: none; }
+}
+
+/* ---- focus ----
+   One ring, one colour, everywhere. DESIGN.md: 2px solid primary-focus. */
+:focus-visible { outline: 2px solid var(--accent-focus); outline-offset: 2px; }
+
+/* ---- utilities ---- */
+.muted { color: var(--muted); }
+.small { font-size: 12px; }

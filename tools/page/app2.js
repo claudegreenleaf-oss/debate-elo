@@ -26,7 +26,9 @@ function table(host, get, cols, opts = {}) {
   el.innerHTML = `<div class="controls"><input type="search" placeholder="${opts.ph || 'filter…'}"
       value="${esc(q)}" aria-label="${opts.ph || 'filter'}">
     ${opts.extra || ''}</div>
-    <div class="scroll"><table><thead><tr>${cols.map(c =>
+    <div class="scroll"><table><colgroup>${cols.map(c =>
+      `<col style="width:${c.w || (c.n ? '76px' : '150px')}">`).join('')}</colgroup>
+    <thead><tr>${cols.map(c =>
       `<th class="${c.n ? 'num' : ''}" data-k="${c.k}">${c.t}${c.h ? tip(c.h) : ''}</th>`).join('')}</tr></thead>
     <tbody></tbody></table></div><div class="count"></div>`;
   const inp = el.querySelector('input'), tb = el.querySelector('tbody'), cnt = el.querySelector('.count');
@@ -1211,15 +1213,12 @@ function buildSearch() {
 }
 
 /* ---------------- chrome ---------------- */
-const TABS = [['search', 'Search'], ['debaters', 'Debaters'], ['h2h', 'Head to head'],
-  ['teams', 'Partnerships'], ['schools', 'Schools'], ['tournaments', 'Tournaments'],
-  ['judges', 'Judges'], ['network', 'Network'], ['circuits', 'Circuits'],
-  ['rivalries', 'Rivalries'], ['eras', 'Eras'], ['methodology', 'Methodology'],
-  ['feedback', 'Feedback']];
-// Tabs that walk the whole round history before they can draw anything. They
-// used to freeze on the click with the old tab still on screen, which reads as
-// a broken button; now the panel is on screen saying so before the work starts.
-const HEAVY = new Set(['network', 'circuits', 'rivalries', 'eras', 'debaters']);
+// TABS and HEAVY are generated from tools/page/manifest.json and injected ahead
+// of this file — the manifest is the one place a tab is added, renamed, marked
+// heavy, or switched off. HEAVY names the tabs that walk the whole round
+// history before they can draw anything: they used to freeze on the click with
+// the old tab still on screen, which reads as a broken button, so now the panel
+// is up saying so before the work starts.
 const nav = document.getElementById('tabs');
 nav.innerHTML = TABS.map(([k, t], i) => `<button data-k="${k}" role="tab" aria-selected="${i === 0}">${t}</button>`).join('');
 const built = new Set();

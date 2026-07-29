@@ -1,0 +1,53 @@
+/* ===========================================================================
+   STATUS — what a table is showing, how many rows, and whether it is still
+   working
+
+   These are the marks that keep a number honest: the scope bar says which
+   season you are looking at, the count says how much of the set is on screen,
+   and the working state says a heavy tab has not hung.
+   =========================================================================== */
+
+/* ---- what this table is showing ----
+   The season selector is in the far corner of the header and nobody sees it,
+   so an all-time table gets read as a current one. */
+.scope {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  background: var(--raised); border: 1px solid var(--line);
+  border-left: 3px solid var(--accent); border-radius: var(--r-md);
+  padding: 9px var(--s-sm); margin-bottom: 11px; font-size: 12.5px;
+}
+.scope b {
+  font-family: var(--mono); font-size: 10px; letter-spacing: .09em;
+  text-transform: uppercase; color: var(--accent); flex: none;
+}
+.scope span { color: var(--muted); min-width: 0; flex: 1 1 300px; }
+.scope-go {
+  font-family: var(--mono); font-size: 10px; text-transform: uppercase;
+  letter-spacing: .06em; background: var(--surface); border: 1px solid var(--line);
+  color: var(--ink-soft); padding: 5px 9px; border-radius: var(--r-xs);
+  cursor: pointer; flex: none;
+}
+.scope-go:hover { border-color: var(--accent); color: var(--accent); }
+
+/* ---- row count ---- */
+.count { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: var(--s-xs); }
+.count .more { margin: 0 0 0 var(--s-xs); padding: 2px var(--s-xs); vertical-align: 1px; }
+.count .shown { color: var(--ink-soft); }
+
+/* ---- a heavy tab says it is working ---- */
+.working {
+  font-family: var(--mono); font-size: 12px; color: var(--muted);
+  padding: var(--s-xxl) 0; text-align: center;
+}
+.working::after {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 7px;
+  border-radius: var(--r-pill); background: var(--accent);
+  animation: pulse 1s ease-in-out infinite;
+}
+
+/* ---- awards legend ---- */
+.legend {
+  display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px;
+  color: var(--muted); margin: 10px 0 0; align-items: center;
+}
+.legend b { color: var(--ink); font-weight: 600; }

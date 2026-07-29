@@ -1,0 +1,43 @@
+/* ===========================================================================
+   STAT GRID — the block of headline figures above a table
+
+   Cells are separated by the page's own background showing through a 1px gap
+   rather than by borders, so every tile is a clean rectangle. Figures are
+   SF Pro Display at 20px, tabular, so a column of them stays aligned as it
+   ticks.
+   =========================================================================== */
+
+.grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 1px; background: var(--line); border: 1px solid var(--line);
+  border-radius: var(--r-sm); overflow: hidden; margin: var(--s-xxs) 0 6px;
+}
+.grid > div { background: var(--surface); padding: 10px var(--s-sm); min-width: 0; }
+
+.grid span {
+  display: block; font-family: var(--mono); font-size: 9px; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--muted); overflow-wrap: anywhere;
+}
+.grid b {
+  font: 600 20px/1.2 var(--display); letter-spacing: -.374px;
+  font-variant-numeric: tabular-nums; display: block; overflow-wrap: anywhere;
+}
+.grid em {
+  font-style: normal; font-size: 11px; color: var(--muted);
+  display: block; overflow-wrap: anywhere;
+}
+
+/* The qualifiers that ride with a headline figure are larger here than in a
+   table cell, because there is room and they matter more. */
+.grid .se { font-size: 12px; }
+.grid .rk.rec { font-size: 11px; margin-top: 3px; }
+.grid .rel { height: 5px; margin-top: 6px; }
+
+/* A grid of 132px boxes became one column of very tall cells on a phone. */
+@media (max-width: 620px) {
+  .grid { grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); }
+  .grid b { font-size: 17px; }
+}
+@media (max-width: 380px) {
+  .grid { grid-template-columns: 1fr 1fr; }
+}

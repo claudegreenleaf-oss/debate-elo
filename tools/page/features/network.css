@@ -1,0 +1,45 @@
+/* ===========================================================================
+   NETWORK — the partnership graph, drawn to canvas
+
+   Node colour comes from netPalette() in app5.js, which reads the --h/--alt
+   seeds rather than any token here: the canvas cannot use CSS variables, so
+   the palette is resolved in JS and cached. The #shuffle button re-rolls those
+   seeds, which is why the graph repaints and the chrome does not.
+   =========================================================================== */
+
+#net-wrap {
+  position: relative; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+#net { display: block; width: 100%; cursor: grab; touch-action: none; }
+#net:active { cursor: grabbing; }
+
+/* The ramp is filled in from the same table the canvas draws with, so the key
+   can never drift from what is on screen. */
+.net-legend {
+  position: absolute; left: var(--s-sm); right: var(--s-sm); bottom: 10px;
+  display: flex; gap: var(--s-xs); align-items: center; flex-wrap: wrap; row-gap: var(--s-xxs);
+  font-family: var(--mono); font-size: 10px; color: var(--muted);
+  pointer-events: none;
+}
+.net-legend .ramp { display: block; width: 90px; height: 7px; border-radius: var(--r-pill); }
+.net-legend .key { display: inline-flex; align-items: center; gap: var(--s-xxs); }
+.net-legend .key i { width: 8px; height: 8px; border-radius: var(--r-pill); display: block; }
+
+#net-tip { max-width: 220px; }
+
+.net-hint {
+  position: absolute; right: var(--s-sm); top: 10px; font-family: var(--mono);
+  font-size: 10px; color: var(--muted); pointer-events: none;
+}
+
+/* ---- the year scrubber ---- */
+.controls.scrub { gap: 10px; align-items: center; }
+.controls.scrub[hidden] { display: none; }
+.controls.scrub input[type=range] { flex: 1 1 240px; accent-color: var(--accent); }
+.scrub-lab {
+  font-family: var(--mono); font-size: 11px; color: var(--muted);
+  min-width: 74px; text-align: right;
+}
+
+@media (max-width: 620px) { .net-hint { display: none; } }

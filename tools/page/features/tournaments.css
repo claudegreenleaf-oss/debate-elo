@@ -1,0 +1,40 @@
+/* ===========================================================================
+   TOURNAMENTS — the team explorer and the elimination bracket
+
+   An upset is marked with --accent2, the annotation ink, rather than with
+   --bad: losing is not an error, and the bracket already uses --good/--bad to
+   say who advanced.
+   =========================================================================== */
+
+.tsearch { max-width: 420px; margin-bottom: 10px; }
+.teamhead {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 14px; margin: 6px 0 var(--s-xxs);
+}
+
+/* ---- bracket ---- */
+.bracket { display: flex; gap: var(--s-sm); overflow-x: auto; padding-bottom: 6px; }
+.bcol { min-width: 190px; flex: 1 1 190px; }
+.bcol h5 {
+  font-family: var(--mono); font-size: 9px; letter-spacing: .09em;
+  text-transform: uppercase; color: var(--muted); margin: 0 0 6px;
+}
+.bmatch {
+  position: relative; border: 1px solid var(--line); border-radius: var(--r-sm);
+  margin-bottom: 7px; overflow: hidden; background: var(--surface);
+}
+.bmatch.upset { border-color: var(--accent2); }
+.bteam {
+  display: flex; justify-content: space-between; align-items: center; gap: 6px;
+  padding: 5px var(--s-xs); font-size: 12px; cursor: pointer;
+  border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere;
+}
+.bteam:last-child { border-bottom: none; }
+.bteam.won { background: var(--accent-soft); font-weight: 600; }
+.bteam span { font-family: var(--mono); font-size: 10.5px; color: var(--muted); flex: none; }
+.bteam:hover { background: var(--raised); }
+.ubadge {
+  position: absolute; top: 3px; right: 3px; font-family: var(--mono); font-size: 8px;
+  text-transform: uppercase; letter-spacing: .08em; background: var(--accent2);
+  color: var(--surface); padding: 1px var(--s-xxs); border-radius: var(--r-xs);
+}

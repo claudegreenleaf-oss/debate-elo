@@ -1,0 +1,66 @@
+{
+  "_": [
+    "The page, declared. make_page.py reads this and nothing else — the tab bar,",
+    "the panel sections, the stylesheet order and the script order are all",
+    "generated from what is below.",
+    "",
+    "To take a feature off the site, set \"enabled\": false. Its tab, its panel and",
+    "its stylesheet all disappear together and nothing else has to be touched.",
+    "",
+    "To restyle a feature, open the one file named in its \"css\". To restyle the",
+    "whole site, open foundations/tokens.css.",
+    "",
+    "Load order is foundations -> components -> features -> overrides, so a",
+    "feature may override a component and overrides win over everything."
+  ],
+
+  "title": "NPDL Parliamentary Debate",
+
+  "foundations": [
+    "foundations/tokens.css",
+    "foundations/data-ink.css",
+    "foundations/base.css",
+    "foundations/type.css",
+    "chrome/chrome.css"
+  ],
+
+  "components": [
+    "components/controls.css",
+    "components/tables.css",
+    "components/stat-grid.css",
+    "components/chart.css",
+    "components/chips.css",
+    "components/status.css",
+    "components/tooltip.css",
+    "components/dialog.css"
+  ],
+
+  "features": [
+    { "key": "search",      "label": "Search",       "enabled": true, "css": ["features/search.css"], "panel": "panels/search.html" },
+    { "key": "debaters",    "label": "Debaters",     "enabled": true, "heavy": true },
+    { "key": "h2h",         "label": "Head to head", "enabled": true, "css": ["features/h2h.css"], "panel": "panels/h2h.html" },
+    { "key": "teams",       "label": "Partnerships", "enabled": true },
+    { "key": "schools",     "label": "Schools",      "enabled": true },
+    { "key": "tournaments", "label": "Tournaments",  "enabled": true, "css": ["features/tournaments.css"] },
+    { "key": "judges",      "label": "Judges",       "enabled": true },
+    { "key": "network",     "label": "Network",      "enabled": true, "heavy": true, "css": ["features/network.css"] },
+    { "key": "circuits",    "label": "Circuits",     "enabled": true, "heavy": true, "css": ["features/circuits.css"] },
+    { "key": "rivalries",   "label": "Rivalries",    "enabled": true, "heavy": true, "css": ["features/rivalries.css"] },
+    { "key": "eras",        "label": "Eras",         "enabled": true, "heavy": true, "css": ["features/eras.css"] },
+    { "key": "methodology", "label": "Methodology",  "enabled": true, "css": ["features/methodology.css"] },
+    { "key": "feedback",    "label": "Feedback",     "enabled": true, "css": ["features/feedback.css"] }
+  ],
+
+  "chrome_css": [
+    "features/keyboard.css"
+  ],
+
+  "overrides": [
+    "foundations/responsive.css"
+  ],
+
+  "scripts": [
+    "app.js", "app2.js", "app3.js", "app4.js", "app5.js",
+    "app6.js", "app7.js", "app8.js"
+  ]
+}

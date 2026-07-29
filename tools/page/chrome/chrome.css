@@ -1,0 +1,54 @@
+/* ===========================================================================
+   CHROME — the masthead, the tab bar, and the panel each tab reveals
+
+   The tab bar is DESIGN.md's sub-nav-frosted: a 52px strip of canvas at 80%
+   over backdrop-filter blur, holding the category name on the left and the
+   controls on the right. Here it holds thirteen tabs, so it is the whole
+   strip, and it sticks — with --nav-h reserved beneath it so the sticky table
+   headers in components/tables.css come to rest below it rather than under it.
+   =========================================================================== */
+
+/* ---- masthead ---- */
+header.top {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: var(--s-lg) 0 var(--s-sm);
+}
+h1 {
+  font: 600 23px/1.19 var(--display); letter-spacing: -.015em;
+  margin: 0 auto 0 0;
+}
+h1 b { color: var(--accent); font-weight: 600; }
+
+.tools { display: flex; gap: 7px; align-items: center; }
+.tools .sel-lab {
+  font-family: var(--mono); font-size: 9.5px; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--muted);
+}
+
+/* ---- the frosted tab bar ---- */
+nav {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; gap: 1px; margin-bottom: var(--s-lg);
+  overflow-x: auto; scrollbar-width: thin;
+  background: var(--veil);
+  -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+  border-bottom: 1px solid var(--line);
+}
+nav button {
+  font-family: var(--body); font-size: 13px; background: none; border: none;
+  border-bottom: 2px solid transparent; color: var(--muted);
+  padding: 11px 14px; cursor: pointer; white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease);
+}
+nav button:hover { color: var(--ink); }
+nav button[aria-selected="true"] {
+  color: var(--accent); border-bottom-color: var(--accent); font-weight: 600;
+}
+/* The tab bar is the one control that must not shrink when pressed — it is
+   fixed to the viewport, and a scaling strip reads as a rendering fault. */
+nav button:active { transform: none; }
+
+/* ---- panels ---- */
+.panel { display: none; animation: fade var(--dur) var(--ease) both; }
+.panel.on { display: block; }

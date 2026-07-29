@@ -1,0 +1,50 @@
+/* ===========================================================================
+   CHART INK — shared across every plot on the page
+
+   The rule for a chart is that the grid recedes and the data does not. Grid
+   and axes are --line-soft and --muted; the series is --accent; an annotation
+   (a peak, a reference) is --accent2 and dashed so it never reads as data.
+
+   Nothing here may use --accent to mean "clickable" — inside a chart, accent
+   means "this is the series". Interactivity is carried by the cursor and the
+   tooltip instead.
+   =========================================================================== */
+
+.chart-host {
+  position: relative; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--r-sm); padding: 6px;
+}
+svg.chart { width: 100%; height: auto; display: block; }
+
+/* Scoped to svg deliberately: `.grid` is also the stat-grid component. */
+svg.chart .grid { stroke: var(--line-soft); stroke-width: 1; }
+svg.chart .ax { fill: var(--muted); font-family: var(--mono); font-size: 9px; }
+svg.chart .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+svg.chart .area { fill: var(--accent); opacity: .09; }
+svg.chart .end { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
+svg.chart .ch { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+svg.chart .cd { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
+svg.chart .seasonline { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 4; }
+svg.chart .peakline { stroke: var(--accent2); stroke-width: 1; stroke-dasharray: 4 3; opacity: .8; }
+svg.chart .peakdot { fill: var(--accent2); }
+svg.chart .peaklab { fill: var(--accent2); font-family: var(--mono); font-size: 9.5px; }
+
+/* ---- histogram ---- */
+svg.hist { width: 100%; height: auto; display: block; }
+svg.hist .hb { fill: var(--accent); opacity: .82; transition: opacity var(--dur-fast) var(--ease); }
+svg.hist .hb:hover { opacity: 1; }
+svg.hist .hx { fill: var(--muted); font-family: var(--mono); font-size: 8.5px; }
+svg.hist .hn { fill: var(--ink-soft); font-family: var(--mono); font-size: 8.5px; }
+
+/* ---- the hover readout ---- */
+.tip {
+  position: absolute; background: var(--ink); color: var(--paper);
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.45;
+  padding: 6px 9px; border-radius: var(--r-xs); pointer-events: none;
+  white-space: normal; max-width: 230px; z-index: 5;
+}
+.tip[hidden] { display: none; }
+
+/* ---- two charts side by side ---- */
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 700px) { .two { grid-template-columns: 1fr; } }

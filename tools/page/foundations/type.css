@@ -1,0 +1,61 @@
+/* ===========================================================================
+   TYPE RAMP — DESIGN.md, verbatim
+
+   Every size, weight, line-height and tracking below is the spec's. The rules
+   that govern them:
+
+     - SF Pro Display at >=19px, SF Pro Text below. The switch is the reason
+       --display and --body are separate stacks; it is not a serif/sans split.
+     - Negative tracking at display sizes. This is the signature cadence.
+     - The weight ladder is 300 / 400 / 600 / 700. Weight 500 is deliberately
+       absent — emphasis is always 600.
+     - Line-height is context-specific: display 1.07-1.19, body 1.47, dense
+       link columns 2.41.
+
+   Use these classes rather than restating sizes in component files.
+   =========================================================================== */
+
+.ty-hero          { font: 600 56px/1.07 var(--display); letter-spacing: -.28px; }
+.ty-display-lg    { font: 600 40px/1.10 var(--display); letter-spacing: 0; }
+.ty-display-md    { font: 600 34px/1.47 var(--display); letter-spacing: -.374px; }
+.ty-lead          { font: 400 28px/1.14 var(--display); letter-spacing: .196px; }
+.ty-lead-airy     { font: 300 24px/1.5  var(--display); letter-spacing: 0; }
+.ty-tagline       { font: 600 21px/1.19 var(--display); letter-spacing: .231px; }
+.ty-body-strong   { font: 600 17px/1.24 var(--body); letter-spacing: -.374px; }
+.ty-body          { font: 400 17px/1.47 var(--body); letter-spacing: -.374px; }
+.ty-caption       { font: 400 14px/1.43 var(--body); letter-spacing: -.224px; }
+.ty-caption-strong{ font: 600 14px/1.29 var(--body); letter-spacing: -.224px; }
+.ty-fine          { font: 400 12px/1.0  var(--body); letter-spacing: -.12px; }
+.ty-micro         { font: 400 10px/1.3  var(--body); letter-spacing: -.08px; }
+
+/* Prose. The spec's body setting, applied where the page actually has
+   paragraphs rather than table cells: methodology, section notes, empty
+   states, the feedback lede. */
+.prose { font: 400 17px/1.47 var(--body); letter-spacing: -.374px; max-width: 68ch; }
+.prose b { font-weight: 600; }
+
+/* Eyebrow. Not in DESIGN.md — this page's own device, a mono uppercase label
+   that names a block of numbers. It appeared twelve times at four different
+   sizes; it is one thing now. */
+.ty-eyebrow {
+  font-family: var(--mono); font-size: 9.5px; font-weight: 600;
+  letter-spacing: .09em; text-transform: uppercase; color: var(--muted);
+}
+.ty-eyebrow.on { color: var(--accent); }
+
+/* Numeric. Every figure on the page is compared against the one above it, so
+   figures are always tabular and never re-flow as they tick. */
+.ty-num { font-family: var(--mono); font-variant-numeric: tabular-nums;
+          white-space: nowrap; letter-spacing: 0; }
+
+/* Inter substitution, per the spec's own guidance: nudge tracking down at
+   display sizes, tighten body line-height by .03 for the taller x-height, and
+   turn on ss03 to approximate SF Pro's rounded "a". Applies only when SF Pro
+   is genuinely absent. */
+@supports not (font: -apple-system-body) {
+  :root { font-feature-settings: "ss03"; }
+  .ty-hero, .ty-display-lg, .ty-display-md, .ty-lead, .ty-tagline {
+    letter-spacing: -.01em;
+  }
+  .ty-body, .prose { line-height: 1.44; }
+}

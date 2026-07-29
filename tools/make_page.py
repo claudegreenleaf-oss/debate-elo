@@ -1,8 +1,13 @@
 """Assemble the standalone page: one HTML file, data embedded, no server.
 
-Everything lives in tools/page/ as ordinary .css and .js so it can be edited
-without picking through a Python string. This script only concatenates them and
-inlines the bundle.
+Everything the page is made of is declared in tools/page/manifest.json — the
+tab bar, the panel sections, the stylesheet order and the script order. This
+script reads that manifest and concatenates; it decides nothing itself.
+
+    python tools/make_page.py data/bundle.json reports/debate-elo.html
+
+To take a feature off the site, set "enabled": false in the manifest. Its tab,
+its panel and its stylesheet all disappear together.
 """
 from __future__ import annotations
 
@@ -11,22 +16,61 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent / "page"
+MANIFEST = json.loads((HERE / "manifest.json").read_text())
 BUNDLE = Path(sys.argv[1])
 OUT = Path(sys.argv[2])
 
-data = json.loads(BUNDLE.read_text())
-css = "\n".join((HERE / f).read_text()
-                for f in ("style.css", "page4.css", "page5.css", "page6.css",
-                          "page7.css", "page8.css"))
-js = "\n".join((HERE / f).read_text()
-               for f in ("app.js", "app2.js", "app3.js", "app4.js", "app5.js",
-                         "app6.js", "app7.js", "app8.js"))
+
+def read(rel: str) -> str:
+    """Read a file named by the manifest, and say which one if it is missing."""
+    p = HERE / rel
+    if not p.exists():
+        sys.exit(f"make_page: manifest names {rel}, which does not exist")
+    return p.read_text()
+
+
+features = [f for f in MANIFEST["features"] if f.get("enabled", True)]
+
+# ---- stylesheet ---------------------------------------------------------
+# foundations -> components -> features -> overrides. A feature may override a
+# component because it loads after one; overrides win over everything.
+sheets = (list(MANIFEST["foundations"])
+          + list(MANIFEST["components"])
+          + [c for f in features for c in f.get("css", [])]
+          + list(MANIFEST.get("chrome_css", []))
+          + list(MANIFEST["overrides"]))
+css = "\n".join(f"/* @source {s} */\n{read(s)}" for s in sheets)
+
+# ---- scripts ------------------------------------------------------------
+# The tab list and the set of tabs that need a "working" state are properties
+# of the manifest, so they are generated here rather than restated in app2.js.
+# This goes first: function declarations hoist across the bundle, but a
+# top-level const does not exist until its own file has run.
+tabs = [[f["key"], f["label"]] for f in features]
+heavy = [f["key"] for f in features if f.get("heavy")]
+preamble = (f"/* generated from manifest.json */\n"
+            f"const TABS = {json.dumps(tabs)};\n"
+            f"const HEAVY = new Set({json.dumps(heavy)});\n")
+js = preamble + "\n".join(read(s) for s in MANIFEST["scripts"])
+
+# ---- panels -------------------------------------------------------------
+# A feature with a "panel" gets that markup; every other one gets an empty
+# section its build function fills in on first view.
+def panel(f: dict) -> str:
+    inner = read(f["panel"]) if f.get("panel") else ""
+    on = " on" if f is features[0] else ""
+    return (f'<section class="panel{on}" id="p-{f["key"]}">\n{inner}</section>'
+            if inner else f'<section class="panel{on}" id="p-{f["key"]}"></section>')
+
+
+panels = "\n".join(panel(f) for f in features)
 
 # The hosted copy gets a <head> from the publisher, but a file opened directly
 # or served by http.server declares nothing — and Chrome then falls back to
 # windows-1252, turning every en-dash, ± and · in the page into mojibake.
 BODY = """<meta charset="utf-8">
-<title>NPDL Parliamentary Debate</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
 <style>__CSS__</style>
 <div class="wrap">
 <header class="top">
@@ -42,38 +86,7 @@ BODY = """<meta charset="utf-8">
 </header>
 <nav id="tabs" role="tablist"></nav>
 
-<section class="panel on" id="p-search">
-  <div class="hero"><input type="search" id="q" autocomplete="off" spellcheck="false"
-    placeholder="search debaters, schools, tournaments, judges&hellip;" aria-label="search"></div>
-  <div id="results"></div>
-  <div class="legend" id="legend"></div>
-</section>
-
-<section class="panel" id="p-debaters"></section>
-
-<section class="panel" id="p-h2h">
-  <div class="vs">
-    <div class="side gov"><h2>Government</h2><div id="gov-slots"></div></div>
-    <div class="vs-mid">versus</div>
-    <div class="side opp"><h2>Opposition</h2><div id="opp-slots"></div></div>
-  </div>
-  <div class="vs-tools" id="vs-tools" hidden>
-    <button class="icon" id="vs-swap">&#8646; swap sides</button>
-    <button class="icon" id="vs-clear">clear both</button>
-  </div>
-  <div id="verdict" class="verdict empty"></div>
-</section>
-
-<section class="panel" id="p-teams"></section>
-<section class="panel" id="p-schools"></section>
-<section class="panel" id="p-tournaments"></section>
-<section class="panel" id="p-judges"></section>
-<section class="panel" id="p-network"></section>
-<section class="panel" id="p-circuits"></section>
-<section class="panel" id="p-rivalries"></section>
-<section class="panel" id="p-eras"></section>
-<section class="panel" id="p-methodology"></section>
-<section class="panel" id="p-feedback"></section>
+__PANELS__
 </div>
 
 <dialog id="dl">
@@ -89,8 +102,12 @@ BODY = """<meta charset="utf-8">
 <script>__JS__</script>
 """
 
-html = (BODY.replace("__CSS__", css)
+data = json.loads(BUNDLE.read_text())
+html = (BODY.replace("__TITLE__", MANIFEST["title"])
+            .replace("__CSS__", css)
+            .replace("__PANELS__", panels)
             .replace("__BUNDLE__", json.dumps(data, separators=(",", ":")))
             .replace("__JS__", js))
 OUT.write_text(html, encoding="utf-8")
-print(f"wrote {OUT} ({OUT.stat().st_size / 1e6:.1f} MB)")
+print(f"wrote {OUT} ({OUT.stat().st_size / 1e6:.1f} MB) — "
+      f"{len(features)} features, {len(sheets)} stylesheets")

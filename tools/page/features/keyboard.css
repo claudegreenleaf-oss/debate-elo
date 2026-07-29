@@ -1,0 +1,14 @@
+/* ===========================================================================
+   KEYBOARD SHEET — the shortcut list behind "?"
+
+   Opens in the shared dialog, so it inherits everything in
+   components/dialog.css and only narrows the width and sets its own rows.
+   =========================================================================== */
+
+#keys { max-width: 460px; }
+
+table.keys td {
+  border-bottom: 1px solid var(--line-soft);
+  padding: 7px 10px; font-size: 13px;
+}
+table.keys td:first-child { width: 120px; }

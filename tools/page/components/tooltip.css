@@ -1,0 +1,56 @@
+/* ===========================================================================
+   TOOLTIP — the ⓘ that carries the definition of every number on the page
+
+   Reachable without a mouse: the mark is focusable and opens on tap, because
+   on a phone there is no hover at all.
+
+   The bubble's placement rules exist because each one was a bug. They are kept
+   together here rather than scattered, and each keeps the note that explains
+   why it is not simply centred.
+   =========================================================================== */
+
+.info {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 13px; height: 13px; border: 1px solid var(--muted);
+  border-radius: var(--r-pill); color: var(--muted);
+  font-size: 9px; font-family: var(--mono); margin-left: var(--s-xxs);
+  cursor: help; position: relative; vertical-align: 1px; flex: none;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.info:hover { border-color: var(--accent); color: var(--accent); }
+.info:focus { border-color: var(--accent); color: var(--accent); outline: none; }
+
+.info::after {
+  content: attr(data-tip); position: absolute; bottom: calc(100% + 7px);
+  left: 50%; transform: translateX(-50%);
+  background: var(--ink); color: var(--paper);
+  font-family: var(--body); font-size: 11.5px; line-height: 1.45;
+  padding: var(--s-xs) 10px; border-radius: var(--r-xs);
+  /* `th` is white-space: nowrap and the bubble was inheriting it: a
+     two-sentence note came out as one 3000px line running off the page. */
+  width: 264px; white-space: normal; overflow-wrap: break-word;
+  text-align: left; opacity: 0; pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease); z-index: 40;
+  text-transform: none; letter-spacing: 0; font-weight: 400;
+}
+.info:hover::after, .info:focus::after, .info:focus-visible::after { opacity: 1; }
+
+/* Keep the bubble inside the viewport: anchor it to whichever edge it is
+   nearest instead of always centring, which pushed it off-screen in the first
+   and last columns. */
+th .info::after, td .info::after { left: auto; right: -4px; transform: none; }
+.info.tip-left::after { left: -4px; right: auto; transform: none; }
+.grid .info::after { left: 0; right: auto; transform: none; }
+/* Header bubbles hang to the left of their icon, which puts the first
+   column's off the side of the page. That one hangs the other way. */
+th:first-child .info::after { left: -4px; right: auto; }
+
+/* Table headers are sticky and the stat grid sits at the top of the dialog, so
+   a bubble opening upward from either has nowhere to go. Both open downward. */
+th .info::after, .grid .info::after { bottom: auto; top: calc(100% + 7px); }
+
+/* A bubble anchored to a 13px icon has nowhere to go on a narrow screen, so it
+   spans the column instead. */
+@media (max-width: 620px) {
+  .info::after { width: min(240px, 74vw); }
+}

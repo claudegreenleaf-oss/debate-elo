@@ -1,0 +1,151 @@
+/* ===========================================================================
+   METHODOLOGY — the rating written out, with every symbol hoverable
+
+   This is the one tab that is genuinely prose, so it is the one tab that gets
+   DESIGN.md's body setting in full: 17px / 1.47 / -0.374px, measure capped.
+   =========================================================================== */
+
+#p-methodology { max-width: 860px; }
+
+.mth-lede {
+  font: 400 21px/1.5 var(--display); letter-spacing: -.374px;
+  color: var(--ink-soft); margin: 0 0 26px;
+}
+.mth-lede b { color: var(--ink); font-weight: 600; }
+
+.mth-step { margin: 0 0 30px; }
+.mth-step > h3 {
+  font-family: var(--body); font-size: 11px; letter-spacing: .09em;
+  text-transform: uppercase; color: var(--muted); font-weight: 600;
+  margin: 0 0 10px; display: flex; align-items: baseline; gap: var(--s-xs);
+}
+.mth-step > h3 .n {
+  font-family: var(--mono); color: var(--accent); font-size: 11px; letter-spacing: 0;
+}
+.mth-note {
+  font: 400 17px/1.47 var(--body); letter-spacing: -.374px;
+  color: var(--ink-soft); margin: 10px 0 0; max-width: 68ch;
+}
+.mth-note code { font-family: var(--mono); font-size: 14px; color: var(--ink); }
+
+/* ---- the equation slab ---- */
+.eq {
+  background: var(--surface); border: 1px solid var(--line-soft);
+  border-radius: var(--r-md); padding: 18px var(--s-lg); overflow-x: auto;
+  font-family: var(--display); font-size: 18px; line-height: 1;
+  color: var(--ink); display: flex; align-items: center; flex-wrap: wrap;
+  gap: 0; min-height: 30px;
+}
+.eq + .eq { margin-top: var(--s-xs); }
+.eq .op { padding: 0 .34em; color: var(--ink-soft); }
+.eq .pun { padding-right: .3em; }
+.eq .num0 { font-family: var(--mono); font-size: 15px; }
+.eq .paren { color: var(--muted); font-size: 1.25em; padding: 0 .05em; }
+.eq .txt { font-family: var(--body); font-size: 12.5px; color: var(--muted); padding-left: .6em; }
+
+/* Fraction: a flex column with a rule between, which is the one piece of
+   layout plain inline HTML cannot do. */
+.frac {
+  display: inline-flex; flex-direction: column; text-align: center;
+  vertical-align: middle; margin: 0 .18em; font-size: .92em;
+}
+.frac > span { padding: 1px .4em; }
+.frac > span:first-child { border-bottom: 1px solid currentColor; }
+
+.sup { font-size: .68em; vertical-align: super; line-height: 0; }
+.sub { font-size: .68em; vertical-align: sub; line-height: 0; }
+
+/* ---- hoverable symbol ----
+   The tooltip is a single fixed-position element parented to <body>, not a
+   pseudo-element on the symbol. An equation is a horizontally scrollable box,
+   and anything absolutely positioned inside one gets clipped by it; going
+   fixed at the body escapes every overflow and stacking context on the page. */
+.sym {
+  font-style: italic; cursor: help;
+  border-bottom: 1px dotted var(--muted); padding-bottom: 1px;
+}
+.sym:hover, .sym:focus-visible {
+  color: var(--accent); border-bottom-color: var(--accent); outline: none;
+}
+.sym .v { font-family: var(--mono); font-style: normal; }
+
+#mth-tip {
+  position: fixed; z-index: 2147483000; background: var(--ink);
+  color: var(--paper); font-family: var(--body); font-style: normal;
+  font-size: 11.5px; line-height: 1.5; padding: 9px 11px; border-radius: var(--r-xs);
+  width: 250px; text-align: left; pointer-events: none; opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease); font-weight: 400;
+  letter-spacing: 0; box-shadow: var(--shadow);
+}
+#mth-tip.on { opacity: 1; }
+#mth-tip .val {
+  display: block; margin-top: 6px; font-family: var(--mono);
+  font-size: 11px; color: var(--accent-soft);
+}
+
+/* ---- values table ---- */
+.mth-vals { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+.mth-vals th {
+  text-align: left; font-family: var(--body); font-size: 10.5px;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+  font-weight: 600; padding: var(--s-sm) 10px 6px; border-bottom: 1px solid var(--line);
+}
+.mth-vals th.r, .mth-vals td.r { text-align: right; }
+.mth-vals td { padding: 7px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+.mth-vals tr:hover td { background: var(--raised); }
+.mth-vals .s { font-family: var(--display); font-style: italic; font-size: 15px; white-space: nowrap; }
+.mth-vals .k { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.mth-vals .val {
+  font-family: var(--mono); font-size: 13px; color: var(--ink);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.mth-vals .off { color: var(--muted); }
+.mth-vals .d { color: var(--ink-soft); line-height: 1.5; }
+.mth-grp td {
+  background: var(--raised); font-family: var(--body); font-size: 10.5px;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+  font-weight: 600; padding: var(--s-xs) 10px;
+}
+.mth-grp:hover td { background: var(--raised); }
+
+/* ---- the measured reliability curve ----
+   The one table on the site that answers "why is this number not what I
+   expect", so it gets a bar and a marked peak rather than five columns of
+   decimals nobody reads. */
+table.mth-rel { border-collapse: collapse; width: 100%; font-size: 12px; margin: 10px 0 var(--s-xxs); }
+table.mth-rel th {
+  font-family: var(--mono); font-size: 9px; letter-spacing: .07em;
+  text-transform: uppercase; color: var(--muted); text-align: left;
+  font-weight: 400; padding: var(--s-xxs) var(--s-xs); border-bottom: 1px solid var(--line);
+}
+table.mth-rel td {
+  padding: var(--s-xxs) var(--s-xs); border-bottom: 1px solid var(--line-soft);
+  font-variant-numeric: tabular-nums;
+}
+table.mth-rel .r { text-align: right; font-family: var(--mono); }
+table.mth-rel td.bar { width: 34%; padding-left: 2px; }
+table.mth-rel td.bar span {
+  display: block; height: 6px; border-radius: var(--r-pill); background: var(--line);
+}
+table.mth-rel tr.peak td { color: var(--ink); font-weight: 600; }
+table.mth-rel tr.peak td.bar span { background: var(--accent); }
+table.mth-rel tbody tr:not(.peak) td.bar span {
+  background: var(--accent-soft); border: 1px solid var(--line);
+}
+
+/* ---- parameters the engine carries but never applies ---- */
+.mth-dead { margin-top: 14px; }
+.mth-dead > summary {
+  font-family: var(--mono); font-size: 10px; letter-spacing: .06em;
+  text-transform: uppercase; color: var(--muted); cursor: pointer; padding: 6px 0;
+}
+.mth-dead > summary:hover { color: var(--accent); }
+.mth-dead .val.off { color: var(--muted); }
+.mth-step .txt { margin-left: 10px; }
+
+@media (max-width: 620px) {
+  .eq { font-size: 15px; padding: 14px; }
+  .mth-vals .d { display: none; }
+  .mth-lede { font-size: 18px; }
+  .mth-note { font-size: 16px; }
+}

@@ -1,0 +1,243 @@
+/* ===========================================================================
+   TOKENS — Apple DESIGN.md
+
+   The one file to edit to re-skin the whole page. Every colour, size, radius
+   and duration below is referenced by name downstream; no component file
+   contains a literal hex, a raw radius, or a bare duration.
+
+   The spec's central rule is one blue for every interactive element,
+   exclusively. That holds here without exception: --accent and --accent-focus
+   are the only colours a control may use to say it is a control.
+
+   Data ink is a separate, scoped palette that never signals interactivity —
+   see foundations/data-ink.css, plus the --h/--alt seeds the network and
+   rivalry canvases read through netPalette() and rivHues(). The #shuffle
+   button re-rolls that data palette only; the chrome is fixed hex and cannot
+   drift with it. This is the one place the page departs from a literal reading
+   of the spec, and it is what Apple itself does: a single blue interface over
+   multi-hue data, as in Health or Screen Time.
+   =========================================================================== */
+:root {
+  /* -- data-ink seeds. Read by JS, re-rolled by #shuffle. Chrome ignores them.
+        Seeded to the accent's own hue so an unshuffled page reads as one
+        family. -- */
+  --h: 211; --alt: 320; --sat: 34%; --aL: 32%;
+
+  /* -- brand & interactive -- */
+  --accent: #0066cc;        /* primary       — links, sort marks, selection */
+  --accent-focus: #0071e3;  /* primary-focus — the 2px keyboard ring */
+  --accent-soft: color-mix(in srgb, var(--accent) 8%, var(--surface));
+
+  /* -- surfaces -- */
+  --paper: #f5f5f7;         /* canvas-parchment — the page behind everything */
+  --surface: #ffffff;       /* canvas           — tables, cards, controls */
+  --raised: #fafafc;        /* surface-pearl    — a step up from canvas */
+
+  /* -- text -- */
+  --ink: #1d1d1f;
+  --ink-soft: #333333;      /* ink-muted-80 */
+  --muted: #7a7a7a;         /* ink-muted-48 */
+
+  /* -- structure -- */
+  --line: #e0e0e0;          /* hairline     — 1px card and table borders */
+  --line-soft: #f0f0f0;     /* divider-soft — row rules inside a table */
+
+  /* -- semantic data ink. Not chrome: these encode a result, never an
+        affordance. Apple system colours, accessible variants. -- */
+  --good: #248a3d;          /* systemGreen  — win, gov */
+  --bad:  #d70015;          /* systemRed    — loss, opp */
+  --warn: #c93400;          /* systemOrange — a qualified number */
+  --accent2: #a8138a;       /* annotation   — peak marks, upsets, milestones */
+
+  /* -- type. The spec wants SF Pro Display at >=19px and SF Pro Text below.
+        -apple-system is the way to ask for that: on Apple platforms it *is*
+        SF Pro, and it switches optical size at 20px on its own, which is the
+        threshold the spec describes.
+
+        Naming "SF Pro Display" first instead looks equivalent and is not. On a
+        machine with the OTFs installed from Apple's developer downloads it
+        binds to those static files, which drops the optical sizing and fails
+        to rasterize in some engines — the page rendered completely textless in
+        headless Chromium. The literal names stay as a fallback for non-Apple
+        systems that happen to have them; Inter is the documented substitute
+        for everything else. -- */
+  --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter",
+             system-ui, sans-serif;
+  --body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
+          system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  /* -- radius ramp. The spec's grammar, whole. Mixing these arbitrarily is the
+        thing it explicitly forbids, so each step has exactly one job. -- */
+  --r-xs: 5px;              /* inline chips, micro badges */
+  --r-sm: 8px;              /* cards, table shells, inputs, buttons */
+  --r-md: 11px;             /* capsules, popovers, callouts */
+  --r-lg: 18px;             /* the dialog */
+  --r-pill: 9999px;         /* search, chips, primary actions, meters */
+
+  /* -- spacing, 8px base -- */
+  --s-xxs: 4px; --s-xs: 8px; --s-sm: 12px; --s-md: 17px;
+  --s-lg: 24px; --s-xl: 32px; --s-xxl: 48px; --s-section: 80px;
+
+  /* -- motion. scale(.95) on press is the spec's universal micro-interaction;
+        everything here is one of three durations on one curve. -- */
+  --dur-fast: .15s; --dur: .25s; --dur-slow: .4s;
+  --ease: cubic-bezier(.28, .11, .32, 1);
+  --press: scale(.95);
+
+  /* -- elevation. Exactly one shadow exists, and only a floating layer may use
+        it. Depth otherwise comes from surface alternation or blur. -- */
+  --shadow: rgba(0, 0, 0, .22) 3px 5px 30px 0;
+  --blur: saturate(180%) blur(20px);
+  --veil: color-mix(in srgb, var(--paper) 72%, transparent);
+
+  /* -- the sticky tab bar's height. Table headers rest below it rather than
+        under it; nav never wraps, so this is stable. -- */
+  --nav-h: 45px;
+}
+
+/* Dark. Built from the spec's own tile darks (#272729 / #2a2a2c) over true
+   black, with primary-on-dark (#2997ff) as the accent exactly as specified. */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --accent: #2997ff;        /* primary-on-dark */
+  --accent-focus: #2997ff;
+  --paper: #000000;         /* surface-black */
+  --surface: #1d1d1f;
+  --raised: #272729;        /* surface-tile-1 */
+  --ink: #f5f5f7;
+  --ink-soft: #cccccc;      /* body-muted */
+  --muted: #86868b;
+  --line: #38383a;
+  --line-soft: #2a2a2c;     /* surface-tile-2 */
+  --good: #30d158;
+  --bad:  #ff453a;
+  --warn: #ff9f0a;
+  --accent2: #cc3db4;
+} }
+:root[data-theme="dark"] {
+  --accent: #2997ff;
+  --accent-focus: #2997ff;
+  --paper: #000000;
+  --surface: #1d1d1f;
+  --raised: #272729;
+  --ink: #f5f5f7;
+  --ink-soft: #cccccc;
+  --muted: #86868b;
+  --line: #38383a;
+  --line-soft: #2a2a2c;
+  --good: #30d158;
+  --bad:  #ff453a;
+  --warn: #ff9f0a;
+  --accent2: #cc3db4;
+}
+
+/* ===========================================================================
+   DATA INK — the categorical palette
+
+   Eight hues plus a grey for the long tail. Colour follows the entity here, so
+   these are fixed rather than derived: the #shuffle button must never change
+   what a circuit or a region means.
+
+   Circuits (--cc*) and regions (--rg*) were two identical copies of the same
+   eight hues in two files. They are one set now, aliased under both names
+   because app4.js and app6.js build `var(--cc${i})` and `var(--rg${i})`
+   strings at runtime and both spellings have to keep resolving.
+
+   These may never be used for chrome. A control says it is a control with
+   --accent and nothing else; see tokens.css.
+   =========================================================================== */
+:root {
+  --d0: #C26A00;  /* amber   */
+  --d1: #0F7BBF;  /* blue    */
+  --d2: #0F7D5E;  /* green   */
+  --d3: #7A4FBF;  /* violet  */
+  --d4: #B03030;  /* red     */
+  --d5: #A8138A;  /* magenta */
+  --d6: #5B6E00;  /* olive   */
+  --d7: #2B4F8F;  /* navy    */
+  --dx: #969694;  /* the long tail of everything too small to name */
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --d0: #CE7F22; --d1: #4098D6; --d2: #1AA075; --d3: #9573E0;
+  --d4: #D65A5A; --d5: #CC3DB4; --d6: #7A9418; --d7: #6284DC;
+  --dx: #6E6E6C;
+} }
+:root[data-theme="dark"] {
+  --d0: #CE7F22; --d1: #4098D6; --d2: #1AA075; --d3: #9573E0;
+  --d4: #D65A5A; --d5: #CC3DB4; --d6: #7A9418; --d7: #6284DC;
+  --dx: #6E6E6C;
+}
+
+/* Aliases. The circuit tab and the eras tab name the same hues differently;
+   both spellings resolve to the one set above. --cc8 and --rgx are the same
+   grey under two names. */
+:root {
+  --cc0: var(--d0); --cc1: var(--d1); --cc2: var(--d2); --cc3: var(--d3);
+  --cc4: var(--d4); --cc5: var(--d5); --cc6: var(--d6); --cc7: var(--d7);
+  --cc8: var(--dx);
+  --rg0: var(--d0); --rg1: var(--d1); --rg2: var(--d2); --rg3: var(--d3);
+  --rg4: var(--d4); --rg5: var(--d5); --rg6: var(--d6); --rg7: var(--d7);
+  --rgx: var(--dx);
+}
+
+/* ===========================================================================
+   TYPE RAMP — DESIGN.md, verbatim
+
+   Every size, weight, line-height and tracking below is the spec's. The rules
+   that govern them:
+
+     - SF Pro Display at >=19px, SF Pro Text below. The switch is the reason
+       --display and --body are separate stacks; it is not a serif/sans split.
+     - Negative tracking at display sizes. This is the signature cadence.
+     - The weight ladder is 300 / 400 / 600 / 700. Weight 500 is deliberately
+       absent — emphasis is always 600.
+     - Line-height is context-specific: display 1.07-1.19, body 1.47, dense
+       link columns 2.41.
+
+   Use these classes rather than restating sizes in component files.
+   =========================================================================== */
+
+.ty-hero          { font: 600 56px/1.07 var(--display); letter-spacing: -.28px; }
+.ty-display-lg    { font: 600 40px/1.10 var(--display); letter-spacing: 0; }
+.ty-display-md    { font: 600 34px/1.47 var(--display); letter-spacing: -.374px; }
+.ty-lead          { font: 400 28px/1.14 var(--display); letter-spacing: .196px; }
+.ty-lead-airy     { font: 300 24px/1.5  var(--display); letter-spacing: 0; }
+.ty-tagline       { font: 600 21px/1.19 var(--display); letter-spacing: .231px; }
+.ty-body-strong   { font: 600 17px/1.24 var(--body); letter-spacing: -.374px; }
+.ty-body          { font: 400 17px/1.47 var(--body); letter-spacing: -.374px; }
+.ty-caption       { font: 400 14px/1.43 var(--body); letter-spacing: -.224px; }
+.ty-caption-strong{ font: 600 14px/1.29 var(--body); letter-spacing: -.224px; }
+.ty-fine          { font: 400 12px/1.0  var(--body); letter-spacing: -.12px; }
+.ty-micro         { font: 400 10px/1.3  var(--body); letter-spacing: -.08px; }
+
+/* Prose. The spec's body setting, applied where the page actually has
+   paragraphs rather than table cells: methodology, section notes, empty
+   states, the feedback lede. */
+.prose { font: 400 17px/1.47 var(--body); letter-spacing: -.374px; max-width: 68ch; }
+.prose b { font-weight: 600; }
+
+/* Eyebrow. Not in DESIGN.md — this page's own device, a mono uppercase label
+   that names a block of numbers. It appeared twelve times at four different
+   sizes; it is one thing now. */
+.ty-eyebrow {
+  font-family: var(--mono); font-size: 9.5px; font-weight: 600;
+  letter-spacing: .09em; text-transform: uppercase; color: var(--muted);
+}
+.ty-eyebrow.on { color: var(--accent); }
+
+/* Numeric. Every figure on the page is compared against the one above it, so
+   figures are always tabular and never re-flow as they tick. */
+.ty-num { font-family: var(--mono); font-variant-numeric: tabular-nums;
+          white-space: nowrap; letter-spacing: 0; }
+
+/* Inter substitution, per the spec's own guidance: nudge tracking down at
+   display sizes, tighten body line-height by .03 for the taller x-height, and
+   turn on ss03 to approximate SF Pro's rounded "a". Applies only when SF Pro
+   is genuinely absent. */
+@supports not (font: -apple-system-body) {
+  :root { font-feature-settings: "ss03"; }
+  .ty-hero, .ty-display-lg, .ty-display-md, .ty-lead, .ty-tagline {
+    letter-spacing: -.01em;
+  }
+  .ty-body, .prose { line-height: 1.44; }
+}
