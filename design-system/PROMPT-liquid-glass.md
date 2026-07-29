@@ -12,9 +12,39 @@ fallbacks — and it records two traps that will bite this work specifically.
 Treat it as the brief. Implement it; push back in a sentence if something in it
 is wrong, then keep going.
 
-This is an ambitious build. Four architecture decisions are already made. They
+This is an ambitious build. Five architecture decisions are already made. They
 are not up for debate, but if one is wrong on contact with the code, say so in a
 sentence and proceed with your fix.
+
+## 0. The stack: a build, React at the edges, one file out
+
+A build step is now allowed. **A single self-contained offline HTML file is still
+required** — these are separate things, and a bundler with a single-file inlining
+plugin (e.g. `vite-plugin-singlefile`) gives you both. Do not trade the deploy
+story for the toolchain; the page must still work opened from disk with no
+server.
+
+React is allowed, and the right amount of it is **islands for the new chrome
+only**:
+
+- **React:** the command palette, the side panel, the column picker, the glass
+  primitives. These are genuinely stateful — fuzzy search over 12,400 entities
+  with keyboard navigation is miserable as string concatenation, which is what
+  the page does today.
+- **Not React:** the thirteen existing table and chart builders, `PAGE-API.md`'s
+  documented globals, the store, the router. They work. Rewriting them buys no
+  visible improvement and costs weeks of risk.
+
+Virtualise the table with a **framework-agnostic** virtualiser (e.g.
+`@tanstack/virtual-core`) so the vanilla tables get the row cap without being
+rewritten. The seam between React chrome and vanilla content is deliberate — keep
+it explicit and thin, one mount point per island, and do not let React creep into
+the table code under this pass.
+
+If you conclude mid-build that the seam is worse than committing either way, stop
+and tell me rather than migrating the tables quietly. A full React migration is a
+separate project with its own justification, not something to smuggle in under a
+visual polish pass.
 
 ## 1. Glass is made of the dataset
 
@@ -123,12 +153,42 @@ Hard rules on motion:
 
 ## Prior art — read this before you invent any of it
 
-I searched GitHub and the CSS-technique writeups so you don't have to. **Adapt,
-don't reinvent** — but mind the constraint that rules most of it out: this page
-is a single self-contained offline file with no build step, no modules and no
-libraries. React and WebGL implementations are *reference only*.
+I searched GitHub, read the technique writeups, and read the source of the best
+one. **Adapt, don't reinvent.**
 
-**Directly adaptable — vanilla CSS/SVG/JS:**
+### Start here: port `rdev/liquid-glass-react` (5,739★)
+
+The nicest-looking implementation on the web, and — this is the point — **the
+effect contains no React**. Its `src/shader-utils.ts` is 134 lines of plain
+class, canvas and maths with zero framework in it, and line 1 credits
+`shuding/liquid-glass` as its source. React is the wrapper, not the effect.
+
+The technique, confirmed from its source:
+
+1. A signed-distance function for a rounded rect (`roundedRectSDF`), smoothstepped
+   by distance to the edge, gives a per-pixel displacement field.
+2. That field is written into canvas `ImageData` — **R = x displacement,
+   G and B = y displacement** — and exported with `toDataURL()`.
+3. The data URL is loaded by `feImage` and consumed by **three
+   `feDisplacementMap` passes at staggered scales**, each isolated to one channel
+   with `feColorMatrix`, then recombined with two `feBlend mode="screen"` steps.
+   That channel split *is* the chromatic aberration at the rim.
+4. `feComponentTransfer` builds an edge mask; `feGaussianBlur` softens the
+   recombination; the element itself carries
+   `backdrop-filter: blur() saturate()`, a `mix-blend-mode: screen` specular
+   layer, and a `box-shadow` for depth.
+
+Two things to carry across with it:
+
+- **Firefox has to be handled.** The repo simply nulls the filter out
+  (`filter: isFirefox ? null : url(#id)`). Firefox is a tier-1 fallback case
+  here, not an afterthought — it gets frost, not lensing.
+- **The displacement map is an O(w×h) JS loop producing a data URL.**
+  Precompute one per surface *size* and cache it. Regenerating it on pointermove
+  will destroy the frame budget. The pointer moves the specular highlight and the
+  filter's `scale`, never the map.
+
+**Also directly adaptable — vanilla CSS/SVG/JS:**
 
 | Stars | Repo | Why |
 |---|---|---|
@@ -141,11 +201,16 @@ libraries. React and WebGL implementations are *reference only*.
 | 80 | `nikdelvin/liquid-glass` | Aims at pixel-perfect iOS 26 using only CSS and SVG filters |
 | 0 | `dpawlikowski/liquid-glass` | Pure CSS+SVG with chromatic aberration, no WebGL or canvas. Unvetted — read it, don't trust it. |
 
+Since React is now on the table, `liquid-glass-react` can be used **as a
+dependency** for the chrome islands rather than ported by hand — read its source
+either way, because you need to understand the filter chain to tune it, and
+because its Firefox path and its displacement-map caching are decisions you now
+own.
+
 **Reference only — wrong platform, right ideas:**
 
 | Stars | Repo | Why |
 |---|---|---|
-| 5,739 | `rdev/liquid-glass-react` | The most-starred web implementation; the technique is worth reading |
 | 2,409 | `AndrewPrifer/liquid-dom` | Refracts the live DOM |
 | 546 | `iyinchao/liquid-glass-studio` | WebGL2/WebGPU, the highest-fidelity recreation. Use it to calibrate what the material *should* look like, then get as close as CSS+SVG allows. |
 | 462 | `samasante/liquid-glass` | Headless lens refracting live DOM in Safari |
@@ -229,8 +294,12 @@ The structure is modular — use it rather than working around it.
   backdrop manifest-level switches, not commented-out CSS.
 - Keep every flat definition intact underneath its glass rule, so the fallbacks
   are real rather than an afterthought.
-- The page stays a single self-contained offline file. No CDN, no webfont, no
-  build step beyond `make_page.py`.
+- `make_page.py` and `manifest.json` stay the assembly layer. If a bundler now
+  produces the JS, the manifest still declares what goes in and the Python still
+  emits the final file — do not scatter the build across two systems that both
+  think they own the output.
+- No CDN and no webfont at runtime. Dependencies are bundled, not fetched. The
+  output opens from disk with no network.
 
 ## Verify by rendering
 
