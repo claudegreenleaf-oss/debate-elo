@@ -23,3 +23,8 @@ sv.html
 
 # Generated: rebuild with tools/build_snapshot.py
 extension/data/snapshot.json
+
+# Editor/merge backups and scratch dumps. tabsim.py.orig in particular is a stale
+# copy of the pairing engine - having two of it invites editing the wrong one.
+*.orig
+sidelock_rows.json
