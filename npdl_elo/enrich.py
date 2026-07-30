@@ -25,11 +25,30 @@ log = logging.getLogger(__name__)
 # thing in 2018 and 2026, and should not be diluted as the dataset grows.
 # Calibrated against the peak-Elo distribution of debaters with a real record -
 # roughly the top 50, 250, 800 and 2,000 careers respectively.
+# Cutoffs are on peak_elo, and peak_elo moved twice, so these are not the numbers
+# they were.
+#
+# First, the peak itself was wrong. It used to be the running maximum of the
+# instantaneous rating, and a running maximum never comes back down, so it kept
+# every high draw of noise permanently - about 80 points above what it claimed to
+# measure, flat across experience levels, which is the signature of selection on
+# noise rather than of anyone peaking and declining. `EloParams.peak_window` now
+# averages the last eight rounds before a rating may set a peak.
+#
+# Second, the displayed rating is now the simplified engine, which sits on a
+# different scale from the elaborate one.
+#
+# ABSOLUTE cutoffs are therefore meaningless across either change: left alone they
+# would have stripped titles from about a third of the people who held them. These
+# are the ORIGINAL populations (GM 318, IM 535, FM 1,051, CM 2,006 over the 4,173
+# title-eligible debaters) re-derived on the current scale, so the same number of
+# debaters hold each title and nobody loses one to a measurement fix.
+# tools/peak_window.py recomputes them if the engine changes again.
 TITLES = [
-    ("GM", "Grandmaster", 1840),
-    ("IM", "International Master", 1775),
-    ("FM", "Master", 1700),
-    ("CM", "Candidate Master", 1620),
+    ("GM", "Grandmaster", 1746.6),
+    ("IM", "International Master", 1698.5),
+    ("FM", "Master", 1630.7),
+    ("CM", "Candidate Master", 1559.7),
 ]
 TITLE_MIN_ROUNDS = 12
 ATGM_COUNT = 15          # "All-Time GM": the pantheon, by peak rating ever
@@ -43,8 +62,12 @@ MILESTONES = [(300, "V"), (200, "IV"), (100, "III"), (50, "II"), (25, "I")]
 RATING_NOTES = {
     "elo": "Current rating. Every round moves it by how surprising the result was, "
            "scaled by how much is already known about each debater.",
-    "peak_elo": "The highest this debater's rating ever reached, at any point in "
-                "their career.",
+    # No notes for peak_posterior / peak_lcb / rank_stat / drift_band: the batch
+    # ranking model that produced them is built but not shipped, so a tooltip for
+    # them would describe a column the bundle does not carry.
+    "peak_elo": "The highest this debater's rating ever reached, measured over a "
+                "trailing eight-round average so that one lucky round cannot set "
+                "it.",
     "glicko2": "An alternative rating that tracks its own uncertainty. It is less "
                "accurate here than Elo, and is shown mainly for its confidence band.",
     "glicko2_rd": "Glicko-2's uncertainty. A large band means the rating rests on "

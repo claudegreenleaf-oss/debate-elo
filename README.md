@@ -163,28 +163,70 @@ five-judge panels. Fitting judge agreement gives a per-ballot entropy floor of
 about **0.554** against a coin-flip's 0.693 - so only ~0.14 nats are available
 to any model at all. The systems below capture about half of it.
 
-| system | log loss | accuracy |
-| --- | --- | --- |
-| experience-gated hybrid | **0.6219** | 66.34% |
-| prediction engine (gradient boosting) | 0.6241 | 66.28% |
-| Elo, tuned | 0.6304 | 64.73% |
-| Whole-History Rating | 0.6417 | 63.23% |
-| Bradley-Terry, static | 0.6421 | 63.01% |
-| Glicko-2 | 0.6545 | 61.50% |
-| TrueSkill | 0.7531 | 60.99% |
-| OpenSkill (Plackett-Luce / Bradley-Terry) | 0.7551 | 62.43% |
+| system | log loss | accuracy | where it is used |
+| --- | --- | --- | --- |
+| experience-gated hybrid | **0.6188** | 66.13% | head-to-head calculator |
+| prediction engine (gradient boosting) | 0.6224 | 65.84% | inside the hybrid |
+| Elo, elaborate | 0.6244 | 65.74% | inside the hybrid |
+| **Elo, simplified — five parameters** | **0.6350** | **64.17%** | **every displayed rating and ranking** |
+| Whole-History Rating | 0.6417 | 63.23% | built, measured, not shipped |
+| Bradley-Terry, static | 0.6421 | 63.01% | — |
+| Glicko-2 | 0.6545 | 61.50% | shown for its confidence band |
+| TrueSkill | 0.7531 | 60.99% | — |
+| OpenSkill (Plackett-Luce / Bradley-Terry) | 0.7551 | 62.43% | — |
+
+The first four rows are re-measured on the current database, which now runs to
+2026-05-30; the lower rows are the earlier figures on the previous snapshot and are
+not exactly comparable. **The shipped rating is fourth on this table on purpose** —
+see the two-jobs split above.
 
 All scored on the identical held-out subset. TrueSkill and OpenSkill rank
 competently but are wildly overconfident on their defaults, which are tuned for
 matchmaking in games with a far wider skill spread than debate.
 
-### Two models, two jobs
+### Two models, two jobs — and the split is deliberate
 
-A **rating** must be one interpretable number - people read it and argue about
-it - which caps how much it can know. A **prediction** has no such duty and can
-use anything that correlates. So the Elo rating becomes one *feature* of the
-prediction engine rather than competing with it, and the engine's advantage is
-concentrated exactly where the rating is weakest:
+A **rating** must be one interpretable number that people read, argue about, and
+recognise themselves in. A **prediction** has no such duty and can use anything that
+correlates. Those are different jobs and this project now runs a different model for
+each, rather than one compromise:
+
+| job | model | where it appears |
+|---|---|---|
+| **rate and rank** | simplified Elo — five parameters | every rating, leaderboard, profile and title on the site |
+| **predict** | experience-gated hybrid over a gradient-boosted engine | the head-to-head calculator only |
+
+**The displayed rating is deliberately the simpler and less accurate one.** Simple
+Elo is a K schedule, a side term and a season regression: a team is the mean of its
+two debaters, both partners move by the same delta on their own K, a 2-1 counts as
+two-thirds of a win. That is the whole model. It costs **0.0106 nats** against the
+elaborate version — about 7.6% of all the headroom that exists between a coin flip
+and the entropy floor — and it was still chosen, because the elaborate version's
+leaderboards did not survive inspection and a rating nobody believes is worth less
+than a rating that is 1.5% less sharp.
+
+The head-to-head calculator has no such constraint. Nobody reads a prediction as a
+verdict on their career, so it uses everything: speaker-point features, panel and
+field weighting, partner-mismatch damping, the speaks fusion, and the gradient
+boosting engine blended in by how much evidence exists about the least-established
+debater in the round.
+
+**A batch model was built for the leaderboards and rejected.** A time-dynamic
+Bradley-Terry fit with a real posterior, a conformally calibrated lower bound and
+era-drift bands is in `npdl_elo/rankmodel.py`, and on the metrics it beat the online
+rating at its own job — given a fair test (hide rounds at random, ask each model what
+it believed on the date of the hidden round) it won on log loss 0.62913 to 0.63177
+and accuracy 64.90% to 64.25%. The published forward-chaining comparison that had
+retired it, WHR 0.6417 against Elo 0.6304, was the wrong test: forward chaining asks
+a retrospective estimator to throw away the future, which is the one thing it exists
+not to do.
+
+Its lists were still rejected, on inspection, and that gate outranks the metrics
+here. It is switched off rather than deleted, because the measurements are the
+evidence for why and a measurement that cannot be re-run stops being evidence.
+
+The engine's advantage over the rating is concentrated exactly where the rating is
+weakest:
 
 | prior rounds of the least-seen debater | weight on engine | Elo | engine |
 | --- | --- | --- | --- |
@@ -210,8 +252,54 @@ See `reports/evaluation.json` after running `eval`.
 
 ## Speaker points
 
-Collected, cleaned and reported as their own dataset — **never fed into the
+Collected, cleaned and reported as their own dataset, **and fed into the
 ratings**. `python -m npdl_elo speaks`.
+
+> This page used to say speaks were *"never fed into the ratings"*. That sentence
+> is left here rather than quietly deleted, because it was true when written and
+> is now false, and anyone who read it deserves to know it changed. Where they
+> enter, and why, is below.
+
+Where they enter now depends on which model, and the split is the whole point:
+
+| model | speaks? |
+|---|---|
+| the **displayed rating** (simplified Elo) | **no.** Not in the forecast, not in the update, not in the margin. The published number is built from ballots alone. |
+| the **head-to-head calculator** | **yes** — prior-tournament and prior-career speaker form as engine features, the speaker-point margin in the update, and the speaks fusion on the elaborate rating it uses internally |
+
+So the original sentence is true again *of the number on the page*, and false of the
+prediction tool. Both halves matter: a debater looking themselves up is seeing a
+rating that speaker points never touched, and anyone running a head-to-head is
+getting a forecast that uses them.
+
+Speaker points are the only *per-individual* signal in a 2v2 sport — a team result
+gives one bit for two people — which is why they are worth this much care. It is
+also why they were tested hard rather than assumed:
+
+**`partner_split` is off, and that is now a measured result rather than a prior
+belief.** It moves rating between partners according to which of them out-scored the
+other. Re-tested under an elite-weighted arbiter built specifically to see effects
+that global log loss cannot, it made things worse at *every* setting — elite-vs-elite
+loss up by +0.0006 to +0.0121, ordering AUC down — which is exactly what the original
+reasoning predicted. Parli has a first and a second speaker, the first speech is
+largely scripted and easier to score well in, partnerships almost never swap those
+roles, and Tabroom records speech position nowhere. So the speaks *difference between
+two partners* is mostly a role artefact, and charging it to skill is a trap.
+
+**`mismatch_damp` and `partner_alpha` went the other way**, and they are live in the
+head-to-head model: turning them on improved the elite-vs-elite loss by −0.00354
+(z = −5.5), the ordering AUC, the global log loss *and* the calibration
+simultaneously. They had been sitting at zero for years because global log loss
+could not see them.
+
+**Leakage is guarded by a test, not by care.** A round's speaker points are awarded
+in that round, so using them to forecast it would show up as a suspiciously good log
+loss and nothing else. `tests/test_leakage.py` perturbs one round's speaks and
+asserts that round's forecast is bit-identical while *later* forecasts do move — the
+second half matters, because a test that only checked the first would pass just as
+happily if the whole mechanism were deleted. It was verified by injecting a real
+leak into the engine and confirming it failed (forecast moved 0.513 → 0.9998) before
+being trusted.
 
 They are the dirtiest field on Tabroom: tournaments run different scales (30-point,
 100-point, occasionally 0-50), judges sit at wildly different generosity levels,
@@ -267,10 +355,68 @@ npdl_elo/
   db.py         SQLite schema
   ratings.py    Elo and Glicko-2 engines
   evaluate.py   forward-chaining accuracy and hyperparameter search
+  # built, measured, NOT shipped - kept so the findings stay re-runnable
+  whr.py        batch whole-history rating, with a posterior
+  rankmodel.py  peak posterior skill and the fields it would publish
+  elite.py      the elite-weighted arbiter and the ranking-quality metrics
+  conformal.py  calibrated lower bounds on peak skill
   report.py     leaderboards and profiles
   cli.py        command line interface
-tests/          102 tests over ingest, ratings, identity, speaks and metrics
+tests/          209 tests over ingest, ratings, identity, speaks, metrics
+                and speaks leakage
 ```
+
+## What the leaderboards rank
+
+The all-time list is ordered by **peak rating** and nothing else. A season list is
+ordered by peak within that season. There is no discount, no posterior, no
+uncertainty term and no drift correction in the ordering — that is what "simplified"
+means, and it is the point.
+
+**The peak is a corrected peak.** It used to be the running maximum of the
+instantaneous rating, and a running maximum never comes back down, so it kept every
+high draw of noise permanently. Measured against a smoothed batch fit, the overshoot
+was **72–87 rating points at every experience level** — flat in experience, which is
+the signature of selection on noise rather than of anyone peaking and declining. So
+`peak_elo` sat about 80 points above what it claimed to measure, for everybody.
+`EloParams.peak_window` now averages the last eight rounds before a rating may set a
+peak, which brings the overshoot among the elite to +1.6.
+
+Because that moved the scale — and because the displayed rating is now the simplified
+engine — **the title cutoffs moved with it**, re-derived to preserve the original
+populations exactly (GM 318 holders, IM 217, FM 516, CM 955, ATGM 15). Nobody loses a
+title to a measurement fix. `tools/peak_window.py` recomputes them if the engine
+changes again.
+
+### What was tried, and what it cost
+
+Considerable machinery was built for the leaderboards before the simple version was
+chosen: an elite-weighted arbiter that can see effects global log loss cannot, a
+batch time-dynamic Bradley-Terry model with a real posterior, a conformally
+calibrated lower bound with measured coverage, cross-era drift bands from a cluster
+bootstrap, and a five-rung ablation ladder. All of it measured better than what
+ships. None of it survived looking at the resulting lists.
+
+That is not wasted and it is not hidden — `reports/` carries every number, the
+modules still run, and the findings that outlived the models are in the caveats
+below. The ones worth knowing:
+
+- **The elite ordering is barely reproducible in any model.** Split-half rank
+  correlation over the top 100 runs from +0.02 to +0.25 against a possible 1.0. The
+  original complaint that the top of the list is suspect is correct, and no model
+  tried here fixes it.
+- **A discount by posterior width is a discount by attendance.** Pushed hard enough
+  to make rankings reproducible, it correlates +0.93 with round count while
+  predictive accuracy collapses — it stops ranking skill and starts ranking who
+  showed up. That trap is why the shipped list has no uncertainty term in it.
+- **The prediction engine has always been overconfident** (worst calibration bucket
+  1.36–1.38×). The elaborate rating was masking it in the blend. This is why the
+  head-to-head model, not the displayed rating, is where the elaborate machinery
+  lives — and it is a known open issue there, recorded below.
+
+Full working: `reports/ablation.json`, `simple_elo.json`, `rank_bakeoff.json`,
+`conformal_peak.json`, `lcb_sweep.json`, `drift.json`, `linkage.json`,
+`elite_vs_npdl.json`, `peak_window.json`.
 
 ## Caveats
 
@@ -283,4 +429,18 @@ tests/          102 tests over ingest, ratings, identity, speaks and metrics
   open pools are connected by debaters who compete in both.
 - A rating is a summary of results against the field a debater actually faced.
   Regional circuits that rarely cross over will be calibrated against each other
-  more weakly than the numbers alone suggest.
+  more weakly than the numbers alone suggest — **but this has now been measured,
+  and cross-over density is not the thing that matters.** What decides how firmly a
+  region's scale is pinned is its *size*: the correlation between a region's
+  bootstrap uncertainty and the share of its debaters with 10+ cross-region rounds
+  is +0.015, i.e. nothing. CA1 has the weakest anchoring of any region (14% of its
+  debaters cross over) and is the most firmly placed of all, at ±5.1 points, because
+  it holds 3,562 debaters; Florida has similar anchoring and ±43.1 on 25. Cross-over
+  density per region pair is in `reports/linkage.json`.
+- The earliest and latest eras are **not** directly comparable. Zero debaters have
+  10+ rounds in both 2017 and 2025 and exactly one appears in both at all, so the
+  scale between them is transported through a chain of eight season hops. Every
+  individual hop is dense (443–1177 shared debaters), and the accumulated
+  uncertainty is measured rather than assumed: ±13.5 rating points at 2017 against
+  ±6.4 at 2025, compounding at +0.66 points per hop. It ships as `drift_band` and is
+  deliberately excluded from any ranking statistic.

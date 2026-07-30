@@ -256,8 +256,310 @@ confidence.
 **Prefer `elo - elo_se` for anything uncertainty-shaped.** That is a bound that
 follows the measurement, and both fields are already in the bundle.
 
-
 ---
+
+## Natural-language questions, and why no model ships
+
+`npdl_elo/ask.py` answers questions like "best winrate in 2019 of a partnership",
+"highest speaks from Tim Zhu" and "vesta thomas MLK round 3 opponents". It is a
+slot-filling parser over a vocabulary **discovered from the schema** (`vocab.py`), so
+"winrate", "win pct" and "record" all reach `win_pct` without being enumerated, and a
+new column becomes askable the moment it exists. `plan.explain()` returns the
+interpretation — show it, because a wrong filter looks exactly like a right one.
+
+Measured on **782 questions / 3,175 labelled slots** (`data/question_suite.json`),
+templates split so none appears in both train and test:
+
+| slot | n | accuracy |
+|---|---|---|
+| intent | 760 | 99.7% |
+| rounds threshold / season / division | 215 | 100% |
+| metric | 724 | 98.2% |
+| subject | 728 | 94.4% |
+| limit | 102 | 92.2% |
+| school | 61 | 91.8% |
+| direction | 583 | 90.1% |
+| **held-out test split** | **1,148** | **95.9%** |
+
+### The embedding question is settled: no model ships
+
+Five models were tested — MiniLM-L6, E5-large-v2, potion-base-8M, potion-retrieval-32M,
+plus a distilled static lexicon. The decisive experiment tuned a confidence-margin
+threshold on train and scored it on held-out test:
+
+| parser state | metric accuracy | best embedding gain on TEST |
+|---|---|---|
+| before parser fixes | 69.5% | **+1.47 points** |
+| after parser fixes | 98.2% | **−0.09 points** |
+
+**The embedding's entire value was compensating for parser bugs.** Fixing them was worth
+about +7 points; the model was worth +1.47; once fixed it is 7.6 MB of bundle for a net
+loss. The bugs were: identity columns admitted as metrics (`team`, `school`), a subject
+word stealing the metric slot ("speaker"), a comparator leaving "least" behind and
+flipping the direction, multi-word metric names never matching ("strength of schedule"),
+and `seasoned` stemming into the `seasons` column.
+
+If it is ever revisited, **`potion-base-8M` is the model** — 7.6 MB int8, 256-dim, a
+static token lookup with no transformer and no ONNX runtime, implementable in ~20 lines
+of JS, and it scored higher standalone than MiniLM at a third of the size. Dense vectors
+for entities remain wrong at any size: 38,355 short proper nouns have no semantics, and
+384-dim int8 for all of them is 14.7 MB. FAISS and hnswlib solve a scale problem this
+corpus does not have.
+
+Two rules in the parser are load-bearing and measured, so do not "simplify" them:
+- **One primary slot per span**, or a subject word fills the metric too (−8 points).
+- **Except intent and direction**, which a superlative genuinely co-expresses; forcing a
+  choice there costs 19 points of direction accuracy.
+
+## The displayed rating is now the SIMPLIFIED Elo
+
+The engine behind every `elo`, `peak_elo`, rank, title and season table changed. It
+is now five parameters: a K schedule (56 → 32 over τ=90), a side term (−10) and a
+season regression (1.0). A team is the mean of its two debaters, both partners move
+by the same delta on their own K, a 2-1 counts as two-thirds of a win. That is the
+whole model.
+
+Gone from the displayed rating: the speaks fusion, the speaker-point margin, partner
+weighting and mismatch damping, panel and field weighting, elimination weighting, the
+home-league adjustment, the school prior, and the monotone-result clamp.
+
+**This is a deliberate accuracy loss.** Simple Elo scores 0.6350 against the
+elaborate 0.6244 — 0.0106 nats, about 7.6% of all the headroom between a coin flip
+and the entropy floor. It was chosen because the elaborate version's leaderboards did
+not survive inspection. Do not "improve" it by reaching for a richer number.
+
+**The elaborate model still exists, for the head-to-head calculator only.** That is
+the one surface allowed to use everything — speaker-point features, the gradient
+boosting engine, the experience gate. Its parameters are `data/elo_params_predict.json`
+and it measures 0.6188. Nothing else on the page should use it, and it must never be
+presented as a debater's rating.
+
+### What changed in the numbers you already display
+
+**`peak_elo` moved and it was previously wrong.** It used to be the running maximum
+of the instantaneous rating. A running maximum never comes back down, so it kept
+every high draw of noise permanently. Measured overshoot (peak minus final rating):
+
+| career rounds | 1-4 | 5-9 | 10-19 | 20-39 | 40-79 | 80+ |
+|---|---|---|---|---|---|---|
+| old online peak | 76 | 81 | 80 | 72 | 73 | 87 |
+| smoothed reference | 0 | 0 | 0 | 1 | 1 | 1 |
+
+Flat across experience, which is the signature of selection on noise rather than of
+anyone peaking and declining — so it sat ~80 points high for everybody. It is now
+computed over a trailing eight-round average (`EloParams.peak_window = 8`).
+
+**Title cutoffs moved with it** — twice over, since the scale also changed with the
+engine. They were re-derived to preserve the original populations exactly:
+
+| title | old cut | new cut | holders |
+|---|---|---|---|
+| GM | 1840 | **1746.6** | 303 (+15 ATGM = 318) |
+| IM | 1775 | **1698.5** | 217 |
+| FM | 1700 | **1630.7** | 516 |
+| CM | 1620 | **1559.7** | 955 |
+
+Nobody loses a title to a measurement fix. **Anything cached client-side against old
+`elo`, `peak_elo`, ranks or title codes is stale and must be recomputed.**
+
+**`elo_se`, `elo_rel` and `elo_lcb` were fitted for the previous engine.** They are
+still published and still computed the same way, but the split-half curve behind them
+was measured on the elaborate rating. Treat their absolute values as provisional; the
+guidance above about `elo_rel` peaking around twenty rounds still describes the shape.
+
+### Fields that were built and are NOT in the bundle
+
+A batch time-dynamic Bradley-Terry model was built for the leaderboards, with a real
+posterior, a conformally calibrated lower bound (measured coverage 93.2–96.9% across
+record-length buckets) and cross-era drift bands. It beat the online rating on a fair
+test. Its lists were rejected on inspection.
+
+So `peak_posterior`, `peak_sd`, `peak_date`, `peak_lcb`, `rank_stat` and `drift_band`
+**exist as database columns and are NULL, and are not in the bundle**. Do not build
+against them. If they are ever turned back on, this section is where to look first.
+
+Two findings from that work are worth carrying into any UI decision about
+uncertainty:
+
+- **The elite ordering is barely reproducible in any model** — split-half rank
+  correlation over the top 100 runs +0.02 to +0.25 against a possible 1.0. Be
+  careful about presenting fine distinctions between, say, #14 and #19.
+- **Ranking by an uncertainty-discounted rating becomes ranking by attendance.**
+  Pushed far enough to make the order reproducible, it correlates +0.93 with round
+  count while predictive accuracy collapses. This is why the shipped list has no
+  uncertainty term in its ordering, and why `elo_lcb` still must not be labelled a
+  confidence bound.
+
+## `D.search` — better inputs for the search you already have
+
+The matcher does not need replacing. It answers in 0.08–2.4 ms over 32,000 entities
+on a corpus of 24,505 strings, and swapping in FlexSearch/MiniSearch/Orama would add
+a dependency and a build step to fix a speed problem that does not exist. What was
+wrong was the **data** it ran on. Measured against the previous inputs, holding the
+algorithm fixed (`reports/search_eval.json`, resolved names only):
+
+| query shape | recall@1 before → after | recall@5 before → after |
+|---|---|---|
+| `katie doran` (full) | 81.3% → **83.4%** | 95.0% → **97.5%** |
+| `doran katie` (reversed) | 0.2% → **39.9%** | 0.2% → **44.0%** |
+| `kate doran` (nickname) | 27.0% → **59.5%** | 32.5% → **70.0%** |
+| `k doran` (initial) | 30.3% → **31.4%** | 53.2% → 52.4% |
+| one character dropped | 78.3% → **79.7%** | 93.3% → **95.6%** |
+| diacritics typed plainly | 0% → **100%** | 0% → **100%** |
+| **all shapes** | **34.1% → 41.9%** | **46.0% → 54.2%** |
+
+`D.search` is 0.267 MB, 1.5% of the bundle. It carries **only what the page cannot
+derive** — everything else was cut, because a first version shipped the whole folded
+corpus at 4.32 MB (19.8%) for no benefit.
+
+| key | what |
+|---|---|
+| `D.search.prom` | `{kind: {ref: [...], prom: [...]}}` — two parallel arrays per kind. Prominence 0–332. |
+| `D.search.nicknames` | `{"alexander": ["alex","xander","sasha"], …}` — 64 entries. |
+| `D.search.fold.punct` | `{"2019": "'", "00B4": "'", …}` — the punctuation map, by hex code point. |
+| `D.search.prom_shape` | the weights behind `prom`, for display or re-derivation. |
+
+### Four things to do with it
+
+**1. Fold both sides, with the same function.** Replace `lc()` for search purposes:
+
+```js
+const PUNCT = new Map(Object.entries(D.search.fold.punct)
+  .map(([hex, to]) => [String.fromCodePoint(parseInt(hex, 16)), to]));
+function sfold(s) {
+  return String(s ?? '').replace(/./gu, c => PUNCT.get(c) ?? c)
+    .normalize('NFKD').replace(/\p{M}/gu, '')
+    .toLowerCase().replace(/[^a-z0-9'\- ]+/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+```
+
+A fold applied to only one side is **worse than none** — it silently stops exact
+matches working. Fold the query and the indexed name through the identical function.
+This is what makes `Zoë Katz` findable as "zoe katz" and `Nathan O´Connor` (stored
+with U+00B4 ACUTE as its apostrophe) findable at all.
+
+**2. Strip the school before indexing a name.** `debater_ratings.name` is
+`"Rhea Jain (Aisha)"`. Keep using `short()`; the school belongs in the *extra* field.
+Folding the whole label makes it `"rhea jain aisha"`, so a school scores as part of a
+person's name — that mistake cost 30 points of recall@1 when it shipped here.
+
+**3. Index the derivable aliases yourself.** For a folded `"katherine doran"`, add
+`doran`, `doran katherine`, `k doran`, plus the nickname swaps in **both** directions
+from `D.search.nicknames`. These are pure functions of the folded name, which is why
+they are not in the bundle. Note the alias forms are multi-word — if you store them
+in one string, **do not join with spaces**, or they cannot be split apart again.
+
+**4. Use `prom` as the kind bonus.** It replaces the flat `300/120/80/40/0`. The
+per-kind floors are unchanged (debater 300 → judge 20) so "debaters first" still
+holds, and within a kind it adds up to 12 points from rounds, rating and recency —
+enough to order forty debaters named Chen by who is likely meant.
+
+**`prom` is a tiebreaker and must stay one.** A substring score spans ~100 points and
+steps 4 per character of match position. The first version of this used spans of
+140–360, which made prominence the entire ranking and cut exact-name recall@1 from
+84.3% to 56.2%. If a prominent entity ever outranks a better string match, the span
+is too large.
+
+**Context must not carry the kind bonus.** If you match against school/season/partner
+text, score those hits *without* it. With it, debaters whose school is Palo Alto
+scored 322 on the query "palo alto" while the school itself scored 186 — a
+high-bonus kind hijacks a query aimed at a low-bonus one.
+
+### Typo tolerance: build a SymSpell deletion index at load
+
+The evaluation's `typo` row read 0% for both variants and measured **nothing** — a
+substituted character defeats substring and subsequence matching by construction, and
+the harness never modelled the phonetic tier. Measured properly, with a deletion
+index:
+
+| edit in the query | recall@1 without → with | recall@5 |
+|---|---|---|
+| substitution (`chatwih`) | 0.0% → **72.1%** | 0.0% → **80.2%** |
+| deletion (`chatwn`) | 65.7% → **71.9%** | 76.9% → **80.2%** |
+| transposition (`chatwni`) | 2.7% → **72.2%** | 2.9% → **80.2%** |
+
+The trick (Garbe's SymSpell): precompute the **deletions** of every indexed term. A
+substitution, transposition *or* insertion in the query shares a deletion with the
+correct term, so a delete-only index catches all four edit types — about 1,870× faster
+than a BK-tree at distance 3. Build it once at load over the folded names and their
+tokens; do not ship it, it is 1.6M postings.
+
+```js
+function deletes1(t) {                    // distance-1 deletions
+  const out = new Set([t]);
+  for (let i = 0; i < t.length; i++) out.add(t.slice(0, i) + t.slice(i + 1));
+  return out;
+}
+```
+
+**Verify candidates with Damerau distance, not plain Levenshtein.** A transposition is
+one Damerau edit and *two* plain ones, so a plain-Levenshtein check rejects every
+transposed query the index correctly surfaced — that mistake made transposition recall
+read 3.4% with the index against 3.4% without it, and the index looked useless when the
+checker was discarding the answers. Optimal string alignment is enough:
+
+```js
+if (i > 1 && j > 1 && a[i-1] === b[j-2] && a[i-2] === b[j-1])
+  cur[j] = Math.min(cur[j], prev2[j-2] + 1);
+```
+
+**Do not use a phonetic algorithm here.** Beider-Morse is the better matcher in general
+but its rules are Russian, Polish, German, Hebrew, French and Spanish, and this corpus
+is heavily South and East Asian (Javangula, Sukumar, Zheng, Kankanala, Mahalingam).
+European pronunciation codes would be guessing at most of these names. Edit distance is
+language-agnostic and measures better.
+
+### `D.search.rounds` — elimination rounds are searchable entities
+
+4,239 rows of `[match_id, tourn_id, bracket, gov[], opp[]]`, where `bracket` indexes
+`D.search.rounds.bracket_names` (`finals`, `semifinals`, …) and `gov`/`opp` are person
+id arrays. Render the label yourself from `tourns`, the bracket name and `byId` — that
+is why only ids ship; the text form cost 1.25 MB and repeated the same words four times.
+
+Tabroom labels elimination rounds with a **bare ordinal** (`"6"`, `"9"`), so the bracket
+name is derived from how many rooms the round ran, exactly as `roundName()` does, with
+partial breaks rounding **up**. Search it for "cal parli octofinals" or "berkeley
+finals".
+
+**Prelims are deliberately excluded.** 52,651 rated matches, only 4,239 elimination
+rounds; the other 48,000 are "Round 3 at a local", which nobody searches for by name
+and which would cost roughly twelve times the bundle. A prelim is still reachable
+through either debater's round history.
+
+Prominence sits below tournaments and above judges, so a round can never outrank the
+people in it.
+
+### `D.search.codes` — Tabroom entry codes for teams
+
+8,551 rows of `[person_a, person_b, "code|code"]`. These are what a **pairing sheet**
+calls a team — `"dalton gl"`, `"ae kwong goldman"` — so they are what somebody reading
+one types, and they exist nowhere else in the bundle. Index them as team aliases.
+
+Joined on **person ids**, not on the team label: `partnerships.team` is built from full
+names ("Ethan Park & Taylor Luna") while `entries.name` is surnames ("Park & Luna"), so
+a string join silently matches nothing. Only the forms that add something beyond school
+plus surnames are shipped — the rest duplicated data already in the bundle and cost
+0.6 MB.
+
+### What is not fixed
+
+- **Typo recall tops out at ~72% / 80%,** not 100%. At edit distance 1 a name one
+  character from another real name is genuinely ambiguous, and the corpus has many
+  (Chen/Chan/Shen). Distance 2 would raise recall and cost precision; it was not
+  measured.
+- **Surname-only queries got marginally worse** (15.0% → 14.4% recall@1). That is
+  mostly a metric artefact: prominence promotes the *prominent* Chen while the
+  harness target is a *random* Chen. For a real user this is the desired behaviour,
+  but it is not a measured win and should not be claimed as one.
+- **969 debaters have no resolved forename**, so their "full name" is a bare surname
+  shared with dozens of people and no engine can rank one first. They are excluded
+  from the resolved-only table above. `name_certain` is now 0 for all of them
+  (previously 189 surname-only names were wrongly marked certain), so the page can
+  render them as provisional.
+- **Teams have no `prom` row.** Their key is the team name, 9,877 long strings and a
+  quarter of the payload, for the least useful class to rank — order them by
+  `pair_elo` and `rounds`, which you already have.
 
 ## The page's own layer (`app8.js`, `page8.css`)
 

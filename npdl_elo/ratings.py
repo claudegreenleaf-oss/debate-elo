@@ -279,6 +279,34 @@ class EloParams:
                                 # in-game performance stats; speaker points are
                                 # the debate analogue, carrying information the
                                 # win/loss bit throws away. 0 uses ballots only.
+    peak_window: int = 1        # Rounds averaged before a rating is allowed to
+                                # set a career or season PEAK. 1 is the original
+                                # behaviour: the peak is the running maximum of
+                                # the instantaneous rating.
+                                #
+                                # That behaviour is biased upward and the bias is
+                                # large. A running maximum never comes back down,
+                                # so every draw of noise that happens to land high
+                                # is kept forever - the peak is a maximum over a
+                                # few hundred noisy estimates of a quantity that
+                                # mostly rises monotonically. Measured against the
+                                # batch model, whose smoothed trajectories give an
+                                # overshoot (peak minus final) of 0-1 points at
+                                # every experience level, the online peak
+                                # overshoots by 72-87 points - and it does so
+                                # FLATLY across round counts, which is the
+                                # signature of selection on noise rather than of
+                                # anyone actually peaking and declining.
+                                # Consequence: peak_elo sat about 80 points above
+                                # what it claimed to measure, for everybody.
+                                #
+                                # Averaging the last `peak_window` rounds before
+                                # taking the maximum cuts the noise by roughly
+                                # sqrt(window) while keeping within-season
+                                # resolution, which a season-boundary snapshot
+                                # would lose. The shipped value is calibrated by
+                                # tools/peak_window.py to match the batch model's
+                                # overshoot rather than picked.
 
 
 @dataclass
@@ -777,18 +805,45 @@ class EloState:
         # saying something different from the all-time table for the same
         # debater. Only debaters who actually competed are frozen, so a season
         # table is not padded out with people who were not there.
-        played = {pid for (s, pid) in self.season_games if s == self.last_season}
-        self.end_of_season[self.last_season] = {
-            pid: self.display(pid) for pid in played}
+        self._close_season(self.last_season)
         self.last_season = season
         # start_of_season is written by catch_up, as each debater arrives.
 
+    def _close_season(self, season: int) -> None:
+        """Freeze a finished season, and reconcile its peak with its final rating.
+
+        Snapshots hold DISPLAY values - they exist to be shown, and freezing the raw
+        number would leave season tables saying something different from the all-time
+        table for the same debater. Only debaters who actually competed are frozen,
+        so a season table is not padded out with people who were not there.
+        """
+        played = {pid for (s, pid) in self.season_games if s == season}
+        snapshot = {pid: self.display(pid) for pid in played}
+        self.end_of_season[season] = snapshot
+        for pid, shown in snapshot.items():
+            key = (season, pid)
+            if shown > self.season_peak.get(key, BASE_RATING):
+                self.season_peak[key] = shown
+
     def finish(self) -> None:
-        """Close the final season so it has a snapshot like every other."""
+        """Close the final season, and make every peak at least the final rating.
+
+        With ``peak_window`` above 1 a peak is the maximum of a TRAILING AVERAGE,
+        which a debater still improving at the end of their career can finish above:
+        3,031 debaters came out with a current rating higher than their own peak, and
+        "Elo 1953, peak 1920" reads as broken however defensible the statistics are.
+
+        Taking the final rating into account restores the invariant at negligible
+        cost. The bias the window exists to remove comes from maximising over a few
+        hundred noisy estimates; comparing against ONE further value adds at most a
+        single draw's worth of selection, not a running maximum's worth.
+        """
         if self.last_season is not None:
-            played = {pid for (s, pid) in self.season_games if s == self.last_season}
-            self.end_of_season[self.last_season] = {
-                pid: self.display(pid) for pid in played}
+            self._close_season(self.last_season)
+        for pid in self.rating:
+            shown = self.display(pid)
+            if shown > self.peak.get(pid, BASE_RATING):
+                self.peak[pid] = shown
 
 
 def _logistic(x: float) -> float:
@@ -1008,6 +1063,10 @@ def run_elo(
     p_judge_w = params.judge_exp_weight
     p_parli_w = params.judge_parli_weight
     p_field = params.field_exp
+    p_peak_w = params.peak_window
+    # Trailing display ratings per debater, only allocated when the smoothing is
+    # actually on, so the default configuration pays nothing for it.
+    peak_buf: dict[int, list[float]] = {}
     p_damp = params.mismatch_damp
     damp_on = p_damp > 0
     p_split = params.partner_split
@@ -1228,10 +1287,23 @@ def run_elo(
             # round, so a debater who never rises above the base rating still
             # has a peak entry.
             disp = st_speak_adj(pid, st_rating.get(pid, BASE_RATING))
-            st_peak[pid] = max(st_peak.get(pid, BASE_RATING), disp)
+            # A peak is a running maximum, so it keeps every high noise draw
+            # forever. Averaging the last few rounds first removes most of that
+            # without flattening real within-season movement - see peak_window.
+            if p_peak_w > 1:
+                buf = peak_buf.get(pid)
+                if buf is None:
+                    buf = peak_buf[pid] = []
+                buf.append(disp)
+                if len(buf) > p_peak_w:
+                    del buf[0]
+                for_peak = sum(buf) / len(buf)
+            else:
+                for_peak = disp
+            st_peak[pid] = max(st_peak.get(pid, BASE_RATING), for_peak)
             key = (season, pid)
             st_season_games[key] = st_season_games.get(key, 0) + 1
-            st_season_peak[key] = max(st_season_peak.get(key, BASE_RATING), disp)
+            st_season_peak[key] = max(st_season_peak.get(key, BASE_RATING), for_peak)
         for pid in m.gov:
             st_wins[pid] = st_wins.get(pid, 0.0) + actual
             key = (season, pid)

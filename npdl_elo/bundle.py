@@ -19,7 +19,7 @@ import json
 import sqlite3
 from collections import defaultdict
 
-from . import enrich
+from . import enrich, search
 from .config import DATA
 from .ratings import EloParams
 
@@ -150,8 +150,20 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
                r.glicko2_rd, r.rounds, r.wins, r.win_pct, r.first_season,
                r.last_season, r.seasons, r.divisions, r.name_certain,
                s.z_adj_mean, s.avg, s.ballots,
-               r.sos, r.elo_se, r.elo_rel, r.elo_lcb, r.prelim_w, r.prelim_l,
+               r.sos, r.elo_se, r.elo_rel, r.prelim_w, r.prelim_l,
                r.elim_w, r.elim_l, r.best_break, s.avg_n, s.z_n
+        -- `elo_lcb` is NOT shipped. It is elo - C/sqrt(rounds), and the C/sqrt(n)
+        -- shape does not describe the measured error at all: R^2 against the
+        -- split-half curve is -5.1 on the current engine (-27 on the previous
+        -- one), i.e. worse than a horizontal line. It stays in the database as a
+        -- record of the attempt. Use `elo - elo_se` for anything
+        -- uncertainty-shaped; that bound follows the measurement.
+        -- The batch RANK model's fields (peak_posterior, peak_lcb, rank_stat,
+        -- drift_band) are deliberately NOT shipped. They were built, measured and
+        -- rejected on inspection: rankings and displays run on the simplified Elo,
+        -- and shipping a second ordering nothing displays would only invite the
+        -- page to use it. The experiment survives in reports/ and in
+        -- npdl_elo/rankmodel.py; the columns still exist in the database.
         FROM debater_ratings r
         LEFT JOIN debater_speaks s USING (person_id)
         WHERE r.rounds >= {int(min_rounds)}
@@ -366,6 +378,13 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
         },
         "seasons": [r[0] for r in conn.execute(
             "SELECT DISTINCT season FROM tournaments ORDER BY season DESC")],
+        # Precomputed search inputs. The page keeps its own matcher - a bigram
+        # inverted index and a character mask, which answers in under 2.4 ms and
+        # needs no help - but its INPUTS were the weak part: names were compared
+        # with bare toLowerCase(), so a diacritic made a debater unfindable; 10,942
+        # judges carried no context and a zero prominence; and prominence was a flat
+        # constant per kind, so "chen" returned arbitrary Chens. See npdl_elo/search.py.
+        "search": search.compact(conn),
         "debaters": debaters,
         "history": history,
         "teams": team_rows,

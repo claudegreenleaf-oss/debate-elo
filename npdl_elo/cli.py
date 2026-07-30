@@ -289,8 +289,61 @@ def cmd_page(args):
     print(f"\nOpen it directly - no server needed:\n  {out}")
 
 
+def cmd_ask(args):
+    """Answer a natural-language question, or open a prompt if none is given."""
+    from . import ask as ask_mod
+    conn = db.connect()
+    print("building the index ...", flush=True)
+    asker = ask_mod.Asker(conn)
+    print(f"  {asker.vocab.describe()['phrases']:,} vocabulary phrases, "
+          f"{len(asker.linker.candidates):,} entity forms\n")
+
+    def answer(question: str) -> None:
+        result = asker.ask(question)
+        print(ask_mod.format_answer(result))
+        tried = result.get("readings_tried")
+        if tried and tried > 1:
+            print(f"  ({tried} readings tried; "
+                  f"{result.get('readings_scored', 1)} produced rows)")
+
+    if args.question:
+        answer(" ".join(args.question))
+        return
+    print("Ask a question, or a blank line to quit. Examples:")
+    for ex in ("best winrate in 2019 of a partnership",
+               "highest speaks from Tim Zhu",
+               "vesta thomas MLK round 3 opponents",
+               "top 5 judges by ballots",
+               "who did keira chatwin partner with"):
+        print(f"  {ex}")
+    print()
+    while True:
+        try:
+            q = input("ask> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if not q:
+            return
+        try:
+            answer(q)
+        except Exception as exc:                       # keep the prompt alive
+            print(f"  could not answer: {exc}")
+        print()
+
+
 def cmd_speaks(args):
-    """Speaker points are collected and reported, never fed to the ratings."""
+    """The speaker-point dataset and its data-quality audit.
+
+    Speaker points are NOT in the displayed rating. The published Elo is the
+    simplified engine - ballots only, no speaks fusion, no speaker-point margin.
+
+    They ARE in the head-to-head calculator, which is a prediction rather than a
+    rating and is allowed to use anything that correlates: prior speaker form as
+    engine features, the round's margin in the update, and the speaks fusion on the
+    elaborate rating it uses internally. Never as a forecast of the round that
+    produced them - tests/test_leakage.py enforces that. See the README.
+    """
     conn = db.connect()
     report_ = speaks.audit(conn)
     print("Speaker-point data quality")
@@ -410,6 +463,10 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=8777)
     p.add_argument("--no-open", action="store_true")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("ask", help="ask a natural-language question")
+    p.add_argument("question", nargs="*", help="the question; omit for a prompt")
+    p.set_defaults(func=cmd_ask)
 
     p = sub.add_parser("speaks", help="speaker-point dataset, cleaned and normalised")
     common(p)

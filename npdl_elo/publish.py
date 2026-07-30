@@ -23,7 +23,7 @@ import sqlite3
 import statistics
 
 from . import report, speaks
-from .config import REPORTS
+from .config import DATA, REPORTS
 from .ratings import (EloParams, GlickoParams, Match, glicko_rating,
                       load_matches, load_schools, load_speaks,
                       load_leagues, run_elo, run_glicko)
@@ -63,7 +63,19 @@ CREATE TABLE IF NOT EXISTS debater_ratings (
     best_break  TEXT,     -- deepest elimination round reached, e.g. 'quarters'
     elo_se      REAL,     -- split-half standard error of `elo`, in rating points
     elo_rel     REAL,     -- split-half reliability at this many rounds, 0..1
-    elo_lcb     REAL      -- elo - C/sqrt(rounds); a rating discounted for a thin record
+    elo_lcb     REAL,     -- elo - C/sqrt(rounds); a rating discounted for a thin record
+    -- The RANK model (batch, time-dynamic Bradley-Terry). A different job from
+    -- `elo`, which is current form over a trailing window: these answer "how good
+    -- were they, ever", using evidence from both sides of each round.
+    peak_posterior REAL,  -- max_t E[skill(t)]; no running-maximum selection bias
+    peak_sd     REAL,     -- Laplace sd at the peak. NOT a 95% width - see peak_lcb
+    peak_date   TEXT,     -- when the fitted peak fell
+    peak_lcb    REAL,     -- CONFORMAL 5th percentile. The only one of these that
+                          -- may be called a lower bound; coverage was measured
+    rank_stat   REAL,     -- peak - 1.645*sd. Orders the headline list. A DISCOUNT,
+                          -- never to be labelled with a confidence
+    drift_band  REAL      -- era-linkage uncertainty of the peak's season.
+                          -- DISPLAY ONLY; deliberately not in rank_stat
 );
 
 CREATE TABLE IF NOT EXISTS season_ratings (
@@ -595,6 +607,117 @@ def _speaks_denominators(conn: sqlite3.Connection) -> dict[int, int]:
     return {pid: max(counts.values()) for pid, counts in per.items() if counts}
 
 
+def _inseparable_partners(matches: list[Match], min_rounds: int = 12) -> int:
+    """Debaters with a real record who never once competed without one partner.
+
+    Such a pair cannot be told apart by a rating fitted to team results - every
+    round, every K and every update is shared - so they finish on the identical
+    number and tie permanently. Counting them makes the ties explainable instead
+    of surprising.
+
+    Gated on ``min_rounds`` on purpose. Ungated the count is 8,104 of 12,388, but
+    that figure is meaningless: it is mostly debaters who turned up to one
+    tournament with one partner and never came back, for whom "inseparable" is
+    trivially true and a leaderboard tie is irrelevant. The gate restricts it to
+    records long enough to reach a title or a leaderboard, which is where an
+    unbreakable tie actually shows.
+    """
+    mates: dict[int, set[int]] = {}
+    rounds: dict[int, int] = {}
+    solo: set[int] = set()
+    for m in matches:
+        for team in (m.gov, m.opp):
+            for pid in team:
+                others = set(team) - {pid}
+                if not others:
+                    solo.add(pid)
+                mates.setdefault(pid, set()).update(others)
+                rounds[pid] = rounds.get(pid, 0) + 1
+    return sum(1 for pid, ms in mates.items()
+               if len(ms) == 1 and pid not in solo
+               and rounds.get(pid, 0) >= min_rounds)
+
+
+def _name_certain(display: str) -> int:
+    """Is this display name actually a resolved person, or just a surname?
+
+    ``identity.py`` marks a name it could not disambiguate with a "?", and that
+    used to be the only signal here. It misses a second, quieter failure: 189
+    debaters came through as a bare surname with no first name and no school
+    ("Gorelik", "Rothrock"), and were being reported as CERTAIN. A surname alone
+    does not identify anybody - there is nothing distinguishing that row from any
+    other Gorelik - so it is not certain, and the page needs to know in order to
+    render it as provisional rather than as a person.
+    """
+    text = (display or "").strip()
+    if not text or "?" in text:
+        return 0
+    # A resolved name has at least a forename and a surname. "Debater 12345" is
+    # the placeholder for a person with no name material at all.
+    if " " not in text or text.startswith("Debater "):
+        return 0
+    return 1
+
+
+def _recover_school_labels(conn: sqlite3.Connection, rankings, index: dict,
+                           table: str) -> tuple[int, int]:
+    """Pull a real school out of a string that is really a whole entry label.
+
+    Registrations sometimes put "<school> <name> & <name>" in the school field, so
+    a debater arrives filed under "Yorba Linda Jonathan Chi & Brian".
+
+    ``rankings.canonicalise`` already resolves these: it falls back to prefix
+    matching against the NPDL directory, which is exactly the shape of the problem,
+    and returns the canonical record. An earlier version of this function walked
+    progressively shorter prefixes itself and asked only whether each *matched* -
+    which quietly did nothing, because the full noisy string matches on the very
+    first try and the loop then kept the raw text it was supposed to replace. Use
+    the returned record, not the fact that one exists.
+
+    ``display_name`` carries the same string in parentheses, so it is rewritten in
+    step; otherwise the school is fixed in one column and still wrong in the one
+    the page actually prints.
+
+    Returns ``(fixed, nulled)``.
+    """
+    fixed = nulled = 0
+    suspects = [r["school"] for r in conn.execute(
+        f"SELECT DISTINCT school FROM {table} WHERE school IS NOT NULL"
+        " AND school LIKE '% & %'")]
+    has_name = table == "debaters"
+    for raw in suspects:
+        rec = rankings.canonicalise(raw, index)
+        if rec is None:
+            # canonicalise's fuzzy branch ignores directory keys shorter than four
+            # characters, so a genuinely short school name ("BOW") is only found by
+            # its exact-match branch - which needs the school on its own. Walking
+            # the prefixes gives it that chance before giving up and nulling.
+            toks = raw.split()
+            for k in range(len(toks) - 1, 0, -1):
+                rec = rankings.canonicalise(" ".join(toks[:k]), index)
+                if rec is not None:
+                    break
+        good = (rec["short"] or rec["name"]) if rec else None
+        if good and good != raw:
+            conn.execute(f"UPDATE {table} SET school=? WHERE school=?", (good, raw))
+            fixed += 1
+        elif not good:
+            conn.execute(f"UPDATE {table} SET school=NULL WHERE school=?", (raw,))
+            nulled += 1
+        else:
+            continue
+        if has_name:
+            # Only the exact parenthetical is touched, so "Liu/Chen? #1234" and
+            # any other identity marker is left alone.
+            conn.execute(
+                "UPDATE debaters SET display_name = REPLACE(display_name, ?, ?)"
+                " WHERE display_name LIKE ?",
+                (f"({raw})", f"({good})" if good else "", f"%({raw})%"))
+    if has_name:
+        conn.execute("UPDATE debaters SET display_name = TRIM(display_name)")
+    return fixed, nulled
+
+
 def _ensure_columns(conn: sqlite3.Connection, table: str,
                     columns: dict[str, str]) -> list[str]:
     """Add any column the schema has grown since this database was created.
@@ -649,6 +772,35 @@ def clean(conn: sqlite3.Connection) -> dict:
             conn.execute("UPDATE entries SET school=? WHERE school=?", (tidy, raw))
     conn.execute("UPDATE entries SET school=NULL WHERE TRIM(COALESCE(school,''))=''")
 
+    # 2b. Some registrations put the whole ENTRY LABEL in the school field, so the
+    #     school comes through as "Yorba Linda Jonathan Chi & Brian" - a school
+    #     followed by the partnership. Left alone it reaches the page as a school
+    #     name, which is how a debater ended up filed under "Caleb Wang & Jacob Su".
+    #
+    #     The fix is data-driven rather than a regex on names: take the longest
+    #     PREFIX of the string that matches the NPDL's own school directory. That
+    #     recovers "Yorba Linda", "Lowell", "BOW" and so on, and correctly yields
+    #     nothing for a label that is only names ("Mayukha Talinki & Tanvi"), where
+    #     NULL is the honest answer.
+    fixed = nulled = 0
+    try:
+        from . import rankings
+        index = rankings.school_lookup()
+    except Exception as exc:                      # offline, or the sheet moved
+        log.warning("school directory unavailable (%s); skipping label recovery",
+                    exc)
+        index = None
+    if index:
+        # Both tables: `entries.school` is what the ratings fall back to, and
+        # `debaters.school` is what the page shows. Fixing only one leaves the
+        # other visibly wrong.
+        for table in ("entries", "debaters"):
+            f, n = _recover_school_labels(conn, rankings, index, table)
+            fixed += f
+            nulled += n
+    stats["entry_labels_in_school_fixed"] = fixed
+    stats["entry_labels_in_school_nulled"] = nulled
+
     # 3. Speaker points that no scale can explain are not worth keeping.
     bad = conn.execute(
         "SELECT COUNT(*) FROM speaker_points WHERE points IS NOT NULL"
@@ -697,7 +849,13 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     _ensure_columns(conn, "debater_ratings", {
         "sos": "REAL", "prelim_w": "REAL", "prelim_l": "REAL", "elim_w": "REAL",
         "elim_l": "REAL", "best_break": "TEXT", "elo_se": "REAL",
-        "elo_rel": "REAL", "elo_lcb": "REAL"})
+        "elo_rel": "REAL", "elo_lcb": "REAL",
+        # The RANK model's fields. Listed here as well as in CLEAN_SCHEMA
+        # because CREATE TABLE IF NOT EXISTS leaves an existing database alone,
+        # so without this the columns appear only on a rebuild from scratch and
+        # the INSERT below fails on every already-published copy.
+        "peak_posterior": "REAL", "peak_sd": "REAL", "peak_date": "TEXT",
+        "peak_lcb": "REAL", "rank_stat": "REAL", "drift_band": "REAL"})
     _ensure_columns(conn, "debater_speaks", {"avg_n": "INTEGER", "z_n": "INTEGER"})
     matches = load_matches(conn)
     if not matches:
@@ -732,6 +890,19 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     elif se_fit:
         se_fit = {**se_fit, "lcb_source": "calibrated"}
 
+    # --- the batch RANK model: built, measured, and NOT shipped -------------
+    # A time-dynamic Bradley-Terry fit lives in npdl_elo/rankmodel.py, with a real
+    # posterior, a conformally calibrated lower bound and era-drift bands. On the
+    # metrics it beat the online rating at its own job. Its LISTS were rejected on
+    # inspection, which is the gate that outranks the metrics here, so rankings and
+    # displays run on the simplified Elo instead.
+    #
+    # It is off rather than deleted: the modules and reports/ are the evidence for
+    # why, and a measurement that cannot be re-run stops being evidence. Turn it
+    # back on by setting RANK_MODEL to a WHRParams config and restoring the columns
+    # to bundle.py - the database columns are still there and still NULL.
+    rank_fields: dict[int, dict] = {}
+
     seasons: dict[int, set[int]] = {}
     divisions: dict[int, set[str]] = {}
     for m in matches:
@@ -760,12 +931,16 @@ def publish(conn: sqlite3.Connection, params: EloParams,
         display = (person["display_name"] if person else None) or f"Debater {pid}"
         g_rating, g_rd = glicko.get(pid, (None, None))
         pw, pl, ew, el, rooms = records.get(pid, (0.0, 0.0, 0.0, 0.0, None))
+        rk = rank_fields.get(pid, {})
         conn.execute(
             "INSERT OR REPLACE INTO debater_ratings (person_id, name, last_name,"
             " school, elo, peak_elo, glicko2, glicko2_rd, rounds, wins, win_pct,"
             " first_season, last_season, seasons, divisions, name_certain, sos,"
             " prelim_w, prelim_l, elim_w, elim_l, best_break, elo_se, elo_rel,"
-            " elo_lcb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " elo_lcb, peak_posterior, peak_sd, peak_date, peak_lcb, rank_stat,"
+            " drift_band)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+            "?,?,?,?,?,?)",
             (pid, display, person["last_name"] if person else None,
              (person["school"] if person else None) or entry_school.get(pid),
              round(rating, 1), round(state.peak.get(pid, rating), 1),
@@ -775,12 +950,14 @@ def publish(conn: sqlite3.Connection, params: EloParams,
              min(seasons.get(pid, {0})), max(seasons.get(pid, {0})),
              len(seasons.get(pid, ())),
              ",".join(sorted(divisions.get(pid, ()))),
-             0 if "?" in display else 1,
+             _name_certain(display),
              round(sos[pid], 1) if pid in sos else None,
              round(pw, 2), round(pl, 2), round(ew, 2), round(el, 2),
              break_label(rooms), elo_se_for(se_fit, games),
              elo_rel_for(se_fit, games),
-             elo_lcb_for(se_fit, round(rating, 1), games)),
+             elo_lcb_for(se_fit, round(rating, 1), games),
+             rk.get("peak_posterior"), rk.get("peak_sd"), rk.get("peak_date"),
+             rk.get("peak_lcb"), rk.get("rank_stat"), rk.get("drift_band")),
         )
 
     conn.execute("DELETE FROM season_ratings")
@@ -849,6 +1026,13 @@ def publish(conn: sqlite3.Connection, params: EloParams,
         # that on trust.
         "elo_lcb_c": (f"{se_fit['lcb_c']} ({se_fit['lcb_source']}), R2 vs the"
                       f" measured curve {se_fit['lcb_r2']}" if se_fit else "n/a"),
+        # Two debaters who never competed apart are not separable by any rating
+        # built on team results: they share every round, every K and every delta,
+        # so they end on the identical number and will tie forever. That is a
+        # property of the evidence, not a bug, but it surprises anyone who reads a
+        # leaderboard as a strict order - so it is counted and published rather
+        # than left to be discovered.
+        "inseparable_partners": _inseparable_partners(matches),
     }
     conn.execute("DELETE FROM data_quality")
     for k, v in {**facts, **audit}.items():
