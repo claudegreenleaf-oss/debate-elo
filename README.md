@@ -329,6 +329,28 @@ correction.
 The reported `z_adj_mean` carries both corrections; raw averages are kept
 alongside but are not comparable across tournaments.
 
+## Asking it questions
+
+```bash
+python -m npdl_elo ask "best winrate in 2019 of a partnership"
+python -m npdl_elo ask "vesta thomas MLK round 3 opponents"
+python -m npdl_elo ask            # interactive prompt
+```
+
+The parser reads a vocabulary **discovered from the schema**, so "winrate", "win pct" and
+"record" all reach `win_pct` without being enumerated, and a new column becomes askable
+the moment it exists. Ambiguity is resolved by consequence rather than by prominence:
+"MLK" is seven tournaments and "Tim Zhu" is both a debater and a judge, so candidate
+readings are executed and scored by whether they used what the question named.
+
+Measured on 782 questions and 3,175 labelled slots, templates split so none appears in
+both train and test: **95.9% held-out slot accuracy**. Every answer carries the plan that
+produced it, because a wrong filter looks exactly like a right one.
+
+No embedding model ships. Five were tested; the best gained +1.47 points against the
+buggy parser and −0.09 against the fixed one — it was compensating for bugs worth about
++7 points. `docs/HANDOFF.md` has the full account.
+
 ## Commands
 
 | Command | What it does |
@@ -341,6 +363,8 @@ alongside but are not comparable across tournaments.
 | `teams` | Partnership leaderboard. |
 | `speaks` | Speaker-point dataset with tournament + judge normalisation, and a data-quality audit. |
 | `profile <name or id>` | One debater's record, partners and rating trajectory. |
+| `publish` | Clean the raw ingest and materialise every published table and view. |
+| `ask "<question>"` | Answer a question in English. Omit the question for a prompt. |
 
 ## Layout
 
@@ -355,6 +379,9 @@ npdl_elo/
   db.py         SQLite schema
   ratings.py    Elo and Glicko-2 engines
   evaluate.py   forward-chaining accuracy and hyperparameter search
+  search.py     the search index: folding, aliases, acronyms, prominence
+  vocab.py      question vocabulary, discovered from the schema
+  ask.py        natural-language questions -> a plan -> an answer
   # built, measured, NOT shipped - kept so the findings stay re-runnable
   whr.py        batch whole-history rating, with a posterior
   rankmodel.py  peak posterior skill and the fields it would publish
@@ -362,8 +389,10 @@ npdl_elo/
   conformal.py  calibrated lower bounds on peak skill
   report.py     leaderboards and profiles
   cli.py        command line interface
-tests/          209 tests over ingest, ratings, identity, speaks, metrics
-                and speaks leakage
+tests/          268 tests over ingest, ratings, identity, speaks, metrics,
+                speaks leakage, search and the question parser
+docs/HANDOFF.md orientation for a new contributor: what ships, what was
+                built and rejected, and which constants are load-bearing
 ```
 
 ## What the leaderboards rank

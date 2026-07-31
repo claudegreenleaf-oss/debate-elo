@@ -121,3 +121,71 @@ Within bands of opponent count the effect is clean and large:
 The top band is flat: someone with 120+ distinct opponents cannot be dragged
 next to any of them without tearing them away from the other 119. That is a
 property of the graph, not a tuning failure.
+
+---
+
+# ROUND 5 — engine rework (2026-07)
+
+The brief was "the ratings are fine in aggregate and suspect at the top". The answer
+turned out not to be a better model. Full account in `docs/HANDOFF.md`; this is the
+index.
+
+## Shipped
+
+- [x] **The displayed rating is now a five-parameter Elo.** Costs 0.0106 nats against
+      the elaborate version (~7.6% of all available headroom) and was chosen anyway,
+      because the elaborate version's leaderboards were rejected on inspection.
+- [x] **The elaborate model survives for head-to-head only** (`elo_params_predict.json`,
+      0.6188, calibration 1.14×). Forcing the hybrid onto simple Elo breaches the 1.20×
+      ceiling at 1.35×, so the split is load-bearing.
+- [x] **`peak_elo` was wrong for everybody** — a running maximum kept every high draw of
+      noise, ~80 points above what it claimed to measure, flat across experience.
+      `peak_window=8` fixes it; title cutoffs re-derived to preserve populations exactly.
+- [x] **Data fixes**: 167 partnership labels in the school field → 0; 189 surname-only
+      names wrongly marked certain → 0; 3,031 debaters whose rating exceeded their own
+      peak → 0; `inseparable_partners` (1,132) published so permanent ties are
+      explainable.
+- [x] **Search**: 38,355 entities (elimination rounds and Tabroom entry codes are now
+      searchable). Recall@1 34.1% → 41.9%, typo tolerance 0% → 72%. 0.872 MB of bundle.
+- [x] **A learned ranker** at 82.8% recall@1 vs 59.0% hand-tuned on unseen entities.
+- [x] **Natural-language questions** (`python -m npdl_elo ask`), 95.9% held-out slot
+      accuracy over a 782-question suite.
+
+## Built, measured, rejected — kept runnable, do not delete
+
+- [~] Batch time-dynamic Bradley-Terry. Beat the online rating on a fair test
+      (0.62913 vs 0.63177); its **lists** were rejected on inspection.
+- [~] Conformal peak bound. Honest coverage (93.2–96.9%), ranks worse than a
+      miscalibrated Laplace bound.
+- [~] Elite-weighted arbiter, cross-era drift bands, chained equating.
+- [~] Five embedding models. The best gained +1.47 points against the buggy parser and
+      −0.09 against the fixed one — it was compensating for bugs worth ~+7 points.
+
+## Findings that outlived the models
+
+- The elite ordering is **barely reproducible in any model**: split-half rank correlation
+  over the top 100 runs +0.02 to +0.25 against a possible 1.0. The original complaint is
+  correct and nothing tried here fixes it.
+- **Discounting a rating by its uncertainty becomes ranking by attendance** — pushed hard
+  enough to make the order reproducible it correlates +0.93 with round count while
+  accuracy collapses. This is why the shipped list has no uncertainty term.
+- **The prediction engine has always been overconfident** (worst bucket 1.36–1.38×); the
+  elaborate rating was masking it in the blend.
+- **Regional scale is pinned by region SIZE, not cross-over density** (correlation with
+  anchoring: +0.015). The README's old caveat was aimed at the wrong variable.
+
+## Still open
+
+- `direction` slot accuracy 90.1% (n=583) — the weakest, now measurable.
+- `elo_se` / `elo_rel` were characterised on the elaborate engine; absolute values are
+  provisional. `elo_lcb` has R² = −5.1 and is deliberately not in the bundle.
+- Real query logs would let the learned ranker's prominence weight be fitted rather than
+  clamped.
+- Round- and tournament-level executors in `ask.py` are thin.
+
+## Decided, do not re-litigate
+
+- Ascending person-level queries ("worst debater in 2020") return named rows.
+- The simplified rating stays, despite being fourth on its own accuracy table.
+- 119 same-name debaters remain unmerged — sharing a tournament is the one signal
+  proving two people are distinct.
