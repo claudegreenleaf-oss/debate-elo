@@ -714,6 +714,55 @@ def _name_certain(display: str) -> int:
     return 1
 
 
+def _surnames_for_labels(conn: sqlite3.Connection, table: str) -> dict[str, set]:
+    """Surnames of the debaters filed under each entry-label-shaped school."""
+    if table == "debaters":
+        sql = ("SELECT school, display_name FROM debaters"
+               " WHERE school LIKE '% & %' AND display_name IS NOT NULL")
+    else:
+        sql = ("SELECT e.school, d.display_name FROM entries e"
+               " JOIN entry_debaters ed USING (entry_id)"
+               " JOIN debaters d USING (person_id)"
+               " WHERE e.school LIKE '% & %' AND d.display_name IS NOT NULL")
+    out: dict[str, set] = {}
+    for school, name in conn.execute(sql):
+        clean = re.sub(r"\s*\(.*\)$", "", name).strip()
+        toks = [t for t in re.split(r"[^A-Za-z'-]+", clean) if t]
+        # EVERY token, forename included, not just the surname. Cutting at the
+        # surname alone leaves the forename behind, so "Mayukha Talinki & Tanvi"
+        # would yield a school called "Mayukha".
+        out.setdefault(school, set()).update(t.lower() for t in toks)
+    return out
+
+
+def _school_before_surname(raw: str, surnames: set) -> str | None:
+    """Cut an entry label at the first debater name token in it.
+
+    The directory branch above only recovers schools the NPDL directory knows,
+    so a New York City UDL entry - "Q300 Farraj & Liang &" - matches nothing and
+    is nulled, losing a school that is right there in the string. The debaters
+    linked to the label supply the missing boundary: everything before the first
+    of their name tokens is the school. Matching on every token rather than the
+    surname is what makes "Yorba Linda Jonathan Chi & Brian" yield "Yorba Linda"
+    instead of "Yorba Linda Jonathan".
+
+    Returns None when that leaves nothing, which is the honest answer for a label
+    that is only names ("Mayukha Talinki & Tanvi").
+    """
+    toks = raw.split()
+    for i, tok in enumerate(toks):
+        bare = re.sub(r"[^A-Za-z'-]", "", tok).lower()
+        if bare and bare in surnames:
+            head = " ".join(toks[:i]).strip(" &,-")
+            if len(head) < 2:
+                return None
+            # A recovered "School 4" or "9" is no better than nothing.
+            if PLACEHOLDER_SCHOOL_RE.search(head) or OPAQUE_SCHOOL_RE.search(head):
+                return None
+            return head
+    return None
+
+
 def _recover_school_labels(conn: sqlite3.Connection, rankings, index: dict,
                            table: str) -> tuple[int, int]:
     """Pull a real school out of a string that is really a whole entry label.
@@ -740,6 +789,7 @@ def _recover_school_labels(conn: sqlite3.Connection, rankings, index: dict,
         f"SELECT DISTINCT school FROM {table} WHERE school IS NOT NULL"
         " AND school LIKE '% & %'")]
     has_name = table == "debaters"
+    surnames = _surnames_for_labels(conn, table)
     for raw in suspects:
         rec = rankings.canonicalise(raw, index)
         if rec is None:
@@ -753,6 +803,8 @@ def _recover_school_labels(conn: sqlite3.Connection, rankings, index: dict,
                 if rec is not None:
                     break
         good = (rec["short"] or rec["name"]) if rec else None
+        if not good:
+            good = _school_before_surname(raw, surnames.get(raw, set()))
         if good and good != raw:
             conn.execute(f"UPDATE {table} SET school=? WHERE school=?", (good, raw))
             fixed += 1

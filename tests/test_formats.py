@@ -670,3 +670,28 @@ def test_numeric_nyc_schools_survive(school):
     """New York City schools really are named by number; letters keep them safe."""
     from npdl_elo.publish import OPAQUE_SCHOOL_RE
     assert not OPAQUE_SCHOOL_RE.search(school), f"{school!r} is a real school"
+
+
+# --- Recovering a school from an entry label --------------------------------
+#
+# Phase 2b recovers "<school> <name> & <name>" against the NPDL directory and
+# nulls whatever it cannot match. That loses schools the directory never knew:
+# a New York City UDL entry, "Q300 Farraj & Liang &", carries its school in
+# plain sight. The linked debaters' own name tokens supply the boundary.
+
+@pytest.mark.parametrize("raw,names,want", [
+    ("Q300 Farraj & Liang &", {"farraj", "liang", "jasmine", "dalia"}, "Q300"),
+    ("Lowell Chen & Wang", {"chen", "wang"}, "Lowell"),
+    # Every token, not just the surname, or the forename survives as a school.
+    ("Yorba Linda Jonathan Chi & Brian", {"jonathan", "chi", "brian"},
+     "Yorba Linda"),
+    # A label that is only names has no school in it, and NULL is the honest answer.
+    ("Mayukha Talinki & Tanvi", {"mayukha", "talinki", "tanvi"}, None),
+    # A recovered placeholder or opaque code is no better than nothing.
+    ("School 4 Smith & Jones", {"smith", "jones"}, None),
+    ("9 Smith & Jones", {"smith", "jones"}, None),
+    ("Nothing Matches Here", {"zzz"}, None),
+])
+def test_school_recovered_at_name_boundary(raw, names, want):
+    from npdl_elo.publish import _school_before_surname
+    assert _school_before_surname(raw, names) == want
