@@ -1023,6 +1023,16 @@ def clean(conn: sqlite3.Connection) -> dict:
             f, n = _recover_school_labels(conn, rankings, index, table)
             fixed += f
             nulled += n
+    # Anything still carrying " & " is an entry label by construction: the two
+    # recovery branches above have both declined it. That happens when the names
+    # IN the label belong to different people than the ones actually linked to
+    # the entry - "PS 85 Avery Rodriguez & Brielle Montero De La" is filed under
+    # Cruz and Brito - so there is no boundary to cut at. A wrong school on the
+    # page is worse than none, and no real school in any of the four formats has
+    # a spaced ampersand (checked: 22 such rows, all of them labels).
+    for table in ("entries", "debaters"):
+        nulled += conn.execute(
+            f"UPDATE {table} SET school=NULL WHERE school LIKE '% & %'").rowcount
     stats["entry_labels_in_school_fixed"] = fixed
     stats["entry_labels_in_school_nulled"] = nulled
     _t = _phase("2b recover school labels", _t)
