@@ -355,3 +355,56 @@ second opinion:
    deflator (Debate Land) without measuring them. Both make the rating a function
    of attainment rather than strength, which is the failure mode this project has
    already measured once and rejected.
+
+### 4. External validation: the first independent check this project has had
+
+Every accuracy number elsewhere in this repo is self-scored — log loss against
+our own held-out ballots. That measures calibration, not whether the thing we
+are ranking is the thing the community recognises as skill. Debate Land ranks
+the same debaters from the same Tabroom results by a completely different
+method (OTR, a points-accumulation composite — see Part 1), so agreement with
+it is evidence no amount of internal cross-validation can supply.
+
+**All-time top 50, measured on the first full four-format build:**
+
+| format | overlap with Debate Land top 50 | rank correlation |
+|---|---|---|
+| Lincoln-Douglas | 50 / 50 | +0.655 |
+| public forum | 49 / 50 | +0.476 |
+
+Overlap is near-total; the correlation is positive but far from 1, which is
+what should be expected between an Elo and a points-accumulation system. The
+two disagree most on *how far apart* the top debaters are, and Part 1 explains
+why: their deflator penalises attendance, ours does not.
+
+**Re-checked after the synthetic-bracket and placeholder cleaning**, against
+`/datasets/2026-national-varsity-lincoln-douglas`, to confirm the deletions did
+not degrade agreement. 14 of our LD 2025-26 top 20 appear in their top 25:
+
+| ours | theirs | debater |
+|---|---|---|
+| 1 | 9 | Om Modi (Lynbrook) |
+| 2 | 3 | Bolang Zhu (Lynbrook) |
+| 3 | 2 | Siddhartha Daswani (Harker) |
+| 4 | 25 | Sarah Koshy (Greenhill) |
+| 6 | 4 | Sterling Utovac (Peninsula) |
+| 8 | 7 | Olivia Ohr (Marlborough) |
+| 10 | 21 | Abby Merges (Marlborough) |
+| 11 | 5 | Kaitlyn Tapia (Coppell) |
+| 12 | 13 | Salma Gheith (Horace Greeley) |
+| 13 | 10 | Zayn Charania (American Heritage Broward) |
+| 14 | 11 | Kaison Maruyama (Harvard-Westlake) |
+| 15 | 16 | Sanjith Senthil (Harker) |
+| 18 | 18 | Atharva Srivastava (McNeil) |
+
+Three caveats, stated because the number is only as good as its units. Their
+public list identifies most entries by school plus initials ("Lynbrook BZ"), so
+the join is by initials and is ambiguous where a school has two debaters
+sharing them — "Harker SS" is either Sanjith Senthil or Sofia Shah, and both
+are in our top 20. Their season is 2026 and in progress; ours is 2025-26
+complete. And their ordering is OTR, so a rank gap is not by itself an error in
+either system.
+
+The comparison is also **not available for parliamentary or policy**: Debate
+Land publishes neither, which is why the college-circuit and synthetic-bracket
+findings in those two formats rest on internal evidence alone.
