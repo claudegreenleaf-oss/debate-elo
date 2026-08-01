@@ -11,7 +11,7 @@ import logging
 import re
 import sqlite3
 
-from . import fetch
+from . import config, fetch
 from .config import season_of
 
 log = logging.getLogger(__name__)
@@ -75,8 +75,16 @@ def _sorted_rounds(event: dict) -> list[dict]:
     return sorted(rounds, key=key)
 
 
-def ingest_tournament(conn: sqlite3.Connection, info: dict, dump: dict | None = None) -> dict:
-    """Load one tournament (as returned by discover.inspect) into the database."""
+def ingest_tournament(
+    conn: sqlite3.Connection, info: dict, dump: dict | None = None,
+    fmt: str | None = None,
+) -> dict:
+    """Load one tournament (as returned by discover.inspect) into the database.
+
+    ``info["events"]`` has already been narrowed to one format by discovery, so
+    ``fmt`` only labels the rows; it does not re-select anything.
+    """
+    fmt = fmt or config.FORMAT
     tourn_id = info["tourn_id"]
     dump = dump or fetch.tournament_dump(tourn_id)
     if not dump:
@@ -94,6 +102,14 @@ def ingest_tournament(conn: sqlite3.Connection, info: dict, dump: dict | None = 
 
     # School rosters: real names for every competitor the tournament registered.
     for school in dump.get("schools") or []:
+        # The school's own name, kept against its chapter id. This is the only
+        # source of a school for debaters whose entry code carries none.
+        ch, cname = school.get("chapter"), school.get("name")
+        if ch is not None and cname:
+            conn.execute(
+                "INSERT INTO chapters (chapter, name) VALUES (?,?)"
+                " ON CONFLICT(chapter) DO UPDATE SET name=COALESCE(excluded.name, name)",
+                (int(ch), str(cname).strip()))
         for student in school.get("students") or []:
             sid = student.get("id")
             if sid is None:
@@ -111,12 +127,14 @@ def ingest_tournament(conn: sqlite3.Connection, info: dict, dump: dict | None = 
                 " last=COALESCE(excluded.last, last)",
                 (int(sid), first, last, student.get("chapter")))
 
-    # Judge workload across every event at this tournament, parli or not.
+    # Judge workload across every event at this tournament, in this format or
+    # not: a judge's reliability comes from their whole record, so someone with
+    # three hundred policy rounds is not read as a first-timer in LD.
     judged: dict[int, list[int]] = {}
-    parli_ids = {int(e["event_id"]) for e in info["events"] if e.get("event_id")}
+    rated_ids = {int(e["event_id"]) for e in info["events"] if e.get("event_id")}
     for cat in dump.get("categories") or []:
         for event in cat.get("events") or []:
-            is_parli = int(event.get("id") or 0) in parli_ids
+            in_format = int(event.get("id") or 0) in rated_ids
             for rnd in event.get("rounds") or []:
                 for section in rnd.get("sections") or []:
                     for ballot in section.get("ballots") or []:
@@ -125,11 +143,12 @@ def ingest_tournament(conn: sqlite3.Connection, info: dict, dump: dict | None = 
                             continue
                         rec = judged.setdefault(int(jid), [0, 0])
                         rec[0] += 1
-                        rec[1] += int(is_parli)
-    for jid, (total, parli) in judged.items():
+                        rec[1] += int(in_format)
+    for jid, (total, in_fmt) in judged.items():
         conn.execute(
-            "INSERT OR REPLACE INTO judge_activity VALUES (?,?,?,?,?)",
-            (jid, tourn_id, tstart[:10], total, parli))
+            "INSERT OR REPLACE INTO judge_activity"
+            " (judge_id, tourn_id, date, ballots, in_format) VALUES (?,?,?,?,?)",
+            (jid, tourn_id, tstart[:10], total, in_fmt))
 
     wanted = {int(e["event_id"]): e for e in info["events"] if e.get("event_id")}
     stats = {"matches": 0, "byes": 0, "entries": 0, "rounds": 0}
@@ -141,9 +160,11 @@ def ingest_tournament(conn: sqlite3.Connection, info: dict, dump: dict | None = 
                 continue
             meta = wanted[eid]
             conn.execute(
-                "INSERT OR REPLACE INTO events VALUES (?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO events"
+                " (event_id, tourn_id, name, abbr, category, division, format)"
+                " VALUES (?,?,?,?,?,?,?)",
                 (eid, tourn_id, meta.get("name"), meta.get("abbr"),
-                 meta.get("category"), meta.get("division")),
+                 meta.get("category"), meta.get("division"), fmt),
             )
 
             # Pass 1: entry roster. Elimination ballots frequently carry no

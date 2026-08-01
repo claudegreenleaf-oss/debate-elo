@@ -13,8 +13,8 @@ from npdl_elo import db, speaks
 def conn(tmp_path):
     c = db.init(tmp_path / "s.sqlite")
     c.execute("INSERT INTO tournaments VALUES (1,'T','t','2024-10-01',2024,'C','CA','x')")
-    c.execute("INSERT INTO events VALUES (10,1,'Open Parli','PAR','cat','open')")
-    c.execute("INSERT INTO events VALUES (20,1,'Novice Parli','NPAR','cat','novice')")
+    c.execute("INSERT INTO events VALUES (10,1,'Open Parli','PAR','cat','open','parli')")
+    c.execute("INSERT INTO events VALUES (20,1,'Novice Parli','NPAR','cat','novice','parli')")
     c.execute("INSERT INTO rounds VALUES (100,10,1,'1','prelim','2024-10-01',1,0)")
     c.execute("INSERT INTO rounds VALUES (200,20,1,'1','prelim','2024-10-01',1,0)")
     yield c

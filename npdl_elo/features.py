@@ -351,7 +351,7 @@ def build(
             float(bool(gov_states & opp_states)),
             float(bool(gov_states and opp_states and not (gov_states & opp_states))),
             float(met), float(edge),
-            m.judge_exp, (m.judge_exp_parli / m.judge_exp) if m.judge_exp else 0.0,
+            m.judge_exp, (m.judge_exp_format / m.judge_exp) if m.judge_exp else 0.0,
             jrate, float(jseen), mlean, float(mseen),
             float(m.is_elim), float(m.n_ballots), float(m.field_size),
             float(round_seq.get(m.round_id, 0)),

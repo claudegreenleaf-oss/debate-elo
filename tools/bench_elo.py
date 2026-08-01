@@ -75,7 +75,7 @@ def load_fingerprint(matches) -> str:
         h.update(repr((
             m.match_id, m.tourn_id, m.event_id, m.round_id, m.season, m.date,
             m.division, m.is_elim, m.n_ballots, m.field_size, m.margin_z,
-            m.judge_exp, m.judge_exp_parli, m.gov_score, m.gov, m.opp,
+            m.judge_exp, m.judge_exp_format, m.gov_score, m.gov, m.opp,
             m.sort_key, m.elim_sections)).encode())
     return h.hexdigest()[:16]
 

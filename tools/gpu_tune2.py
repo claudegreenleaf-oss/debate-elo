@@ -33,7 +33,7 @@ import time
 
 import torch
 
-from npdl_elo import db
+from npdl_elo import config, db
 from npdl_elo.ratings import BASE_RATING, EloParams, load_matches
 
 DATA = pathlib.Path("data")
@@ -63,13 +63,21 @@ def pack(matches):
         return people[p]
 
     gov, opp, score, weight_elim, ball, field, carry_flag = [], [], [], [], [], [], []
+    gmask, omask = [], []
     prev_season = None
     for m in matches:
         g = [idx(p) for p in m.gov][:2]
         o = [idx(p) for p in m.opp][:2]
         if not g or not o:
             continue
+        # A one-person entry is padded by repeating the debater, which gives the
+        # right TEAM STRENGTH (the mean of a rating with itself is that rating)
+        # but the wrong UPDATE: scatter_add would then apply the delta to that
+        # person twice and count them two games per round, so their K decayed at
+        # double rate. The mask below is what stops the second slot writing.
         gov.append((g + g)[:2]); opp.append((o + o)[:2])
+        gmask.append([1.0, 1.0 if len(g) > 1 else 0.0])
+        omask.append([1.0, 1.0 if len(o) > 1 else 0.0])
         score.append(m.gov_score)
         weight_elim.append(1.0 if m.is_elim else 0.0)
         ball.append(float(m.n_ballots or 1)); field.append(float(m.field_size or 32))
@@ -77,7 +85,7 @@ def pack(matches):
         prev_season = m.season
     t = lambda v, d=torch.float32: torch.tensor(v, dtype=d)
     return (t(gov, torch.long), t(opp, torch.long), t(score), t(weight_elim),
-            t(ball), t(field), t(carry_flag), len(people))
+            t(ball), t(field), t(carry_flag), t(gmask), t(omask), len(people))
 
 
 class Engine:
@@ -85,7 +93,7 @@ class Engine:
 
     def __init__(self, packed, C, dev, unroll, collect_from):
         (self.gov, self.opp, self.score, self.elim, self.ball, self.field,
-         self.carry, self.n_people) = packed
+         self.carry, self.gmask, self.omask, self.n_people) = packed
         self.C, self.dev, self.unroll = C, dev, unroll
         self.n = self.gov.shape[0]
         self.collect_from = collect_from
@@ -151,12 +159,20 @@ class Engine:
         # is O(configs) and does the same job: a divergent configuration stays
         # merely bad instead of turning the whole sweep into NaN.
         d = torch.nan_to_num(w * (y - exp_g), nan=0.0, posinf=0.0, neginf=0.0)
-        d = d.clamp(-400.0, 400.0).unsqueeze(1) * 0.5
+        # NOT halved. The CPU engine moves BOTH partners by the same full
+        # delta - "both partners move by the same delta after a round" - so
+        # halving it here made the GPU engine a different rating system, which
+        # is what its own verify was reporting as a 0.0079 log-loss gap. On one
+        # 2v2 round at K=56 the CPU moves each debater 28.81 and this moved
+        # them 14.0, exactly half.
+        d = d.clamp(-400.0, 400.0).unsqueeze(1)
 
-        self.r.scatter_add_(1, gi.expand(C, 2), (kg * d).clamp(-400.0, 400.0))
-        self.r.scatter_add_(1, oi.expand(C, 2), (-ko * d).clamp(-400.0, 400.0))
-        self.games.scatter_add_(1, gi.expand(C, 2), self.ones)
-        self.games.scatter_add_(1, oi.expand(C, 2), self.ones)
+        gm = self.gmask.index_select(0, i)       # [1,2]: zeroes the padded slot
+        om = self.omask.index_select(0, i)
+        self.r.scatter_add_(1, gi.expand(C, 2), (kg * d).clamp(-400.0, 400.0) * gm)
+        self.r.scatter_add_(1, oi.expand(C, 2), (-ko * d).clamp(-400.0, 400.0) * om)
+        self.games.scatter_add_(1, gi.expand(C, 2), self.ones * gm)
+        self.games.scatter_add_(1, oi.expand(C, 2), self.ones * om)
 
     def capture(self):
         """Two graphs: one for the unscored prefix, one for the scored tail."""
@@ -213,9 +229,9 @@ def verify(args) -> int:
 
     dev = torch.device(f"cuda:{args.gpu}")
     torch.cuda.set_device(dev)
-    conn = db.connect(str(DATA / "npdl.sqlite"))
+    conn = db.connect()
     matches = load_matches(conn)
-    saved = EloParams(**json.loads((DATA / "elo_params.json").read_text()))
+    saved = EloParams(**json.loads(config.data_file("elo_params.json").read_text()))
     # Only what the GPU engine models; everything else at its default, which
     # switches that feature off.
     shared = EloParams(**{k: getattr(saved, k) for k in NAMES})
@@ -253,7 +269,7 @@ def run_one(args) -> int:
     dev = torch.device(f"cuda:{args.gpu}")
     torch.cuda.set_device(dev)
     torch.manual_seed(args.seed)
-    conn = db.connect(str(DATA / "npdl.sqlite"))
+    conn = db.connect()
     packed = [x.to(dev) if torch.is_tensor(x) else x for x in pack(load_matches(conn))]
     n = packed[0].shape[0]
     collect_from = int(n * 0.85)
@@ -261,7 +277,7 @@ def run_one(args) -> int:
     print(f"[gpu{args.gpu}] {n:,} matches, {packed[-1]:,} debaters, "
           f"{args.configs:,} configs, unroll {args.unroll}", flush=True)
 
-    saved = EloParams(**json.loads((DATA / "elo_params.json").read_text()))
+    saved = EloParams(**json.loads(config.data_file("elo_params.json").read_text()))
     lo = torch.tensor([SPACE[k][0] for k in NAMES], device=dev)
     hi = torch.tensor([SPACE[k][1] for k in NAMES], device=dev)
     eng.reset(lo.unsqueeze(0).repeat(args.configs, 1))
@@ -308,6 +324,9 @@ def run_one(args) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--format", dest="fmt", default=config.DEFAULT_FORMAT,
+                    choices=sorted(config.FORMATS),
+                    help="which format to tune (default: %(default)s)")
     ap.add_argument("--gpu", type=int, default=0)
     ap.add_argument("--configs", type=int, default=32768)
     ap.add_argument("--rounds", type=int, default=10)
@@ -317,6 +336,9 @@ def main() -> int:
     ap.add_argument("--label", type=int, default=None)
     ap.add_argument("--verify", action="store_true")
     args = ap.parse_args()
+    # Redirect the database, the parameter file and the output to this
+    # format before anything opens them.
+    config.set_format(args.fmt)
 
     if args.verify:
         return verify(args)
@@ -330,7 +352,8 @@ def main() -> int:
         pathlib.Path(f"/tmp/gpu_tune_{g}.json").unlink(missing_ok=True)
     procs = []
     for g in range(n_gpu):
-        cmd = [sys.executable, __file__, "--gpu", "0", "--configs", str(args.configs),
+        cmd = [sys.executable, __file__, "--format", args.fmt,
+               "--gpu", "0", "--configs", str(args.configs),
                "--rounds", str(args.rounds), "--unroll", str(args.unroll),
                "--seed", str(1000 + g), "--label", str(g)]
         # The box exports CUDA_VISIBLE_DEVICES='' for non-interactive shells, so
@@ -356,7 +379,7 @@ def main() -> int:
         total = sum(json.loads(f.read_text())["configs"] for f in live)
         print(f"\n{total:,} configurations across {len(live)} of {n_gpu} GPUs")
         print(json.dumps(best, indent=2))
-        (DATA / "elo_params_gpu.json").write_text(json.dumps(best["params"], indent=2))
+        config.data_file("elo_params_gpu.json").write_text(json.dumps(best["params"], indent=2))
     return 0
 
 

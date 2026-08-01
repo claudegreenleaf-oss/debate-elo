@@ -107,14 +107,20 @@ def split_eras(matches: list[Match], val_frac: float = 0.15, test_frac: float = 
 # margin_weight at 0.5 against 0.6 - so `tune` was searching a box the current
 # engine does not sit in.
 SEARCH_SPACE = {
-    "k_init": [24.0, 32.0, 40.0, 56.0, 72.0],
+    "k_init": [24.0, 32.0, 40.0, 56.0, 72.0, 90.0, 110.0, 140.0],
+    # Extended past 72 because the first national-scale fit pinned every
+    # one of the four formats at 72 - the old maximum. A parameter resting
+    # on a bound means the bound was the constraint, not the data.
     "k_final": [8.0, 12.0, 16.0, 24.0, 32.0],
     "k_tau": [8.0, 15.0, 25.0, 40.0, 60.0, 90.0, 130.0],
     "side_adv": [-20.0, -10.0, 0.0, 10.0, 20.0],
     "panel_exp": [0.0, 0.25, 0.5, 1.0],
     "season_carry": [0.6, 0.75, 0.85, 1.0, 1.15, 1.3],
     "elim_weight": [0.5, 0.75, 1.0, 1.25],
-    "partner_alpha": [0.5, 0.6, 0.7, 0.8],
+    "partner_alpha": [0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+    # Likewise pinned at 0.8. 1.0 is the meaningful end point: the team is
+    # its stronger debater and the weaker one contributes nothing to the
+    # expectation. Worth being able to say the data wants that, or not.
     "mismatch_damp": [0.0, 0.5, 1.0, 2.0],
     "motion_shrink": [0.0, 2.0, 5.0, 12.0, 25.0, 50.0, 100.0],
     "field_exp": [0.0, 0.15, 0.25],

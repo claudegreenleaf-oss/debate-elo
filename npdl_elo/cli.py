@@ -12,16 +12,29 @@ from . import bundle as bundle_mod
 from . import db, evaluate, publish as publish_mod, report, scope as scope_mod, speaks
 import os
 
-from .config import DATA, REPORTS, ROOT, WORKERS
+from . import config
+from .config import DATA, ROOT, WORKERS
+from .discover import ID_CEILING
 from .ratings import EloParams, load_matches
 
-PARAMS_PATH = DATA / "elo_params.json"
+# Artefact locations follow the active format, so they are resolved per call
+# rather than bound at import. For parli they resolve to the original paths.
+PARAMS_NAME = "elo_params.json"
 DIVISIONS = ("open", "novice", "jv", "middle")
 
 
+def _params_path():
+    return config.data_file(PARAMS_NAME)
+
+
+def _reports():
+    return config.reports_dir()
+
+
 def _load_params() -> EloParams:
-    if PARAMS_PATH.exists():
-        return EloParams(**json.loads(PARAMS_PATH.read_text()))
+    path = _params_path()
+    if path.exists():
+        return EloParams(**json.loads(path.read_text()))
     return EloParams()
 
 
@@ -46,8 +59,39 @@ def _division(args) -> str | None:
 # --- commands ----------------------------------------------------------------
 
 def cmd_build(args):
+    if args.shards and args.shards > 1:
+        from . import parallel_build
+        parallel_build.build_parallel(fmt=args.fmt, workers=args.shards,
+                                      from_cache=args.from_cache or
+                                      args.fmt != config.DEFAULT_FORMAT)
+        return
     build_mod.build(refresh=args.refresh, expand=not args.no_expand,
-                    workers=args.workers)
+                    workers=args.workers, fmt=args.fmt,
+                    from_cache=args.from_cache)
+
+
+def cmd_crawl(args):
+    """Download every tournament dump in an id range, format-independent.
+
+    This warms the shared cache rather than building any one format: a dump
+    holds every event at that tournament, so one sweep serves all four.
+    """
+    from . import discover as discover_mod
+    res = discover_mod.crawl(start=args.start, stop=args.stop,
+                             workers=args.workers, refresh=args.refresh)
+    print(f"requested {res['requested']} ids; {res['found']} held usable data")
+    print("Now rebuild each format:  python -m npdl_elo --format <f> build")
+
+
+def cmd_classify(args):
+    """Build the classification manifest: one parse of the cache for all formats."""
+    from . import discover as discover_mod
+    man = discover_mod.build_manifest(formats=config.RATED_FORMATS, force=args.force)
+    recs = [r for r in man["tournaments"].values() if r]
+    print(f"classified {len(man['tournaments'])} cached tournaments")
+    for fmt in config.RATED_FORMATS:
+        n = sum(1 for r in recs if fmt in r.get("formats", {}))
+        print(f"  {fmt:8} {n:>6} tournaments")
 
 
 def cmd_stats(args):
@@ -55,13 +99,15 @@ def cmd_stats(args):
     q = lambda s: conn.execute(s).fetchone()[0]  # noqa: E731
     print("Dataset")
     print(f"  tournaments   {q('SELECT COUNT(*) FROM tournaments')}")
-    print(f"  parli events  {q('SELECT COUNT(*) FROM events')}")
+    meta = config.format_meta()
+    print(f"  {meta['label'] + ' events':<24}{q('SELECT COUNT(*) FROM events')}")
     print(f"  rounds        {q('SELECT COUNT(*) FROM rounds')}")
     print(f"  matches       {q('SELECT COUNT(*) FROM matches')}")
     print(f"  ballots       {q('SELECT COUNT(*) FROM ballots')}")
     print(f"  debaters      {q('SELECT COUNT(*) FROM debaters')}")
     print(f"  named         {q('SELECT COUNT(*) FROM debaters WHERE last_name IS NOT NULL')}")
-    print(f"  gov win rate  {q('SELECT ROUND(AVG(gov_score),4) FROM matches')}")
+    print(f"  {meta['side_abbr'][0].lower() + ' win rate':<24}"
+          f"{q('SELECT ROUND(AVG(gov_score),4) FROM matches')}")
     print("\nBy season")
     rows = conn.execute(
         "SELECT t.season, COUNT(DISTINCT t.tourn_id) tn, COUNT(m.match_id) mn"
@@ -106,13 +152,13 @@ def cmd_tune(args):
               f"  side {p.side_adv:>+5.0f}  panel^{p.panel_exp}  carry {p.season_carry}"
               f"  elim x{p.elim_weight}")
 
-    PARAMS_PATH.write_text(json.dumps(asdict(best), indent=1), encoding="utf-8")
-    print(f"\nSaved tuned parameters -> {PARAMS_PATH}")
+    _params_path().write_text(json.dumps(asdict(best), indent=1), encoding="utf-8")
+    print(f"\nSaved tuned parameters -> {_params_path()}")
 
     final = evaluate.evaluate_final(matches, best, test_start,
                                     min_games=args.min_games,
                                     division=_division(args), ctx=ectx)
-    (REPORTS / "evaluation.json").write_text(json.dumps(final, indent=1), encoding="utf-8")
+    (_reports() / "evaluation.json").write_text(json.dumps(final, indent=1), encoding="utf-8")
     _print_eval(final)
 
 
@@ -135,7 +181,7 @@ def cmd_eval(args):
         if s and s.get("n"):
             print(f"  {name:<8} log loss {s['log_loss']:.4f}   acc {s['accuracy']*100:5.1f}%"
                   f"   brier {s['brier']:.4f}   skill {s['skill']*100:5.2f}%   n={s['n']}")
-    (REPORTS / "evaluation.json").write_text(
+    (_reports() / "evaluation.json").write_text(
         json.dumps({"final": final, "comparison": comp}, indent=1), encoding="utf-8"
     )
 
@@ -211,6 +257,16 @@ def cmd_teams(args):
 
 def cmd_scope(args):
     """Restrict the dataset to the tournaments the NPDL rankings counted."""
+    if args.fmt != config.DEFAULT_FORMAT:
+        # The NPDL rankings workbooks are a parliamentary-debate artefact and
+        # list only parli tournaments. Run against another format's database
+        # they would match nothing and delete everything.
+        sys.exit(
+            f"`scope` is defined by the NPDL rankings workbooks, which cover "
+            f"parliamentary debate only. There is no equivalent published "
+            f"authority for {config.format_meta(args.fmt)['label']}, so this "
+            f"command does not apply to --format {args.fmt}."
+        )
     conn = db.connect()
     res = scope_mod.resolve(conn, refresh=args.refresh)
     print(f"{'season':<8}{'source':<14}{'listed':>7}{'kept':>7}   coverage note")
@@ -246,9 +302,10 @@ def cmd_publish(args):
         print("\nExports:")
         for path in publish_mod.export_csv(conn):
             print("  ", path)
-    print(f"\nDatabase ready: {DATA / 'npdl.sqlite'}")
-    print("  try:  sqlite3 data/npdl.sqlite \"SELECT name, school, elo, rounds"
-          " FROM v_debaters ORDER BY elo DESC LIMIT 20\"")
+    dbp = config.db_path()
+    print(f"\nDatabase ready: {dbp}")
+    print(f'  try:  sqlite3 {dbp} "SELECT name, school, elo, rounds'
+          ' FROM v_debaters ORDER BY elo DESC LIMIT 20"')
 
 
 def cmd_serve(args):
@@ -259,15 +316,15 @@ def cmd_serve(args):
     full dataset instead of a trimmed one.
     """
     import functools, http.server, socketserver, webbrowser
-    out = REPORTS / "debate-elo.html"
+    out = _reports() / "debate-elo.html"
     if not out.exists():
         cmd_page(args)
     handler = functools.partial(http.server.SimpleHTTPRequestHandler,
-                                directory=str(REPORTS))
+                                directory=str(_reports()))
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer(("", args.port), handler) as httpd:
         url = f"http://localhost:{args.port}/debate-elo.html"
-        print(f"serving {REPORTS} at {url}\nctrl-c to stop")
+        print(f"serving {_reports()} at {url}\nctrl-c to stop")
         if not args.no_open:
             webbrowser.open(url)
         try:
@@ -283,7 +340,7 @@ def cmd_page(args):
     path = bundle_mod.write(conn, _load_params())
     size = os.path.getsize(path) / 1e6
     print(f"bundle  {path}  ({size:.2f} MB)")
-    out = REPORTS / "debate-elo.html"
+    out = _reports() / "debate-elo.html"
     tool = ROOT / "tools" / "make_page.py"
     subprocess.run([_sys.executable, str(tool), path, str(out)], check=True)
     print(f"\nOpen it directly - no server needed:\n  {out}")
@@ -404,13 +461,23 @@ def cmd_profile(args):
         opps = " & ".join(o.split(" (")[0] for o in h["opponents"])
         print(f"  {h['date']:<12}{h['side']:<6}{res:<8}{h['expected']:<10.3f}"
               f"{h['rating_after']:<11.1f}{opps}")
-    (REPORTS / f"profile_{prof['person_id']}.json").write_text(
+    (_reports() / f"profile_{prof['person_id']}.json").write_text(
         json.dumps(prof, indent=1), encoding="utf-8")
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="npdl_elo", description=__doc__)
     ap.add_argument("-v", "--verbose", action="store_true")
+    # One flag redirects the whole pipeline: database, tuned parameters and
+    # reports all follow it. The four formats are rated as four independent
+    # pools and are never merged, so every command runs against exactly one.
+    ap.add_argument(
+        "--format", default=config.DEFAULT_FORMAT, choices=sorted(config.FORMATS),
+        dest="fmt",
+        help=f"which debate format to operate on (default: %(default)s). "
+             f"Shipped: {', '.join(config.RATED_FORMATS)}. The college circuits "
+             f"(apda, npda) are classified but not rated - too few tournaments "
+             f"on Tabroom - and can still be built for inspection.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p, div_default="open"):
@@ -423,9 +490,33 @@ def main(argv=None):
     p = sub.add_parser("build", help="discover, download and ingest all NPDL tournaments")
     p.add_argument("--refresh", action="store_true", help="ignore cached HTTP responses")
     p.add_argument("--no-expand", action="store_true", help="current season only")
+    p.add_argument("--shards", type=int, default=0,
+                   help="ingest across N processes and merge (ingest is"
+                        " embarrassingly parallel; identity resolution still"
+                        " runs once, globally)")
+    p.add_argument("--from-cache", action="store_true", dest="from_cache",
+                   help="discover from every cached dump rather than the NPDL"
+                        " calendar (parli only; the other formats always do)")
     p.add_argument("--workers", type=int, default=WORKERS,
                    help="concurrent download workers (global rate limit is unchanged)")
     p.set_defaults(func=cmd_build)
+
+    p = sub.add_parser(
+        "crawl",
+        help="download every tournament dump in an id range (shared by all formats)")
+    p.add_argument("--start", type=int, default=1)
+    p.add_argument("--stop", type=int, default=None,
+                   help=f"last id (default {ID_CEILING})")
+    p.add_argument("--workers", type=int, default=WORKERS)
+    p.add_argument("--refresh", action="store_true")
+    p.set_defaults(func=cmd_crawl)
+
+    p = sub.add_parser(
+        "classify",
+        help="build the classification manifest (one cache parse, all formats)")
+    p.add_argument("--force", action="store_true",
+                   help="reclassify everything, ignoring the stored manifest")
+    p.set_defaults(func=cmd_classify)
 
     p = sub.add_parser("stats", help="dataset summary")
     p.set_defaults(func=cmd_stats)
@@ -482,6 +573,15 @@ def main(argv=None):
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(message)s",
     )
+    # Before any command runs, so every db.connect() and path lookup below
+    # resolves against the chosen format.
+    config.set_format(args.fmt)
+    if args.fmt not in config.RATED_FORMATS:
+        # Not an error - these are deliberately still buildable - but nothing
+        # they produce ships, and that should never be a surprise.
+        print(f"note: {args.fmt} is classified but NOT a rated format "
+              f"(too few tournaments on Tabroom). Its output is not published.",
+              file=sys.stderr)
     args.func(args)
 
 

@@ -19,11 +19,10 @@ import json
 import sqlite3
 from collections import defaultdict
 
-from . import enrich, search
-from .config import DATA
+from . import config, enrich, search
 from .ratings import EloParams
 
-BUNDLE_PATH = DATA / "bundle.json"
+BUNDLE_NAME = "bundle.json"
 
 
 # enrich.replay's per-round row is positional, and this module depends on three
@@ -42,6 +41,15 @@ BUNDLE_PATH = DATA / "bundle.json"
 REPLAY_MATCH_ID = 14   # RoundRecord.match_id
 REPLAY_BEFORE = 9      # RoundRecord.shown_before - a DISPLAY rating
 REPLAY_DELTA = 10      # shown_after - shown_before
+
+
+def db_meta(conn: sqlite3.Connection, key: str) -> str | None:
+    """Read the database's self-description, tolerating an older file."""
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return row[0] if row else None
 
 
 def _check_replay_contract(replay: dict) -> None:
@@ -354,7 +362,20 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
         idx = min(11, max(0, int((r["points"] - 24) * 2) + 4))
         jhist[r["jid"]][idx] += 1
 
+    fmt = db_meta(conn, "format") or config.FORMAT
+    meta = config.format_meta(fmt)
     return {
+        # What this bundle is. A client renders the same tables for all four
+        # formats but must not call an LD debater's side "Gov", and must not
+        # offer a partnership view for a one-person format. The database stores
+        # sides as gov/opp throughout; these are the labels to show instead.
+        "format": {
+            "key": fmt,
+            "label": meta["label"],
+            "team_size": meta["team_size"],
+            "sides": list(meta["sides"]),
+            "side_abbr": list(meta["side_abbr"]),
+        },
         "school_series": school_series,
         "judge_hist": {str(k): v for k, v in jhist.items() if sum(v) >= 10},
         "params": {k: getattr(params, k) for k in params.__dataclass_fields__},
@@ -408,7 +429,7 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
 
 
 def write(conn: sqlite3.Connection, params: EloParams, path=None) -> str:
-    path = path or BUNDLE_PATH
+    path = path or config.data_file(BUNDLE_NAME)
     data = build(conn, params)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, separators=(",", ":"))

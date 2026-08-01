@@ -82,7 +82,21 @@ SCALE = 400.0
 # which is how it ships - credit_weights returns nothing but ones, so the hot
 # loop reaches for one of these instead of calling it and allocating a fresh
 # list for every side of every round.
-_ONES: tuple[tuple[float, ...], ...] = ((), (1.0,), (1.0, 1.0), (1.0, 1.0, 1.0))
+#
+# Sized past any real entry rather than to the formats' nominal team sizes.
+# Tabroom links a debater to an entry through their speaker-point rows, so a
+# partnership that substituted a member mid-tournament arrives as a
+# three- or four-person entry. Parli tops out at three, which is why a table of
+# four was enough until policy - which has six four-person entries - was rated.
+# The lookup below still falls back rather than raising, because the ceiling is
+# a property of someone else's data and can move again.
+_ONES: tuple[tuple[float, ...], ...] = tuple(
+    tuple(1.0 for _ in range(n)) for n in range(9)
+)
+
+
+def _ones(n: int) -> tuple[float, ...]:
+    return _ONES[n] if n < len(_ONES) else (1.0,) * n
 
 
 @dataclass(frozen=True)
@@ -279,6 +293,16 @@ class EloParams:
                                 # in-game performance stats; speaker points are
                                 # the debate analogue, carrying information the
                                 # win/loss bit throws away. 0 uses ballots only.
+    margin_joint: bool = False  # Use Kovalchik's joint-additive MOV form
+                                # instead of the linear blend. OFF by default;
+                                # see the comment at its use site and
+                                # docs/prior-art.md.
+    variance_stabilised: bool = False   # Aldous's alternative update shape.
+                                # OFF by default: an open question from the
+                                # literature, not a shipped mechanism, and it
+                                # must earn its place on out-of-sample log
+                                # loss like everything else here. See
+                                # `variance_stabilising_gain`, docs/prior-art.md
     peak_window: int = 1        # Rounds averaged before a rating is allowed to
                                 # set a career or season PEAK. 1 is the original
                                 # behaviour: the peak is the running maximum of
@@ -371,7 +395,7 @@ class Match:
     field_size: int
     margin_z: float | None
     judge_exp: float          # prior rounds judged, all formats
-    judge_exp_parli: float    # of which were parliamentary
+    judge_exp_format: float   # of which were in the format being rated
     gov_score: float
     gov: tuple[int, ...]
     opp: tuple[int, ...]
@@ -460,28 +484,30 @@ def load_matches(conn: sqlite3.Connection, divisions: tuple[str, ...] | None = N
                 date=row["date"] or "", division=row["division"] or "open",
                 is_elim=row["is_elim"] or 0, n_ballots=row["n_ballots"],
                 field_size=field_size.get(row["event_id"], 0),
-                margin_z=_margin_z(row, scale), judge_exp=0.0, judge_exp_parli=0.0,
+                margin_z=_margin_z(row, scale), judge_exp=0.0, judge_exp_format=0.0,
                 gov_score=row["gov_score"], gov=gov, opp=opp,
                 sort_key=row["sort_key"],
                 elim_sections=sections.get(row["round_id"], 0),
             )
         )
     # A judge's experience is their whole Tabroom workload up to that date -
-    # every event at every tournament in the cache, not only their parli
-    # rounds - so a judge with three hundred policy rounds is not mistaken for
-    # a first-timer. Only strictly earlier tournaments count, so nothing leaks.
+    # every event at every tournament in the cache, not only their rounds in
+    # the format being rated - so a judge with three hundred policy rounds is
+    # not mistaken for a first-timer in LD. Only strictly earlier tournaments
+    # count, so nothing leaks.
     activity: dict[str, list[tuple[int, int]]] = {}
     try:
         for row in conn.execute(
-            "SELECT judge_id, date, ballots, parli FROM judge_activity ORDER BY date"
+            "SELECT judge_id, date, ballots, in_format FROM judge_activity"
+            " ORDER BY date"
         ):
             activity.setdefault(row["date"] or "", []).append(
-                (row["judge_id"], row["ballots"], row["parli"]))
+                (row["judge_id"], row["ballots"], row["in_format"]))
     except sqlite3.OperationalError:
         activity = {}
 
     cum: dict[int, int] = {}
-    cum_parli: dict[int, int] = {}
+    cum_in_fmt: dict[int, int] = {}
     dates = sorted(activity)
     # Matches come out in date order and `dates` is sorted, so one advancing
     # index does what a rescan of every date per match did before. The watermark
@@ -497,13 +523,13 @@ def load_matches(conn: sqlite3.Connection, divisions: tuple[str, ...] | None = N
             while i < len(dates) and dates[i] < watermark:
                 for jid, n, npar in activity[dates[i]]:
                     cum[jid] = cum.get(jid, 0) + n
-                    cum_parli[jid] = cum_parli.get(jid, 0) + (npar or 0)
+                    cum_in_fmt[jid] = cum_in_fmt.get(jid, 0) + (npar or 0)
                 i += 1
         judges = set(panel.get(m.match_id, ()))
         if judges:
             k = len(judges)
             m.judge_exp = sum(cum.get(j, 0) for j in judges) / k
-            m.judge_exp_parli = sum(cum_parli.get(j, 0) for j in judges) / k
+            m.judge_exp_format = sum(cum_in_fmt.get(j, 0) for j in judges) / k
     return out
 
 
@@ -522,8 +548,60 @@ def load_schools(conn: sqlite3.Connection) -> dict[int, str]:
                 "SELECT person_id, school FROM debaters WHERE school IS NOT NULL")}
 
 
+# 10**309 overflows a float64, so the exponent has to saturate rather than raise.
+# The bound is far outside anything meaningful - a gap of 300 * SCALE is ~52,000
+# rating points, where the answer is 0 or 1 to every bit a float can hold - so
+# this changes no result that was previously computable.
+#
+# It matters because it is reached. A hyperparameter search visits configurations
+# that diverge, and an OverflowError there kills the whole run instead of scoring
+# that configuration badly and moving on: one bad draw out of thousands took down
+# a search that had already done the work. The GPU engine has always bounded its
+# update for exactly this reason ("a divergent configuration stays merely bad
+# instead of turning the whole sweep into NaN"); the CPU engine never did.
+_EXP_LIMIT = 300.0
+
+
 def expected(rating_gov: float, rating_opp: float, side_adv: float) -> float:
-    return 1.0 / (1.0 + 10.0 ** ((rating_opp - rating_gov - side_adv) / SCALE))
+    d = (rating_opp - rating_gov - side_adv) / SCALE
+    if d >= _EXP_LIMIT:
+        return 0.0
+    if d <= -_EXP_LIMIT:
+        return 1.0
+    return 1.0 / (1.0 + 10.0 ** d)
+
+
+def variance_stabilising_gain(rating_gov: float, rating_opp: float,
+                             side_adv: float) -> float:
+    """Aldous's alternative update shape, as a multiplier on the usual delta.
+
+    Conventional Elo updates by ``K * (actual - expected)``. Aldous (*Elo Ratings
+    and the Sports Model*, S2.1) shows that is only one solution of the balance
+    relation between the update function and the win-probability function,
+
+        Upsilon(u) / Upsilon(-u) = W(-u) / W(u)
+
+    and that the extra freedom admits a second condition - that the VARIANCE of
+    the rating change be constant rather than the expectation alone - giving
+
+        Upsilon(u) = delta * sqrt( W(-u) / W(u) )
+
+    He flags testing this against real ratings as an open question, noting the
+    resulting function fails his regularity condition (4) for the logistic
+    though not for the Cauchy. The practical difference is where a rating moves
+    most: the conventional rule moves hardest on a surprise, this one keeps the
+    variance of the move constant, so lopsided matchups contribute steadier
+    evidence instead of occasional huge corrections.
+
+    Returned as a MULTIPLIER on the existing delta so every other mechanism -
+    K decay, panel weight, elim weight, partner credit - is untouched and the
+    comparison isolates the update shape. Normalised to 1.0 at an even matchup,
+    so an evenly-matched round moves exactly as far as it does today.
+    """
+    p = expected(rating_gov, rating_opp, side_adv)
+    p = min(max(p, 1e-9), 1 - 1e-9)
+    # sqrt(W(-u)/W(u)) with W the logistic, normalised so p=0.5 gives 1.0.
+    return math.sqrt((1.0 - p) / p) if p >= 0.5 else math.sqrt(p / (1.0 - p))
 
 
 def team_strength(ratings: list[float], alpha: float) -> float:
@@ -733,8 +811,9 @@ class EloState:
         the top of the all-time table with ratings hundreds of points above
         their own peak.
 
-        Anyone who does come back is treated identically to before, since
-        missing g seasons still compounds to carry**g.
+        A returning debater compounds over the gap only when the carry
+        REGRESSES toward the mean; an amplifying carry is applied once however
+        long they were away. See the comment below.
         """
         prev = self.carried_to.get(pid)
         if prev is None:
@@ -744,8 +823,22 @@ class EloState:
             return
         gap = season - prev
         carry = self.carry_for(pid)
+        # Compounding is only defensible in ONE direction.
+        #
+        # Below 1 the carry regresses toward the mean, and compounding it over a
+        # long absence is right: the longer someone has been gone the less their
+        # old rating says, so it should decay toward the prior.
+        #
+        # Above 1 it amplifies the deviation from the mean - the fit asks for
+        # this because debaters improve over a summer - and compounding THAT
+        # over an absence is not modelling anything. Absence is not evidence of
+        # improvement. Left uncapped it produced the LD all-time number one: a
+        # debater who ended 2016 on 1706.5, debated nothing for nine seasons,
+        # and returned in 2025 rated 3690.3, because 1.3**9 is 10.6. Her win
+        # rate over the whole career was 53.7%.
+        steps = gap if carry <= 1.0 else 1
         r = self.rating.get(pid, BASE_RATING)
-        self.rating[pid] = BASE_RATING + (r - BASE_RATING) * (carry ** gap)
+        self.rating[pid] = BASE_RATING + (r - BASE_RATING) * (carry ** steps)
         self.carried_to[pid] = season
         # The season a debater arrives at is only settled once they turn up, so
         # the snapshot is written here rather than in bulk at the boundary. A
@@ -1052,11 +1145,13 @@ def run_elo(
     # Nothing about the arithmetic changes; these are the same values.
     p_alpha = params.partner_alpha
     p_side = params.side_adv
+    p_varstab = params.variance_stabilised
     p_speak_a = params.speak_a
     p_speak_in_update = params.speak_in_update
     p_motion = params.motion_shrink
     p_margin_w = params.margin_weight
     p_margin_ramp = params.margin_ramp
+    p_margin_joint = params.margin_joint
     p_panel = params.panel_exp
     p_elim_w = params.elim_weight
     p_elim_depth = params.elim_depth_exp
@@ -1193,11 +1288,26 @@ def run_elo(
         # the update target keeps that information, while the forecast scored
         # above stays a pure prediction of the ballot.
         target = actual
+        margin_add = 0.0
         if p_margin_w and m.margin_z is not None:
             mw = p_margin_w
             if p_margin_ramp > 0:
                 mw *= seen_min / (seen_min + p_margin_ramp)
-            target = (1.0 - mw) * actual + mw * _logistic(m.margin_z)
+            if p_margin_joint:
+                # Kovalchik's JOINT ADDITIVE form. The margin enters as its own
+                # residual ADDED to the update, rather than being blended into
+                # the target - which is the linear form below, and which pays
+                # for the margin by discounting the ballot: at weight w the
+                # win/loss only counts (1-w).
+                #
+                # Of the four MOV extensions she compares (linear, joint
+                # additive, multiplicative, logistic) all improved prediction,
+                # but only the joint additive one kept ratings unbiased with
+                # stable variance. The difference is exactly this: it adds
+                # information instead of trading it away.
+                margin_add = mw * (_logistic(m.margin_z) - exp_update)
+            else:
+                target = (1.0 - mw) * actual + mw * _logistic(m.margin_z)
 
         weight = (m.n_ballots ** p_panel) if p_panel else 1.0
         if m.is_elim:
@@ -1207,15 +1317,20 @@ def run_elo(
                 weight *= (2.0 / m.elim_sections) ** p_elim_depth
         if p_judge_w:
             # Parli rounds can be worth more than rounds in other formats.
-            other = max(m.judge_exp - m.judge_exp_parli, 0.0)
-            eff = other + p_parli_w * m.judge_exp_parli
+            other = max(m.judge_exp - m.judge_exp_format, 0.0)
+            eff = other + p_parli_w * m.judge_exp_format
             # +2 keeps a first-time judge from zeroing the round out entirely.
             weight *= ((eff + 2.0) / 12.0) ** p_judge_w
         if p_field and m.field_size:
             # A round in a 90-team open field is stronger evidence than one in a
             # six-team local. 32 entries is roughly the median parli field.
             weight *= (max(m.field_size, 2) / 32.0) ** p_field
-        delta = target - exp_update
+        delta = target - exp_update + margin_add
+        if p_varstab:
+            # Reshapes how far a result moves a rating without touching K,
+            # the panel weight or the credit split, so the comparison
+            # isolates the update shape and nothing else.
+            delta *= variance_stabilising_gain(r_gov, r_opp, p_side)
 
         # Each debater moves on their own K, so the newcomer (large K) absorbs
         # most of the learning while the established partner (small K) barely
@@ -1231,8 +1346,8 @@ def run_elo(
         clamp_gov = p_monotone and won_gov != 0
         # With damping off every weight is 1.0, so the call and its list are
         # skipped rather than recomputed for both sides of every round.
-        gov_cw = credit_weights(gov_ratings, p_damp) if damp_on else _ONES[n_gov]
-        opp_cw = credit_weights(opp_ratings, p_damp) if damp_on else _ONES[n_opp]
+        gov_cw = credit_weights(gov_ratings, p_damp) if damp_on else _ones(n_gov)
+        opp_cw = credit_weights(opp_ratings, p_damp) if damp_on else _ones(n_opp)
         deltas = {} if record_rounds else None
         for pid, cw, sp in zip(m.gov, gov_cw, gov_split):
             d = st_k_for(pid, today) * weight * (cw * delta + sp)

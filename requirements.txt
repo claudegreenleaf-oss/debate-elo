@@ -2,3 +2,4 @@ requests>=2.31
 pytest>=7.4
 scikit-learn>=1.3   # prediction engine only; ratings need no ML stack
 numpy>=1.24
+orjson>=3.9   # optional: ~1.6x faster dump parsing, stdlib json is the fallback

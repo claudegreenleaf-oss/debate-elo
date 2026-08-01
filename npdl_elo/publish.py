@@ -22,7 +22,7 @@ import re
 import sqlite3
 import statistics
 
-from . import report, speaks
+from . import config, report, speaks
 from .config import DATA, REPORTS
 from .ratings import (EloParams, GlickoParams, Match, glicko_rating,
                       load_matches, load_schools, load_speaks,
@@ -32,6 +32,42 @@ log = logging.getLogger(__name__)
 
 # Tabroom is full of practice and scratch tournaments; they are real data but
 # not competition results, and they distort everything downstream.
+# Tournaments that are unambiguously the college policy circuit. Deliberately
+# SHORT: this is only a seed, and the chapter overlap does the real work, so a
+# wrong entry here would propagate. Everything listed is college-only.
+COLLEGE_CIRCUIT_SEED_RE = re.compile(
+    r"jw patterson|\bndt\b|national debate tournament|west point|"
+    r"gonzaga university|\bceda\b", re.I)
+
+# Placeholder COMPETITORS, as distinct from placeholder tournaments. A tab room
+# creates these to test a bracket or hold a slot - "Fake Name", "Hi Test", "TBD",
+# "Maverick Placeholder" - and they debate real rounds against real people, so
+# they reach the leaderboard with a real rating. Two unnamed entries sat at 29-0
+# in public forum, ranked 2nd and 3rd all-time, purely because nothing screened
+# the competitor's own name.
+# Matched against the WHOLE name, not its first token. An earlier version keyed
+# on a leading token and caught "Na Kim" - Na is a common Korean and Vietnamese
+# name - which would have deleted real debaters. A placeholder is a name that is
+# ENTIRELY a placeholder; a real name that merely starts with one of these
+# syllables is a real name.
+# A school literally named "School 4" or "Team B" is a tab room's synthetic
+# bracket, not a school. These reach the leaderboard as a school label - the
+# parli all-time list carried "Fakest Fakeriest (School 4)" at rank 13 - and a
+# tournament whose entrants are MOSTLY such schools is a test bracket entire.
+PLACEHOLDER_SCHOOL_RE = re.compile(
+    r"^\s*(?:school|team|club|chapter)\s*[0-9a-z]{1,3}\s*$", re.I)
+
+JUNK_DEBATER_RE = re.compile(
+    r"^\s*(?:"
+    r"tbd|tba|n/a|none|null|unknown|placeholder|dummy|do not use"
+    r"|fake\s*name|hi\s*test|test(?:\s*\d+|ing)?|maverick\s*placeholder"
+    r"|debater\s*\d+|entry\s*\d+|team\s*[a-z0-9]{1,2}"
+    # A tab room seeding its own people into a bracket: "Staff 1" went 29-0
+    # and held the top two ranks of the PF all-time list. Whole-name anchored,
+    # so a real debater surnamed Staff or Coach is untouched.
+    r"|(?:staff|coach|judge|scout|demo|sample)\s*\d+"
+    r")\s*$", re.I)
+
 JUNK_NAME_RE = re.compile(
     r"\b(test|testing|practice|scrimmage|demo|sample|training|do not use|delete)\b",
     re.I,
@@ -586,7 +622,8 @@ def elo_lcb_for(fit: dict | None, elo: float, rounds: int) -> float | None:
     return round(elo - fit.get("lcb_c", 0.0) / math.sqrt(rounds), 1)
 
 
-def _speaks_denominators(conn: sqlite3.Connection) -> dict[int, int]:
+def _speaks_denominators(conn: sqlite3.Connection,
+                         awards: list[dict] | None = None) -> dict[int, int]:
     """How many ballots actually stand behind ``avg`` - which is not ``ballots``.
 
     ``speaks.by_debater`` counts every valid award in ``ballots``, but averages
@@ -596,10 +633,12 @@ def _speaks_denominators(conn: sqlite3.Connection) -> dict[int, int]:
     one beside the average overstates the evidence behind it.
 
     The judge fit is skipped here: it only ever touches ``z_adj``, never which
-    awards are valid or what scale they were on.
+    awards are valid or what scale they were on - which is exactly why a caller
+    holding the judge-adjusted awards can pass them straight in rather than pay
+    for a second pass over every speaker point.
     """
     per: dict[int, dict[str, int]] = {}
-    for a in speaks.collect(conn, adjust_judges=False):
+    for a in (awards if awards is not None else speaks.collect(conn, adjust_judges=False)):
         if not a["valid"]:
             continue
         counts = per.setdefault(a["person_id"], {})
@@ -736,8 +775,26 @@ def _ensure_columns(conn: sqlite3.Connection, table: str,
 
 # --- cleaning ---------------------------------------------------------------
 
+def _phase(name: str, t0: float) -> float:
+    """Report how long a cleaning phase took, and return a fresh mark.
+
+    Cleaning is the one step here that can run for hours on a large format, and
+    it used to print nothing at all until it finished - so a pathological phase
+    was indistinguishable from a hung process. It cost eight hours once, on an
+    unindexed `UPDATE entries SET school=? WHERE school=?` run per distinct
+    school: 16,740 schools over 340,779 public-forum entries, 5.7 billion row
+    visits. Whatever the next one turns out to be, it should announce itself.
+    """
+    import time
+    now = time.perf_counter()
+    log.info("  clean: %-34s %6.1fs", name, now - t0)
+    return now
+
+
 def clean(conn: sqlite3.Connection) -> dict:
     """Quarantine rows that should not be trusted, and tidy the text fields."""
+    import time
+    _t0 = time.perf_counter()
     stats: dict[str, int] = {}
 
     # 1. Practice / test tournaments are not competition results.
@@ -760,6 +817,89 @@ def clean(conn: sqlite3.Connection) -> dict:
             conn.execute(f"DELETE FROM {table} WHERE {col}", junk)
         conn.execute(f"DELETE FROM tournaments WHERE tourn_id IN ({marks})", junk)
     stats["junk_tournaments_removed"] = len(junk)
+    _t = _phase("1 junk tournaments", _t0)
+
+    # 1b. Synthetic brackets and placeholder school labels.
+    #
+    #     Two separate things, and they want different treatment. A tournament
+    #     whose entrants are mostly "School 1", "School 2" ... is a test bracket
+    #     and goes entirely. A REAL tournament that happens to carry one such
+    #     label keeps its rounds - they were really debated - but loses the
+    #     label, because "School 4" tells a reader nothing true.
+    #     Measure the placeholder share over the debater's ROSTER-RESOLVED
+    #     school, not the entry code. The entry-code version condemned the
+    #     California Middle School State Championship - a real tournament whose
+    #     entry codes are anonymised but whose debaters resolve to Young Genius,
+    #     BASIS Independent and Brooks. The roster school clears it, and catches
+    #     far more of the real contamination: the NSDA ships tab-training data
+    #     under a fixed synthetic roster (Pedro Francesco, PHIL DAVISON, Francis
+    #     Cole ...) which reaches us as "National Qualifying Tournament District
+    #     4", "Christmas Speech and Debate" and "The LD Showdown" - 3,495 matches
+    #     in that last one alone.
+    #
+    #     This runs BEFORE the school-name tidying and label recovery below,
+    #     and that ordering is load-bearing. Phase 2b nulls any school absent
+    #     from the NPDL directory; "School 4" is of course absent, so running
+    #     this afterwards sees NULL everywhere, detects nothing, and silently
+    #     leaves all 3,495 LD Showdown matches in the ratings.
+    ph_by_tourn: dict[int, list[int]] = {}
+    for tid, school in conn.execute(
+            "SELECT e.tourn_id, COALESCE(d.school, e.school) FROM entry_debaters ed"
+            " JOIN entries e USING (entry_id) JOIN debaters d USING (person_id)"):
+        if school is None:
+            continue
+        rec = ph_by_tourn.setdefault(tid, [0, 0])
+        rec[1] += 1
+        if PLACEHOLDER_SCHOOL_RE.search(school):
+            rec[0] += 1
+    # Named>=4 so a three-entry fragment cannot be condemned by one label.
+    synthetic = [t for t, (ph, named) in ph_by_tourn.items()
+                 if named >= 4 and ph / named > 0.6]
+    for i in range(0, len(synthetic), 500):
+        chunk = synthetic[i:i + 500]
+        marks = ",".join("?" * len(chunk))
+        conn.execute(
+            f"DELETE FROM speaker_points WHERE ballot_id IN (SELECT ballot_id"
+            f" FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
+            f" WHERE tourn_id IN ({marks})))", chunk)
+        conn.execute(
+            f"DELETE FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
+            f" WHERE tourn_id IN ({marks}))", chunk)
+        conn.execute(
+            f"DELETE FROM entry_debaters WHERE entry_id IN (SELECT entry_id"
+            f" FROM entries WHERE tourn_id IN ({marks}))", chunk)
+        for table in ("matches", "rounds", "entries", "events", "tournaments"):
+            conn.execute(f"DELETE FROM {table} WHERE tourn_id IN ({marks})", chunk)
+    # Whatever placeholder labels survive at real tournaments become NULL: an
+    # absent school is honest, an invented one is not.
+    nulled_ph = 0
+    for (school,) in conn.execute(
+            "SELECT DISTINCT school FROM entries WHERE school IS NOT NULL").fetchall():
+        if PLACEHOLDER_SCHOOL_RE.search(school):
+            nulled_ph += conn.execute(
+                "UPDATE entries SET school=NULL WHERE school=?", (school,)).rowcount
+    for (school,) in conn.execute(
+            "SELECT DISTINCT school FROM debaters WHERE school IS NOT NULL").fetchall():
+        if PLACEHOLDER_SCHOOL_RE.search(school):
+            conn.execute("UPDATE debaters SET school=NULL WHERE school=?", (school,))
+    # REJECTED: propagating "synthetic" along the shared demo roster. The school
+    # rule catches the seed brackets but not their siblings, because a demo person
+    # picks up a real-looking school ("Al-Hadi", "Strake Jesuit") from another demo
+    # event. The obvious next move is to mark the fixed NSDA cast and remove any
+    # tournament whose field is mostly that cast, guarded by "these people are seen
+    # nowhere else" - a fictional debater cannot compete elsewhere.
+    #
+    # Measured, that guard selects SUMMER CAMPS: VBI, NSD, the National Symposium
+    # for Debate, Michigan Summer Institute, Gonzaga Debate Institute - 7.9k LD,
+    # 14.3k PF and 4.5k policy matches. Campers are real people who simply never
+    # appear elsewhere in that format, so "seen nowhere else" does not mean
+    # fictional. The guard fails in the direction that deletes real results, which
+    # is the expensive direction. The residual demo brackets it would have caught
+    # are small (the largest is 1,897 matches, ~0.3% of PF) and are left in rather
+    # than paid for with real data.
+    stats["synthetic_bracket_tournaments_removed"] = len(synthetic)
+    stats["placeholder_school_labels_nulled"] = nulled_ph
+    _t = _phase("1b synthetic brackets", _t)
 
     # 2. Tidy school names: stray whitespace and duplicated spacing make the
     #    same school look like three different ones.
@@ -771,6 +911,7 @@ def clean(conn: sqlite3.Connection) -> dict:
         if tidy != raw:
             conn.execute("UPDATE entries SET school=? WHERE school=?", (tidy, raw))
     conn.execute("UPDATE entries SET school=NULL WHERE TRIM(COALESCE(school,''))=''")
+    _t = _phase("2 tidy school names", _t)
 
     # 2b. Some registrations put the whole ENTRY LABEL in the school field, so the
     #     school comes through as "Yorba Linda Jonathan Chi & Brian" - a school
@@ -800,6 +941,7 @@ def clean(conn: sqlite3.Connection) -> dict:
             nulled += n
     stats["entry_labels_in_school_fixed"] = fixed
     stats["entry_labels_in_school_nulled"] = nulled
+    _t = _phase("2b recover school labels", _t)
 
     # 3. Speaker points that no scale can explain are not worth keeping.
     bad = conn.execute(
@@ -811,6 +953,118 @@ def clean(conn: sqlite3.Connection) -> dict:
         " AND (points < 0 OR points > 100)"
     )
     stats["impossible_speaks_removed"] = bad
+    _t = _phase("3 impossible speaker points", _t)
+
+    # 3b. Tournaments dated outside any plausible season. Tabroom carries the
+    #     occasional typo'd year - a policy tournament is recorded as starting
+    #     2999-01-04 - and a single one of those invents a whole phantom season
+    #     in season_ratings, which then reads as "the current season" to
+    #     anything taking MAX(season).
+    bad_season = conn.execute(
+        "SELECT tourn_id, name, season FROM tournaments"
+        " WHERE season IS NOT NULL AND (season < 1990 OR season > 2035)"
+    ).fetchall()
+    for row in bad_season:
+        log.warning("tournament %s (%s) has implausible season %s; dropping",
+                    row[0], row[1], row[2])
+    if bad_season:
+        ids = [r[0] for r in bad_season]
+        marks = ",".join("?" * len(ids))
+        conn.execute(
+            f"DELETE FROM speaker_points WHERE ballot_id IN (SELECT ballot_id"
+            f" FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
+            f" WHERE tourn_id IN ({marks})))", ids)
+        conn.execute(
+            f"DELETE FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
+            f" WHERE tourn_id IN ({marks}))", ids)
+        conn.execute(
+            f"DELETE FROM entry_debaters WHERE entry_id IN (SELECT entry_id"
+            f" FROM entries WHERE tourn_id IN ({marks}))", ids)
+        for table in ("matches", "rounds", "entries", "events", "tournaments"):
+            conn.execute(f"DELETE FROM {table} WHERE tourn_id IN ({marks})", ids)
+    stats["implausible_season_tournaments_removed"] = len(bad_season)
+    _t = _phase("3b implausible seasons", _t)
+
+    # 3c. The college circuit, found structurally rather than by name.
+    #
+    #     Name matching alone does not work here and the failure is not subtle:
+    #     28 of the policy all-time top 50 were college debaters. The college
+    #     policy circuit mostly does NOT announce itself - "Texas Open", "Open",
+    #     "54th Annual JW Patterson Debates" - while plenty of high-school
+    #     tournaments are hosted on campuses and carry a university's name, so a
+    #     name rule is wrong in both directions at once.
+    #
+    #     What separates them is who enters. Seed from the handful of
+    #     tournaments that ARE unambiguous (NDT and its qualifiers, CEDA, JW
+    #     Patterson, West Point, Gonzaga's Jesuit Debates), take the chapters
+    #     that competed there, and flag any tournament whose field is mostly
+    #     those same chapters. University teams travel the college circuit and
+    #     nowhere else, so the overlap is decisive. From 49 seeds this reaches
+    #     211 tournaments - GSU National College, USC Alan Nichols, the West
+    #     Point tournament - none of which say "college" in a way a regex would
+    #     have caught.
+    college_removed = 0
+    if config.FORMAT not in config.COLLEGE_FORMATS:
+        seeds = [r[0] for r in conn.execute("SELECT tourn_id, name FROM tournaments")
+                 if COLLEGE_CIRCUIT_SEED_RE.search(r[1] or "")]
+        if seeds:
+            # One pass over entries, grouped in memory. Asking per tournament
+            # was 4,965 separate queries and took 57s.
+            by_tourn: dict[int, set] = {}
+            for tid, code in conn.execute("SELECT tourn_id, code FROM entries"):
+                if not code:
+                    continue
+                ch = code.rsplit(" ", 1)[0].strip().lower()
+                if len(ch) > 2:
+                    by_tourn.setdefault(tid, set()).add(ch)
+            seed_set = set(seeds)
+            college_chapters = set()
+            for tid in seed_set:
+                college_chapters |= by_tourn.get(tid, set())
+            drop = [tid for tid, cs in by_tourn.items()
+                    if len(cs) >= 4 and len(cs & college_chapters) / len(cs) > 0.6]
+            for i in range(0, len(drop), 500):
+                chunk = drop[i:i + 500]
+                marks = ",".join("?" * len(chunk))
+                conn.execute(
+                    f"DELETE FROM speaker_points WHERE ballot_id IN (SELECT ballot_id"
+                    f" FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
+                    f" WHERE tourn_id IN ({marks})))", chunk)
+                conn.execute(
+                    f"DELETE FROM ballots WHERE match_id IN (SELECT match_id FROM"
+                    f" matches WHERE tourn_id IN ({marks}))", chunk)
+                conn.execute(
+                    f"DELETE FROM entry_debaters WHERE entry_id IN (SELECT entry_id"
+                    f" FROM entries WHERE tourn_id IN ({marks}))", chunk)
+                for table in ("matches", "rounds", "entries", "events", "tournaments"):
+                    conn.execute(f"DELETE FROM {table} WHERE tourn_id IN ({marks})",
+                                 chunk)
+            college_removed = len(drop)
+            log.info("  college circuit: %d seeds -> %d chapters -> %d tournaments",
+                     len(seeds), len(college_chapters), college_removed)
+    stats["college_tournaments_removed"] = college_removed
+    _t = _phase("3c college circuit", _t)
+
+    # 3d. Placeholder competitors. Unlinking them from their entries is enough:
+    #     load_matches drops any match whose side has no identified debater, so
+    #     the round stops being rated without anything being deleted outright.
+    junk_people = [r[0] for r in conn.execute(
+        "SELECT person_id, display_name FROM debaters WHERE display_name IS NOT NULL")
+        if JUNK_DEBATER_RE.search(r[1] or "")]
+    if junk_people:
+        marks = ",".join("?" * len(junk_people))
+        conn.execute(f"DELETE FROM entry_debaters WHERE person_id IN ({marks})",
+                     junk_people)
+        conn.execute(f"DELETE FROM speaker_points WHERE person_id IN ({marks})",
+                     junk_people)
+        conn.execute(f"DELETE FROM debaters WHERE person_id IN ({marks})",
+                     junk_people)
+        for name in [r[0] for r in conn.execute(
+                "SELECT display_name FROM debaters WHERE person_id IN"
+                f" ({marks})", junk_people)][:5]:
+            log.info("  dropped placeholder competitor: %s", name)
+    stats["placeholder_competitors_removed"] = len(junk_people)
+    _t = _phase("3d placeholder competitors", _t)
 
     # 4. Tournaments that survived ingest but produced no contested match carry
     #    no information; drop them so counts mean what they say.
@@ -818,15 +1072,25 @@ def clean(conn: sqlite3.Connection) -> dict:
         "SELECT tourn_id FROM tournaments WHERE tourn_id NOT IN"
         " (SELECT DISTINCT tourn_id FROM matches)"
     ).fetchall()
-    for row in empty:
-        conn.execute("DELETE FROM entry_debaters WHERE entry_id IN"
-                     " (SELECT entry_id FROM entries WHERE tourn_id=?)", (row[0],))
-        conn.execute("DELETE FROM entries WHERE tourn_id=?", (row[0],))
+    # Deleted set-based rather than one tournament at a time. The per-tournament
+    # loop issued five statements per tournament - 8,150 of them for public
+    # forum's 1,630 empty tournaments - and took 715s, against 86s for phase 1
+    # doing strictly more work through `IN (...)`. Chunked because SQLite caps
+    # host parameters per statement (999 on older builds).
+    empty_ids = [r[0] for r in empty]
+    for i in range(0, len(empty_ids), 500):
+        chunk = empty_ids[i:i + 500]
+        marks = ",".join("?" * len(chunk))
+        conn.execute(
+            f"DELETE FROM entry_debaters WHERE entry_id IN"
+            f" (SELECT entry_id FROM entries WHERE tourn_id IN ({marks}))", chunk)
+        conn.execute(f"DELETE FROM entries WHERE tourn_id IN ({marks})", chunk)
         # Rounds reference events, so they have to go first.
-        conn.execute("DELETE FROM rounds WHERE tourn_id=?", (row[0],))
-        conn.execute("DELETE FROM events WHERE tourn_id=?", (row[0],))
-        conn.execute("DELETE FROM tournaments WHERE tourn_id=?", (row[0],))
+        conn.execute(f"DELETE FROM rounds WHERE tourn_id IN ({marks})", chunk)
+        conn.execute(f"DELETE FROM events WHERE tourn_id IN ({marks})", chunk)
+        conn.execute(f"DELETE FROM tournaments WHERE tourn_id IN ({marks})", chunk)
     stats["empty_tournaments_removed"] = len(empty)
+    _t = _phase("4 empty tournaments", _t)
 
     # 5. Debaters left with no linked entry (all their entries were removed).
     orphans = conn.execute(
@@ -834,6 +1098,7 @@ def clean(conn: sqlite3.Connection) -> dict:
         " (SELECT DISTINCT person_id FROM entry_debaters)"
     ).rowcount
     stats["orphan_debaters_removed"] = max(0, orphans)
+    _phase("5 orphan debaters", _t)
 
     conn.commit()
     return stats
@@ -842,9 +1107,13 @@ def clean(conn: sqlite3.Connection) -> dict:
 # --- materialisation --------------------------------------------------------
 
 def publish(conn: sqlite3.Connection, params: EloParams,
-            se_seeds: int = 3, se_min_bucket: int = 30,
+            se_seeds: int | None = None, se_min_bucket: int = 30,
             lcb_c: float | None = None) -> dict:
     """Compute ratings and speaker summaries, and write them into the database."""
+    # Collected ONCE and threaded through. This is the single most expensive
+    # thing publish does - a five-way join over every speaker point plus a
+    # 30-sweep judge fit - and it used to run three times over identical data.
+    _awards = speaks.collect(conn)
     conn.executescript(CLEAN_SCHEMA)
     _ensure_columns(conn, "debater_ratings", {
         "sos": "REAL", "prelim_w": "REAL", "prelim_l": "REAL", "elim_w": "REAL",
@@ -879,6 +1148,14 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     # spread of those ratings is what it is measured against.
     shown = [state.display(p) for p in state.rating]
     sd_pop = statistics.pstdev(shown) if len(shown) > 1 else None
+    # Seeds average several random half-splits to steady the error estimate, and
+    # each seed costs two more replays of the whole history - three seeds is
+    # three extra full-equivalent engine passes, which was ~60% of the entire
+    # publish. That averaging earns its cost when the data is thin: at parli's
+    # original 52k matches one split was visibly noisy. At 660k it is not, and
+    # the same precision now comes from the sample size instead.
+    if se_seeds is None:
+        se_seeds = 1 if len(matches) > 200_000 else 3
     se_fit = fit_elo_se(matches, params, schools=schools, leagues=leagues,
                         speaks=speak_z, seeds=se_seeds,
                         min_bucket=se_min_bucket, sd_pop=sd_pop)
@@ -961,21 +1238,28 @@ def publish(conn: sqlite3.Connection, params: EloParams,
         )
 
     conn.execute("DELETE FROM season_ratings")
+    # Built once for every season rather than rederived inside each call: the
+    # per-season scans were O(seasons x matches) and O(seasons x people).
+    _season_div = report.season_index(matches)
+    _people = report._names(conn)
+    _season_rows = []
     for season in sorted({m.season for m in matches}):
         for row in report.season_leaderboard(
             conn, matches, params, season=season, min_games=1, limit=10**9,
-            state=state,
+            state=state, people=_people, divisions_by_season=_season_div,
         ):
-            conn.execute(
-                "INSERT OR REPLACE INTO season_ratings VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            _season_rows.append(
                 (season, row["person_id"], row["name"], row["school"], row["elo"],
                  row["start_elo"], row["change"], row["peak"], row["rounds"],
-                 row["wins"], row["win_pct"], row["divisions"], row["rank"]),
-            )
+                 row["wins"], row["win_pct"], row["divisions"], row["rank"]))
+    # One statement rather than 211k of them for public forum.
+    conn.executemany(
+        "INSERT OR REPLACE INTO season_ratings VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        _season_rows)
 
     conn.execute("DELETE FROM debater_speaks")
-    avg_n = _speaks_denominators(conn)
-    for row in speaks.by_debater(conn, min_ballots=1):
+    avg_n = _speaks_denominators(conn, awards=_awards)
+    for row in speaks.by_debater(conn, min_ballots=1, awards=_awards):
         conn.execute(
             "INSERT OR REPLACE INTO debater_speaks (person_id, z_adj_mean,"
             " z_mean, scale, avg, avg_trimmed, best, ballots, dropped, avg_n,"
@@ -986,17 +1270,18 @@ def publish(conn: sqlite3.Connection, params: EloParams,
         )
 
     conn.execute("DELETE FROM partnerships")
-    for row in report.team_table(conn, matches, params, min_rounds=1, limit=10**9):
+    _pairs = []
+    for row in report.team_table(conn, matches, params, min_rounds=1, limit=10**9,
+                                 state=state):
         a, b = sorted(row["person_ids"])
-        conn.execute(
-            "INSERT OR REPLACE INTO partnerships VALUES (?,?,?,?,?,?,?,?,?)",
-            (a, b, row["team"], row["school"], row["team_elo"], row["rounds"],
-             row["wins"], row["win_pct"], row["seasons"]),
-        )
+        _pairs.append((a, b, row["team"], row["school"], row["team_elo"],
+                       row["rounds"], row["wins"], row["win_pct"], row["seasons"]))
+    conn.executemany(
+        "INSERT OR REPLACE INTO partnerships VALUES (?,?,?,?,?,?,?,?,?)", _pairs)
 
     conn.executescript(VIEWS)
 
-    audit = speaks.audit(conn)
+    audit = speaks.audit(conn, awards=_awards)
     q = lambda s: conn.execute(s).fetchone()[0]  # noqa: E731
     facts = {
         "tournaments": q("SELECT COUNT(*) FROM tournaments"),

@@ -25,7 +25,7 @@ def mk(mid, gov, opp, score, season=2024, date="2024-10-01", n_ballots=1, is_eli
     return Match(
         match_id=mid, tourn_id=1, event_id=1, round_id=mid, season=season, date=date,
         division="open", is_elim=is_elim, n_ballots=n_ballots, field_size=32,
-        margin_z=None, judge_exp=30.0, judge_exp_parli=15.0, gov_score=score,
+        margin_z=None, judge_exp=30.0, judge_exp_format=15.0, gov_score=score,
         gov=tuple(gov), opp=tuple(opp), sort_key=f"{date}|{mid:05d}",
     )
 
@@ -201,7 +201,7 @@ def test_glicko_rd_shrinks_with_games():
     params = GlickoParams()
     matches = [
         Match(i, tourn_id=i, event_id=1, round_id=i, season=2024, date="2024-10-01",
-              division="open", is_elim=0, n_ballots=1, field_size=32, margin_z=None, judge_exp=30.0, judge_exp_parli=15.0,
+              division="open", is_elim=0, n_ballots=1, field_size=32, margin_z=None, judge_exp=30.0, judge_exp_format=15.0,
               gov_score=1.0,
               gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
         for i in range(1, 15)
@@ -215,7 +215,7 @@ def test_glicko_winner_outranks_loser():
     params = GlickoParams()
     matches = [
         Match(i, tourn_id=i, event_id=1, round_id=i, season=2024, date="2024-10-01",
-              division="open", is_elim=0, n_ballots=1, field_size=32, margin_z=None, judge_exp=30.0, judge_exp_parli=15.0,
+              division="open", is_elim=0, n_ballots=1, field_size=32, margin_z=None, judge_exp=30.0, judge_exp_format=15.0,
               gov_score=1.0,
               gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
         for i in range(1, 6)
@@ -228,7 +228,7 @@ def test_glicko_predictions_are_probabilities():
     params = GlickoParams()
     matches = [
         Match(i, tourn_id=i, event_id=1, round_id=i, season=2024, date="2024-10-01",
-              division="open", is_elim=0, n_ballots=1, field_size=32, margin_z=None, judge_exp=30.0, judge_exp_parli=15.0,
+              division="open", is_elim=0, n_ballots=1, field_size=32, margin_z=None, judge_exp=30.0, judge_exp_format=15.0,
               gov_score=1.0,
               gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
         for i in range(1, 6)
@@ -780,9 +780,20 @@ def test_flat_partner_alpha_is_the_plain_mean():
 
 def test_credit_weights_shortcut_matches_the_function():
     """The hot loop substitutes a shared ones-tuple when damping is off."""
-    from npdl_elo.ratings import _ONES
+    from npdl_elo.ratings import _ones
     for n in (1, 2):
-        assert list(_ONES[n]) == credit_weights([1500.0] * n, 0.0)
+        assert list(_ones(n)) == credit_weights([1500.0] * n, 0.0)
+
+
+def test_the_ones_shortcut_survives_an_oversized_entry():
+    """Tabroom links debaters to entries through speaker points, so a
+    partnership that substituted a member arrives as a three- or four-person
+    entry. Parli tops out at three; policy has four-person entries, and a
+    fixed-length table indexed by team size raised IndexError on them.
+    """
+    from npdl_elo.ratings import _ones
+    for n in (3, 4, 5, 12):
+        assert list(_ones(n)) == credit_weights([1500.0] * n, 0.0) == [1.0] * n
 
 
 # --- the per-round record ----------------------------------------------------
@@ -864,11 +875,71 @@ def test_judge_parli_weight_does_nothing_while_its_gate_is_shut():
     assert a.rating == b.rating, "judge_parli_weight moved a rating with its gate shut"
 
     # With the gate open it must actually bite, or the parameter is simply dead.
-    # judge_exp / judge_exp_parli are per-match, so the stream needs them set.
+    # judge_exp / judge_exp_format are per-match, so the stream needs them set.
     live = [mk(i, (1, 2), (3, 4), 1.0 if i % 3 else 0.0) for i in range(1, 13)]
     for _m in live:
-        _m.judge_exp, _m.judge_exp_parli = 40.0, 30.0
+        _m.judge_exp, _m.judge_exp_format = 40.0, 30.0
     open_gate = dataclasses.replace(shut, judge_exp_weight=0.3)
     c, _ = run_elo(live, open_gate)
     d, _ = run_elo(live, dataclasses.replace(open_gate, judge_parli_weight=8.0))
     assert c.rating != d.rating, "gate open but judge_parli_weight still inert"
+
+
+def test_expected_saturates_instead_of_overflowing():
+    """A diverged rating must score badly, not crash the search.
+
+    `10 ** (d / SCALE)` overflows float64 past d ~ 300*SCALE. A hyperparameter
+    search visits divergent configurations, and an OverflowError there kills the
+    whole run rather than scoring that one draw badly - which is exactly what
+    happened on the first GPU verification run.
+    """
+    from npdl_elo.ratings import expected
+    # expected() returns P(gov wins), so a diverged OPPONENT saturates to 0.
+    assert expected(1500.0, 1e9, 0.0) == 0.0
+    assert expected(1e9, 1500.0, 0.0) == 1.0
+    assert expected(float("inf"), 1500.0, 0.0) == 1.0
+    assert expected(1500.0, float("inf"), 0.0) == 0.0
+    assert expected(1500.0, 1500.0, 1e9) == 1.0      # side_adv can diverge too
+    # unchanged where it was already computable
+    assert expected(1600.0, 1500.0, 0.0) == pytest.approx(0.6400649998)
+    assert expected(1500.0, 1500.0, 0.0) == 0.5
+
+
+def test_absence_does_not_inflate_an_amplifying_carry():
+    """Nine years away must not multiply a rating by 1.3**9.
+
+    season_carry above 1 amplifies the deviation from the mean, because debaters
+    improve over a summer. Compounding that over seasons a debater did not
+    compete produced the LD all-time number one: 1706.5 at the end of 2016, no
+    rounds for nine seasons, back in 2025 rated 3690.3 on a 53.7% career win
+    rate. Absence is not evidence of improvement.
+    """
+    params = EloParams(k_init=64, k_final=64, k_tau=1, season_carry=1.3)
+    first = [mk(1, [1, 2], [3, 4], 1.0, season=2013, date="2013-10-01")]
+    # Somebody else keeps the league running for nine seasons.
+    filler = [mk(i + 10, [5, 6], [7, 8], 1.0, season=2013 + i, date=f"{2013+i}-10-01")
+              for i in range(1, 10)]
+    ret = [mk(99, [1, 2], [3, 4], 1.0, season=2022, date="2022-10-01")]
+    seen = {}
+    run_elo(first + filler + ret, params, predict_from="0000",
+            on_predict=lambda m, g, o, st, lg: seen.setdefault(m.match_id, st.get(1)))
+    solo, _ = run_elo(first, params)
+    earned = solo.get(1) - BASE_RATING
+    # One summer's worth of carry, not nine.
+    assert seen[99] - BASE_RATING == pytest.approx(earned * 1.3, rel=1e-6)
+
+
+def test_a_regressing_carry_still_compounds_over_an_absence():
+    """Below 1 the carry decays toward the prior, and a longer gap should decay
+    further - that direction is the whole point of regressing."""
+    params = EloParams(k_init=64, k_final=64, k_tau=1, season_carry=0.5)
+    first = [mk(1, [1, 2], [3, 4], 1.0, season=2013, date="2013-10-01")]
+    filler = [mk(i + 10, [5, 6], [7, 8], 1.0, season=2013 + i, date=f"{2013+i}-10-01")
+              for i in range(1, 4)]
+    ret = [mk(99, [1, 2], [3, 4], 1.0, season=2016, date="2016-10-01")]
+    seen = {}
+    run_elo(first + filler + ret, params, predict_from="0000",
+            on_predict=lambda m, g, o, st, lg: seen.setdefault(m.match_id, st.get(1)))
+    solo, _ = run_elo(first, params)
+    earned = solo.get(1) - BASE_RATING
+    assert seen[99] - BASE_RATING == pytest.approx(earned * 0.5 ** 3, rel=1e-6)

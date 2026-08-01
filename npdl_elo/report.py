@@ -105,6 +105,24 @@ def leaderboard(
     return rows[:limit]
 
 
+def season_index(matches) -> dict:
+    """season -> {person: set(divisions)}, built in a single pass.
+
+    `season_leaderboard` used to derive this itself, which meant scanning every
+    match once per season. Publishing public forum calls it for sixteen seasons
+    over 682k matches - eleven million iterations to answer a question one pass
+    answers - and did the same again over every (season, person) pair, and
+    reloaded all 144k debater names from the database each time round. Callers
+    building every season at once should build this once and pass it in.
+    """
+    idx: dict = defaultdict(lambda: defaultdict(set))
+    for m in matches:
+        bucket = idx[m.season]
+        for pid in m.gov + m.opp:
+            bucket[pid].add(m.division)
+    return idx
+
+
 def season_leaderboard(
     conn: sqlite3.Connection,
     matches: list[Match],
@@ -114,6 +132,8 @@ def season_leaderboard(
     limit: int = 100,
     division: str | None = None,
     state=None,
+    people=None,
+    divisions_by_season=None,
 ) -> list[dict]:
     """Ranking *as that season stood*, not as it looks today.
 
@@ -127,18 +147,22 @@ def season_leaderboard(
     if state is None:
         state, _ = run_elo(matches, params, schools=load_schools(conn),
                       leagues=load_leagues(conn), speaks=load_speaks(conn))
-    people = _names(conn)
+    if people is None:
+        people = _names(conn)
 
     end = state.end_of_season.get(season)
     if not end:
         return []
     start = state.start_of_season.get(season, {})
 
-    divisions: dict[int, set[str]] = defaultdict(set)
-    for m in matches:
-        if m.season == season:
-            for pid in m.gov + m.opp:
-                divisions[pid].add(m.division)
+    if divisions_by_season is not None:
+        divisions = divisions_by_season.get(season, {})
+    else:
+        divisions = defaultdict(set)
+        for m in matches:
+            if m.season == season:
+                for pid in m.gov + m.opp:
+                    divisions[pid].add(m.division)
 
     rows = []
     for (s, pid), games in state.season_games.items():
@@ -178,11 +202,20 @@ def team_table(
     season: int | None = None,
     limit: int = 60,
     division: str | None = None,
+    state=None,
 ) -> list[dict]:
     """Partnership ratings: the mean of the pair's individual ratings, plus the
-    pair's own record. Rated as a unit only where the pair actually debated."""
-    state, _ = run_elo(matches, params, schools=load_schools(conn),
-                      leagues=load_leagues(conn), speaks=load_speaks(conn))
+    pair's own record. Rated as a unit only where the pair actually debated.
+
+    ``state`` is the same courtesy `season_leaderboard` takes: a caller that has
+    already replayed the history should not make the engine do it again. Publish
+    computes the state and then called this, which ran a second full pass over
+    every match - 682k of them for public forum - to arrive at a state it was
+    already holding.
+    """
+    if state is None:
+        state, _ = run_elo(matches, params, schools=load_schools(conn),
+                           leagues=load_leagues(conn), speaks=load_speaks(conn))
     people = _names(conn)
 
     rec: dict[tuple, dict] = defaultdict(lambda: {"rounds": 0, "wins": 0.0, "seasons": set()})

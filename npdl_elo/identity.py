@@ -46,6 +46,26 @@ def _surnames(entry_name: str | None) -> list[str]:
     return out
 
 
+def _solo_label(entry_name: str | None) -> str | None:
+    """The full name on a one-competitor entry label, if it carries one.
+
+    LD is debated one-on-one, so its entry label names a single person in full
+    - "Cameron Sanders", not "Sanders & Liu". That is strictly more information
+    than the surname the constraint solver was built to recover, and throwing it
+    away would leave every LD debater displayed by surname alone. Parli
+    mavericks and single-competitor entries in the team formats get the same
+    treatment; where the label is only a surname this returns that surname and
+    nothing changes.
+    """
+    if not entry_name:
+        return None
+    parts = [p.strip() for p in SPLIT_RE.split(entry_name) if p.strip()]
+    if len(parts) != 1:
+        return None
+    label = SUFFIX_RE.sub("", parts[0]).strip()
+    return label or None
+
+
 def resolve_all(conn: sqlite3.Connection) -> int:
     """Fill debaters.last_name / school / display_name. Returns count named."""
     entries: dict[int, dict] = {}
@@ -54,6 +74,7 @@ def resolve_all(conn: sqlite3.Connection) -> int:
     ):
         entries[row["entry_id"]] = {
             "surnames": _surnames(row["name"]),
+            "solo": _solo_label(row["name"]),
             "school": row["school"],
         }
 
@@ -101,13 +122,64 @@ def resolve_all(conn: sqlite3.Connection) -> int:
         if not progress:
             break
 
+    # Full names off one-competitor entries. Only entries with exactly one
+    # linked person can speak for that person, and the commonest label wins so
+    # that one mistyped entry cannot rename someone.
+    solo_votes: dict[int, Counter] = defaultdict(Counter)
+    for eid, pids in entry_people.items():
+        solo = entries.get(eid, {}).get("solo")
+        if solo and len(pids) == 1:
+            solo_votes[pids[0]][solo] += 1
+    full_names: dict[int, str] = {
+        pid: votes.most_common(1)[0][0] for pid, votes in solo_votes.items()
+    }
+
+    # The roster's own school name, by chapter. This is the only source for a
+    # debater whose entry code carries no school - codes like "Richard Colgrove"
+    # or "124" parse to nothing, and 0 of parli's 5,437 schoolless debaters had
+    # ANY entry that carried one. The name is present on 98.9% of roster rows.
+    roster_school: dict[int, str] = {}
+    roster_first: dict[int, str] = {}
+    try:
+        for r in conn.execute(
+            "SELECT s.person_id AS pid, s.first AS first, c.name AS name"
+            "  FROM students s LEFT JOIN chapters c USING (chapter)"
+        ):
+            if r["name"]:
+                roster_school[r["pid"]] = r["name"]
+            if r["first"]:
+                roster_first[r["pid"]] = r["first"]
+    except sqlite3.OperationalError:
+        roster_school, roster_first = {}, {}
+
     # Schools: whichever school the person competed for most often.
     schools: dict[int, str | None] = {}
     for pid, eids in people.items():
         counts = Counter(
             entries[eid]["school"] for eid in eids if entries.get(eid, {}).get("school")
         )
-        schools[pid] = counts.most_common(1)[0][0] if counts else None
+        # Entry-derived school wins: it says who they competed FOR at each
+        # tournament. The roster is the fallback, not the override.
+        best = counts.most_common(1)[0][0] if counts else None
+        # ...unless it is really the debater's own forename. `_school_from`
+        # reads the trailing token of an entry code as team initials, and a
+        # SHORT SURNAME qualifies: the code "Avani Rao" parses to school
+        # "Avani". Tightening the parser to demand upper-case initials would
+        # strip the school from 4,000-18,000 legitimate codes per format
+        # ("Peninsula Le"), where the trailing token really is a surname and the
+        # prefix really is the school - so the check belongs here, where the
+        # debater's own name is known and the test can be exact.
+        if best:
+            # The forename can come from the roster or, for a one-competitor
+            # entry, from the label itself - LD debaters often have no roster
+            # row at all, and 718 of them were filed under their own forename.
+            own = roster_first.get(pid)
+            if not own:
+                solo = full_names.get(pid) or ""
+                own = solo.split()[0] if solo.split() else None
+            if own and best.strip().lower() == str(own).strip().lower():
+                best = None
+        schools[pid] = best if best else roster_school.get(pid)
 
     # Real names from the school rosters win outright where present; the
     # partnership-label inference below is only a fallback for competitors the
@@ -135,6 +207,17 @@ def resolve_all(conn: sqlite3.Connection) -> int:
                      f"{full} ({school})" if school else full, pid))
                 named += 1
                 continue
+        if pid in full_names:
+            # A one-competitor entry named them outright; no inference needed.
+            full = full_names[pid]
+            school = schools.get(pid)
+            last = _surnames(full)[0] if _surnames(full) else full
+            conn.execute(
+                "UPDATE debaters SET last_name=?, school=?, display_name=?"
+                " WHERE person_id=?",
+                (last, school, f"{full} ({school})" if school else full, pid))
+            named += 1
+            continue
         last = resolved.get(pid)
         if not last and candidates.get(pid):
             # Ambiguous - typically partners who never split, so we know the
@@ -231,8 +314,31 @@ def _career_span(a, b) -> float:
     return (max(dates) - min(dates)).days / 365.25
 
 
+def _states_of(conn: sqlite3.Connection) -> dict[int, set[str]]:
+    """Which states each person has actually competed in."""
+    out: dict[int, set[str]] = defaultdict(set)
+    for r in conn.execute(
+        "SELECT ed.person_id AS pid, t.state AS st FROM entry_debaters ed"
+        " JOIN entries e USING (entry_id)"
+        " JOIN tournaments t USING (tourn_id)"
+        " WHERE t.state IS NOT NULL AND TRIM(t.state) != ''"
+    ):
+        out[r["pid"]].add(r["st"].strip().upper())
+    return out
+
+
+# An account change happens BETWEEN seasons, so the gap it leaves is an entire
+# off-season - not the 120 days the rule originally allowed. Measured over
+# same-name, same-school, non-overlapping pairs, the median gap is 322-687 days
+# depending on format, and 120 days caught only 1-14% of them. 400 days covers
+# "finished last season, came back this season on a new account" while staying
+# under the two-year spacing that siblings sharing a name typically have.
+DEFAULT_MAX_GAP_DAYS = 400
+
+
 def merge_duplicate_accounts(
-    conn: sqlite3.Connection, max_gap_days: int = 120
+    conn: sqlite3.Connection, max_gap_days: int = DEFAULT_MAX_GAP_DAYS,
+    require_shared_state: bool = True
 ) -> list[tuple[int, int]]:
     """Fuse two ids that are plainly the same person on a new Tabroom account.
 
@@ -341,6 +447,22 @@ def merge_duplicate_accounts(
     # There is no cap on how many accounts one person may have had: capping it
     # only ever threw out the people who had the most, and the span plus the
     # never-shared-a-tournament test are what actually decide.
+    # "Same name, never met" is only strong evidence inside one competitive
+    # region. It was: this project began as a single parli league where any two
+    # debaters plausibly could have met, so never meeting meant something.
+    # Across all of Tabroom it means almost nothing - two different students
+    # called Michael Chen in California and New York have never shared a
+    # tournament either, and never will. Requiring a shared state restores the
+    # premise the rule depends on.
+    #
+    # It does cost the genuine cross-country transfer, who now stays split. That
+    # is the right way to be wrong: a false merge fuses two real careers and
+    # corrupts both ratings permanently, while a missed merge just leaves two
+    # thin records that are each individually correct. The same asymmetry is why
+    # debaters who shared a tournament are never merged.
+    states = _states_of(conn) if require_shared_state else {}
+    blocked_by_state = 0
+
     for who, ids in by_name.items():
         if len(ids) < 2:
             continue
@@ -353,6 +475,11 @@ def merge_duplicate_accounts(
                     continue  # both at one tournament: two different people
                 if _career_span(meta.get(a), meta.get(b)) > MAX_CAREER_YEARS:
                     continue  # too far apart in time to be one school career
+                if require_shared_state:
+                    sa, sb = states.get(a, set()), states.get(b, set())
+                    if sa and sb and not (sa & sb):
+                        blocked_by_state += 1
+                        continue  # different regions: far likelier two people
                 # No sequential requirement: a debater routinely appears under
                 # both their school and an "Independent" entry in the same
                 # season, so the two records overlap in time while still being
@@ -371,11 +498,50 @@ def merge_duplicate_accounts(
             x = parent[x]
         return x
 
+    # Span is checked on the RESOLVED GROUP, not just on each pair. Every hop in
+    # a chain can be inside the gap limit while the chain as a whole is not:
+    # A->B->C->D with four short gaps produced twelve-year "careers" in LD -
+    # Chris Wang 2014-2025, Grace Kim 2013-2025 - which no high-school debater
+    # has. Those fused profiles then accumulated rating across every season
+    # boundary in between and reached a peak of 4481 against a 2292 field max.
+    #
+    # A merge is only accepted if the union it creates still fits inside one
+    # school career. Rejecting the hop that breaks the span is what stops a
+    # chain running away; the earlier hops stand on their own evidence.
+    spans: dict[int, tuple[str, str]] = {}
+    for pid, row in meta.items():
+        f, l = row["first_seen"], row["last_seen"]
+        if f and l:
+            spans[pid] = (f, l)
+    group_span: dict[int, tuple[str, str]] = {}
+
+    def span_of(root: int) -> tuple[str, str] | None:
+        return group_span.get(root, spans.get(root))
+
+    rejected_span = 0
     for keep, drop in merges:
         a, b = find(keep), find(drop)
-        if a != b:
-            lo, hi = (a, b) if a < b else (b, a)
-            parent[hi] = lo          # the earliest id survives
+        if a == b:
+            continue
+        sa, sb = span_of(a), span_of(b)
+        if sa and sb:
+            lo_seen = min(sa[0], sb[0])
+            hi_seen = max(sa[1], sb[1])
+            d0, d1 = _as_date(lo_seen), _as_date(hi_seen)
+            if d0 and d1 and (d1 - d0).days / 365.25 > MAX_CAREER_YEARS:
+                rejected_span += 1
+                continue
+            merged_span = (lo_seen, hi_seen)
+        else:
+            merged_span = sa or sb
+        lo, hi = (a, b) if a < b else (b, a)
+        parent[hi] = lo              # the earliest id survives
+        if merged_span:
+            group_span[lo] = merged_span
+
+    if rejected_span:
+        log.info("  merges refused for exceeding a %.0f-year career span: %d",
+                 MAX_CAREER_YEARS, rejected_span)
 
     applied: list[tuple[int, int]] = []
     for drop in sorted({d for _, d in merges} | {k for k, _ in merges}):
@@ -400,7 +566,96 @@ def merge_duplicate_accounts(
     conn.commit()
     merges = applied
     log.info("merged %d duplicate Tabroom accounts", len(merges))
+    if require_shared_state:
+        # The measurement that says whether the guard was worth having. At one
+        # league's scale this is ~0; the bigger it gets, the more same-name
+        # strangers the unguarded rule would have fused into one career.
+        log.info("  transfer merges blocked by the shared-state guard: %d",
+                 blocked_by_state)
     return merges
+
+
+MAX_CAREER_GAP_SEASONS = 4
+
+
+def split_discontinuous_careers(conn: sqlite3.Connection,
+                                max_gap: int = MAX_CAREER_GAP_SEASONS) -> int:
+    """Split one id that holds two careers separated by an impossible gap.
+
+    A Tabroom `speaker` id is supposed to be one person, and mostly is. But ids
+    get reused and reassigned, and the result is a profile like this one, which
+    ranked first in LD all-time:
+
+        2013-2017  code 'Marlborough GK'  Glenbrooks, Stanford, Greenhill, NDCA
+        2025       code 'W Grace Kim'     UDCA Elementary Middle School
+
+    A national-circuit LD debater at a Los Angeles high school, and then one
+    entry nine years later at an elementary/middle school tournament. Nobody
+    debates high school for nine years, and the two records are not the same
+    person.
+
+    This is a different signature from the same-name merge problem: nothing was
+    merged here, the id arrived from Tabroom already carrying both. So it is
+    fixed by SPLITTING rather than by refusing to join. Each run of seasons
+    separated by more than `max_gap` becomes its own person, and only the
+    earliest run keeps the original id, so nothing that already referred to the
+    first career changes meaning.
+
+    Returns the number of new people created.
+    """
+    seasons: dict[int, dict[int, list[int]]] = defaultdict(lambda: defaultdict(list))
+    for r in conn.execute(
+        "SELECT ed.person_id AS pid, t.season AS season, ed.entry_id AS eid"
+        "  FROM entry_debaters ed JOIN entries e USING (entry_id)"
+        "  JOIN tournaments t USING (tourn_id)"
+        " WHERE t.season IS NOT NULL"
+    ):
+        seasons[r["pid"]][r["season"]].append(r["eid"])
+
+    next_id = (conn.execute("SELECT MAX(person_id) FROM debaters").fetchone()[0] or 0)
+    created = 0
+    for pid, by_season in seasons.items():
+        yrs = sorted(by_season)
+        if len(yrs) < 2:
+            continue
+        runs, current = [], [yrs[0]]
+        for a, b in zip(yrs, yrs[1:]):
+            if b - a > max_gap:
+                runs.append(current)
+                current = [b]
+            else:
+                current.append(b)
+        runs.append(current)
+        if len(runs) < 2:
+            continue
+        base = conn.execute(
+            "SELECT display_name, last_name, school FROM debaters WHERE person_id=?",
+            (pid,)).fetchone()
+        for run in runs[1:]:                      # the earliest run keeps the id
+            next_id += 1
+            created += 1
+            first = min(by_season[y][0] for y in run)   # noqa: F841 - clarity
+            conn.execute(
+                "INSERT OR REPLACE INTO debaters (person_id, display_name,"
+                " last_name, school) VALUES (?,?,?,?)",
+                (next_id, base["display_name"] if base else None,
+                 base["last_name"] if base else None,
+                 base["school"] if base else None))
+            eids = [e for y in run for e in by_season[y]]
+            for eid in eids:
+                conn.execute(
+                    "UPDATE OR IGNORE entry_debaters SET person_id=?"
+                    " WHERE entry_id=? AND person_id=?", (next_id, eid, pid))
+                conn.execute(
+                    "UPDATE speaker_points SET person_id=? WHERE person_id=?"
+                    " AND ballot_id IN (SELECT ballot_id FROM ballots"
+                    " WHERE entry_id=?)", (next_id, pid, eid))
+        log.debug("split person %s into %d careers", pid, len(runs))
+    conn.commit()
+    if created:
+        log.info("split %d discontinuous careers (gap > %d seasons)",
+                 created, max_gap)
+    return created
 
 
 def apply_roster_initials(conn: sqlite3.Connection) -> int:

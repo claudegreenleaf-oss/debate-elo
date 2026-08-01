@@ -13,7 +13,7 @@ def mk(mid, gov, opp, score, date="2024-10-01", n_ballots=1, season=2024):
     return Match(
         match_id=mid, tourn_id=mid, event_id=1, round_id=mid, season=season,
         date=date, division="open", is_elim=0, n_ballots=n_ballots,
-        field_size=32, margin_z=None, judge_exp=30.0, judge_exp_parli=15.0, gov_score=score, gov=tuple(gov), opp=tuple(opp),
+        field_size=32, margin_z=None, judge_exp=30.0, judge_exp_format=15.0, gov_score=score, gov=tuple(gov), opp=tuple(opp),
         sort_key=f"{date}|{mid:05d}",
     )
 

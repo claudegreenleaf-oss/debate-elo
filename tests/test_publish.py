@@ -22,8 +22,8 @@ def conn(tmp_path):
 def add_tournament(conn, tourn_id, name, season=2024, start="2024-10-01"):
     conn.execute("INSERT OR REPLACE INTO tournaments VALUES (?,?,?,?,?,?,?,?)",
                  (tourn_id, name, "w", start, season, "C", "CA", "src"))
-    conn.execute("INSERT OR REPLACE INTO events VALUES (?,?,?,?,?,?)",
-                 (tourn_id * 10, tourn_id, "Open Parli", "PAR", "cat", "open"))
+    conn.execute("INSERT OR REPLACE INTO events VALUES (?,?,?,?,?,?,?)",
+                 (tourn_id * 10, tourn_id, "Open Parli", "PAR", "cat", "open", "parli"))
     conn.execute("INSERT OR REPLACE INTO rounds VALUES (?,?,?,?,?,?,?,?)",
                  (tourn_id * 100, tourn_id * 10, tourn_id, "1", "prelim", start, 1, 0))
 
@@ -455,7 +455,7 @@ def _synthetic_matches(n_debaters=80, n_matches=1200, seed=7):
             match_id=i, tourn_id=i // 60, event_id=i // 60, round_id=i // 6,
             season=2017 + i // 200, date=f"{2017 + i // 200}-11-0{i % 9 + 1}",
             division="open", is_elim=0, n_ballots=1, field_size=32,
-            margin_z=None, judge_exp=0.0, judge_exp_parli=0.0,
+            margin_z=None, judge_exp=0.0, judge_exp_format=0.0,
             gov_score=1.0 if rng.random() < p else 0.0,
             gov=(a, b), opp=(c, d), sort_key=f"k{i:05d}"))
     return out

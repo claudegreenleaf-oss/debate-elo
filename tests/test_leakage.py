@@ -28,7 +28,7 @@ def _match(mid, gov, opp, gov_score=1.0, date="2020-01-04", n_ballots=1,
         match_id=mid, tourn_id=1, event_id=1, round_id=mid, season=2019,
         date=f"{date} 09:00:00", division="open", is_elim=0,
         n_ballots=n_ballots, field_size=16, margin_z=margin_z,
-        judge_exp=10.0, judge_exp_parli=5.0, gov_score=gov_score,
+        judge_exp=10.0, judge_exp_format=5.0, gov_score=gov_score,
         gov=tuple(gov), opp=tuple(opp), sort_key=f"{mid:04d}",
     )
 

@@ -126,27 +126,70 @@ def fit_judge_effects(
     if not usable:
         return judge_effect, debater_effect
 
-    by_judge: dict[int, list[dict]] = defaultdict(list)
-    by_debater: dict[int, list[dict]] = defaultdict(list)
+    # Compact integer ids and flat lists rather than dicts of dicts. The maths is
+    # unchanged; the shape is not. This runs `rounds` (30) alternating sweeps
+    # over every award, and the original did a dict item access and a dict.get
+    # per award per side per sweep - 30 x 2 x 349k = ~21M dict operations for
+    # parli alone, which made this ~47% of the entire publish. List indexing by
+    # a dense integer is several times cheaper than hashing an arbitrary id.
+    jid_of: dict[int, int] = {}
+    pid_of: dict[int, int] = {}
+    j_of_award: list[int] = []
+    p_of_award: list[int] = []
+    z_of_award: list[float] = []
     for a in usable:
-        by_judge[a["judge_id"]].append(a)
-        by_debater[a["person_id"]].append(a)
+        jid = a["judge_id"]
+        j = jid_of.get(jid)
+        if j is None:
+            j = jid_of[jid] = len(jid_of)
+        pid = a["person_id"]
+        q = pid_of.get(pid)
+        if q is None:
+            q = pid_of[pid] = len(pid_of)
+        j_of_award.append(j)
+        p_of_award.append(q)
+        z_of_award.append(a["z"])
+
+    nj, npx = len(jid_of), len(pid_of)
+    # Per judge, the debaters they saw; per debater, the judges who saw them.
+    judge_partners: list[list[int]] = [[] for _ in range(nj)]
+    debater_partners: list[list[int]] = [[] for _ in range(npx)]
+    # sum(z) per judge and per debater is constant across sweeps, so it is
+    # hoisted out of the loop entirely - the sweep only re-sums the effects.
+    zsum_j = [0.0] * nj
+    zsum_p = [0.0] * npx
+    for k, z in enumerate(z_of_award):
+        j, q = j_of_award[k], p_of_award[k]
+        judge_partners[j].append(q)
+        debater_partners[q].append(j)
+        zsum_j[j] += z
+        zsum_p[q] += z
+
+    je = [0.0] * nj
+    de = [0.0] * npx
+    j_denom = [len(judge_partners[j]) + prior for j in range(nj)]
+    p_denom = [float(len(debater_partners[q])) for q in range(npx)]
 
     for _ in range(rounds):
-        for jid, items in by_judge.items():
-            resid = sum(a["z"] - debater_effect.get(a["person_id"], 0.0) for a in items)
+        for j in range(nj):
+            resid = zsum_j[j]
+            for q in judge_partners[j]:
+                resid -= de[q]
             # Shrink by ballot count: three rounds cannot buy a big correction.
-            judge_effect[jid] = resid / (len(items) + prior)
-        for pid, items in by_debater.items():
-            resid = sum(a["z"] - judge_effect.get(a["judge_id"], 0.0) for a in items)
-            debater_effect[pid] = resid / len(items)
+            je[j] = resid / j_denom[j]
+        for q in range(npx):
+            resid = zsum_p[q]
+            for j in debater_partners[q]:
+                resid -= je[j]
+            de[q] = resid / p_denom[q]
 
     # Judge effects are only meaningful relative to each other; centre them so
     # the adjustment does not shift the whole population.
-    if judge_effect:
-        mean = sum(judge_effect.values()) / len(judge_effect)
-        for jid in judge_effect:
-            judge_effect[jid] -= mean
+    if nj:
+        mean = sum(je) / nj
+        je = [x - mean for x in je]
+    judge_effect = {jid: je[j] for jid, j in jid_of.items()}
+    debater_effect = {pid: de[q] for pid, q in pid_of.items()}
     return judge_effect, debater_effect
 
 
@@ -202,9 +245,17 @@ def by_debater(
     min_ballots: int = 10,
     season: int | None = None,
     division: str | None = None,
+    awards: list[dict] | None = None,
 ) -> list[dict]:
-    """Per-debater speaker-point summary, ranked by normalised score."""
-    awards = collect(conn)
+    """Per-debater speaker-point summary, ranked by normalised score.
+
+    ``awards`` lets a caller that already holds `collect(conn)` avoid paying for
+    it again: collect re-runs a five-way join over every speaker point and a
+    30-sweep alternating-least-squares judge fit, and publish needs the same
+    awards three times over.
+    """
+    if awards is None:
+        awards = collect(conn)
     people = {
         r["person_id"]: r for r in conn.execute("SELECT * FROM debaters")
     }
@@ -257,10 +308,11 @@ def by_debater(
     return rows
 
 
-def audit(conn: sqlite3.Connection) -> dict:
+def audit(conn: sqlite3.Connection, awards: list[dict] | None = None) -> dict:
     """Data-quality report on the speaker-point corpus."""
     scales = event_scales(conn)
-    awards = collect(conn)
+    if awards is None:
+        awards = collect(conn)
 
     by_scale: dict[str, int] = defaultdict(int)
     for s in scales.values():

@@ -32,7 +32,7 @@ def _section(ballots, sid=1):
 def conn(tmp_path):
     c = db.init(tmp_path / "t.sqlite")
     c.execute("INSERT INTO tournaments VALUES (1,'T','t','2024-10-01',2024,'C','CA','x')")
-    c.execute("INSERT INTO events VALUES (10,1,'Open Parli','PAR','cat','open')")
+    c.execute("INSERT INTO events VALUES (10,1,'Open Parli','PAR','cat','open','parli')")
     c.execute("INSERT INTO rounds VALUES (100,10,1,'1','prelim','2024-10-01',1,0)")
     yield c
     c.close()

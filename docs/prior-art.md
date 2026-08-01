@@ -1,0 +1,357 @@
+# Prior art and the rating literature
+
+What else exists, what it does, and which findings in the literature are
+actionable here. Read before changing the rating engine — several things this
+project already does were arrived at independently and are corroborated below,
+and several open questions have published answers.
+
+---
+
+## Part 1 — other debate rating projects
+
+### Debate Land — "OTR" ([methodology](https://www.debate.land/news/methodology))
+
+**Not an Elo system**, despite being described as "ELO-like". It is a
+per-tournament composite:
+
+```
+OTRcomp = (pWP * opWPM) + (∑ RxRcomp) * BreakBoost * rnpScore
+```
+
+- `pWP` = prelim win percentage; `opWPM` = mean of opponents' prelim win rates.
+- `RxRcomp` = `1 + (x^5 / (1 + sqrt(x^9)))` where `x = opPWP − PWP`, an
+  "underdog modifier" — zero when negative, so beating a stronger team adds and
+  losing to one never subtracts.
+- `BreakBoost` = round last won plus one (quarters → ×2, semis → ×3).
+- Season total is the sum of tournament composites times **a deflator that
+  decreases the score as a function of number of tournaments attended**.
+
+Two things are worth noting against our own findings. First, it is a
+*points-accumulation* system, so it has no probabilistic interpretation and
+cannot be scored by log loss — and indeed publishes no accuracy figure. Second,
+the deflator is the mirror image of a trap this project measured and rejected:
+we found that discounting by posterior width correlates +0.93 with round count
+and *stops ranking skill and starts ranking who showed up*. Debate Land applies
+an attendance correction deliberately and in the opposite direction. Neither
+choice is obviously right, but ours is at least measured.
+
+### NSD / DebateDrills ([NSD](https://www.nsdebatecamp.com/elo-rankings), [DebateDrills](https://www.debatedrills.com/rankings), [data](https://github.com/skumar-ml/debate-rankings))
+
+Genuinely Elo-based, and the closest comparator. Covers **LD and PF**. Stated
+mechanics:
+
+- Points scale with opponent strength, as in standard Elo.
+- "Tournaments with more entries and thus more bids are given proportionally
+  more weight."
+- "An additional bonus for reaching elimination debates, based on the size of
+  the tournament, and **elo losses in elimination debates are scaled down**."
+
+The last one is a substantive disagreement with this project. Scaling down elim
+losses is not a rating adjustment, it is a *bonus for having advanced*: it makes
+the rating a partial function of attainment rather than of strength, and it
+breaks the zero-sum property that keeps an Elo scale stable. This project
+handles elims through `elim_weight` and `elim_depth_exp`, both fitted against
+out-of-sample log loss and both symmetric across wins and losses — the same
+reasoning that made `mismatch_damp` symmetric.
+
+The shared GitHub repo is a **data archive only** — "NSD x DebateDrills x
+DebateLand elo-rankings (2021-2024)", no algorithm, no parameters, no
+evaluation. None of the three publishes a K-factor, a starting rating, a
+calibration table, or any accuracy number.
+
+> **The gap this project fills.** No debate rating system found here publishes
+> out-of-sample predictive accuracy. Not log loss, not Brier, not calibration,
+> not a baseline comparison. That is the entire basis on which this project's
+> parameters are chosen, and it is why the shipped engine is deliberately the
+> *less* accurate of the two it runs (see README, "Two models, two jobs").
+
+### APDA — [results.apda.online](https://results.apda.online/)
+
+Point accumulation across tournaments, seasons 2004-05 to 2025-26, covering team
+standings, speaker rankings and club rankings. **No API and no data export**, and
+no published methodology. Important for scope: APDA runs its own results system,
+so the 27 APDA tournaments reachable on Tabroom are a small and probably
+unrepresentative slice of the circuit. An `apda` rating built from Tabroom alone
+should say so.
+
+### Monash — Elo for British Parliamentary ([article](https://monashdebaters.com/introducing-elo-ratings-in-british-parliamentary-debating))
+
+The only source found that handles **four-team rounds**, which is the shape BP
+and Worlds take. Their approach:
+
+- Each 4-team debate is decomposed into **six pairwise matchups**; a 3rd-place
+  team "wins against 1 team and loses against 2".
+- Team rating is the **arithmetic mean** of its two speakers, `(RA + RB) / 2`.
+- When a team's rating moves by X, each speaker moves by X — the same
+  both-partners-move-together rule this project uses.
+- `K = 32`, so a single debate can move a team up to 96 points (3 opponents).
+
+Relevant only if BP or Worlds is ever added. Note their K is unfitted (the chess
+default), and they observe swings "often approaching 300 points", which is what
+an unfitted K on a short season looks like.
+
+### Not reachable
+
+[TOC bid list](https://tocbidlist.com/) (HTTP 307) and
+[SpeechRanks](http://www.speechranks.com/ranking/event/TP) (connection refused)
+did not respond. The TOC bid list matters for a future scope decision — it is the
+natural definition of "the national circuit" for LD, PF and policy, and would be
+a principled alternative to rating every tournament on Tabroom.
+
+---
+
+## Part 2 — the rating literature, and what is actionable
+
+### Aldous, *Elo Ratings and the Sports Model* ([PDF](https://www.stat.berkeley.edu/~aldous/Papers/me-Elo-SS.pdf))
+
+The most useful source here, and it corroborates this project's central claim
+from a completely different direction.
+
+**The headline result.** From the simulation study, under three different models
+of time-varying strength:
+
+> "Under plausible models of time-varying strengths, the typical error of
+> predicted win-probabilities will not be substantially less than 10%,
+> regardless of number of matches played."
+
+He raises this specifically to contradict the widely-copied "ratings tend to
+converge on a team's true strength after about 30 matches" claim, whose origin
+he could not find and for which he found no theoretical or empirical basis.
+
+This matters to us twice over. It independently supports the README's position
+that there is an irreducible accuracy floor — we measured ours directly from
+split panels (per-ballot entropy floor ≈ 0.554 nats against a coin's 0.693, so
+only ~0.14 nats are available to any model). And it undercuts the intuition that
+a debater with enough rounds has a "settled" rating, which is exactly why this
+project reports accuracy **banded by the least-experienced debater's round
+count** rather than in aggregate.
+
+**Three sources of rating error**, a useful decomposition we do not currently
+name explicitly:
+
+- **Mismatch error** — using an update function not adapted to the win-probability
+  function. Measured small: 0.9–2.9% RMS for logistic `W` (Table 2).
+- **Lag error** — data comes from past results reflecting past strength.
+- **Noise** — randomness of recent results.
+
+The choice of K (`δ` in his notation) is precisely the **bias-variance tradeoff
+between lag error and noise**, which is a cleaner statement of what our
+`k_init`/`k_final`/`k_tau` schedule is doing than anything currently in the
+README.
+
+**A concrete open project he flags, which we are unusually well placed to run.**
+The balance relation between update function `Υ` and win-probability function `W`
+is
+
+```
+Υ(u)/Υ(−u) = W(−u)/W(u)                                    (6)
+```
+
+Conventional Elo uses `Υ(u) = δ·L(−u)` (scaled logistic), which satisfies it. But
+the extra freedom in the general solution allows imposing a *second* condition —
+that the **variance** of the rating change be constant — giving the
+"variance-stabilising" update
+
+```
+Υ(u) = δ·sqrt( W(−u) / W(u) )                              (9)
+```
+
+He writes: *"This suggests a project: look at real-world Elo ratings based on the
+logistic, and see whether the alternative update function (9) arising from the
+Cauchy gives better predictions."* We now hold ~1.76M rated debates across six
+formats and a forward-chaining tuning harness that can score exactly this. It is
+a drop-in change to the update step and would be scored the same way everything
+else here is.
+
+### Kovalchik, *Extension of the Elo rating system to margin of victory* (Int. J. Forecasting 36:1329-1341, 2020) — [abstract](https://ideas.repec.org/a/eee/intfor/v36y2020i4p1329-1341.html)
+
+Four MOV extensions compared: **linear, joint additive, multiplicative, logistic**.
+Result: all MOV variants using within-set statistics improved predictive
+performance over standard Elo, but **only the joint additive model yielded
+unbiased ratings with stable variance** in simulation.
+
+Directly relevant: `margin_weight` ships at 0.0 here, and the speaker-point
+margin enters only the head-to-head engine. If margin is revisited, this says
+*which* functional form to use — the naive multiplicative form is the one that
+destabilises variance. (Caveat: tennis games-won is a far cleaner margin signal
+than debate speaker points, which this project already documents as the dirtiest
+field on Tabroom.)
+
+### Angelini, Candila & De Angelis, *Weighted Elo rating for tennis match predictions* (EJOR 297:120-132, 2022) — [PDF](https://cris.unibo.it/bitstream/11585/821483/2/Weighted%20ELO%20rating%20predictions%20in%20tennis.pdf)
+
+Weights the Elo update by the scoreline of the last match. Evaluated on **60,000+
+ATP/WTA matches** against standard Elo, Bradley-Terry, and the Klaassen-Magnus
+logit and Del Corral probit regressions. WElo beat all four on **both Brier score
+and log loss**, and returned +3.56% ROI (men) / +2.93% (women) on a betting
+strategy, 2012-2020.
+
+A special case of Kovalchik's multiplicative model, but with no tuning parameters
+to set — which is why they claim reproducibility over her framework.
+
+### Chan, *MSE-optimal K-factor of the Elo rating system for round-robin tournament* (JQAS 18:59-72, 2022) — [abstract](https://ideas.repec.org/a/bpj/jqsprt/v18y2022i1p59-72n3.html)
+
+Derives the K minimising mean squared error rather than picking it by heuristic.
+Finding: the optimal K depends strongly on **n** and on **the variance of the
+deviation between true rating and pre-tournament rating**.
+
+That is a theoretical justification for something this project already does
+empirically — per-debater K decay, where a novice with four rounds moves on a far
+larger K than a partner with eighty. Their deviation-variance term is exactly the
+quantity our K schedule is proxying with round count.
+
+### Hamilton, Kalenkova & Roughan, *The impact of intransitivity on the Elo rating system* ([PMC](https://pmc.ncbi.nlm.nih.gov/articles/PMC12742789/))
+
+First rigorous analysis of Elo under violated transitivity. Two results we should
+care about:
+
+1. **Ratings depend on the schedule, not just on skill.** When the advantage
+   matrix is not strongly-transitive, different *selection* matrices `Q` (who
+   plays whom) give different final ratings: "the long-term outcome of the
+   ratings system doesn't just depend on the skill of the players, it depends on
+   the probabilities with which players are selected to play one another."
+   This is a formal statement of the README's regional-linkage caveat, and it
+   gets sharper at national scale where the schedule is far from random.
+2. **A measurable intransitivity statistic**, `I(A)`, with values below 1
+   indicating predominantly transitive games and above 1 intransitive.
+
+This project already tested non-transitivity two ways — cyclic-triad rate against
+what transitive Elo itself predicts (16.99% observed vs 18.80% predicted, a 9.6%
+*deficit* of cycles), and mElo2k with 1/2/4 cyclic dimensions (no log-loss change,
+style vectors shrinking to magnitude 0.0016). `I(A)` would be a third and more
+principled measure, and unlike the other two it is a single comparable number.
+
+### Team skill aggregation
+
+*Evaluating Team Skill Aggregation in Online Competitive Games* was not
+retrievable (ResearchGate 403). The question it addresses — mean vs sum vs max vs
+min vs weighted aggregation of individual ratings into a team rating — is live
+here as `partner_alpha`, which weights the stronger partner and ships at 0.5 (the
+flat mean). Worth another attempt through a different host.
+
+---
+
+## Results
+
+Two of the four follow-ups have been run. Both are recorded here whatever they
+said, because a measurement that only gets written down when it agrees with you
+is not a measurement.
+
+### 1. Aldous's variance-stabilising update: tested, and it loses
+
+Implemented as `ratings.variance_stabilising_gain`, applied as a multiplier on
+the delta so K decay, panel weight, elim weight and the credit split are all
+untouched and the comparison isolates the update shape. Scored by
+forward-chaining out-of-sample log loss on each format's held-out era, every
+other parameter held at its fitted value.
+
+| format | conventional | variance-stabilised | difference |
+|---|---:|---:|---:|
+| parli | 0.64178 | 0.64245 | +0.00068 |
+| LD | 0.61621 | 0.62030 | +0.00410 |
+| PF | 0.62375 | 0.62614 | +0.00239 |
+| policy | 0.59741 | 0.60212 | +0.00471 |
+
+**Worse in all four, consistently.** For scale, the gap between the shipped
+simplified Elo and the elaborate version is 0.0106, so LD and policy give up
+roughly 40% of that by switching update shape.
+
+The direction is interpretable rather than mysterious. Holding the variance of
+the rating change constant means damping the update exactly where the result was
+most surprising - and in debate a surprise is disproportionately *information*,
+not noise, because the favourite is rarely a heavy favourite to begin with. The
+per-ballot entropy floor of ~0.554 nats says most rounds are close; there is no
+long tail of lopsided matchups whose variance needed stabilising.
+
+So the answer to Aldous's open question, on 1.8M debate rounds: the conventional
+logistic update is better, and the alternative is not worth its complexity here.
+The code stays, switched off behind `EloParams.variance_stabilised`, so the
+result can be re-run rather than taken on trust.
+
+### 2. I(A) intransitivity: computed, but it disagrees with the other two tests
+
+`tools/intransitivity.py`. Raw I(A) is uninterpretable on its own - a pair that
+met three times can only score 0, 1/3, 2/3 or 1, and that sampling noise lands
+in the residual where nothing distinguishes it from real cyclic structure. So
+each format is scored against its own null: fit the additive model, regenerate
+every pair's record from it with the same number of meetings, recompute.
+
+| format | I(A) | transitive null | pairs |
+|---|---:|---:|---:|
+| parli | 1.661 | 1.532 | 5,497 |
+| LD | 1.687 | 1.496 | 11,265 |
+| PF | 1.685 | 1.520 | 36,631 |
+| policy | 1.708 | 1.506 | 24,165 |
+
+Every format sits **above** its null - nominally "more intransitive than
+transitive play alone would produce". That contradicts both of this project's
+existing tests, which found the opposite: a 9.6% *deficit* of cyclic triads
+against what transitive Elo predicts, and mElo2k style vectors shrinking to
+magnitude 0.0016.
+
+**Do not read this as evidence that playstyles exist.** Two explanations are
+more likely than rock-paper-scissors, and neither is controlled for here:
+
+- **Time.** The pairwise matrix aggregates a pair's whole shared history into
+  one number. Debaters improve; two who met as novices and again as seniors
+  have a combined record that no *static* additive model can fit, and that
+  misfit is non-stationarity, not intransitivity. The triad and mElo tests do
+  not have this problem in the same form.
+- **The fit is crude.** `div` here is the mean over incident edges, which is the
+  true graph divergence only on a regular graph. The real interaction graph is
+  wildly irregular, so the additive approximation is worse on observed data than
+  on the simulated null, which inflates the gap by construction.
+
+The honest summary: I(A) as implemented is not yet a trustworthy third opinion,
+and the disagreement is most likely an artefact of the two issues above. Fixing
+it means solving the Laplacian system properly for the additive fit and
+restricting to pairs whose meetings fall inside one season. Until then the
+existing triad and mElo results stand and this one does not overturn them.
+
+### 3. Margin of victory: Kovalchik was right, and team size decides which form
+
+Kovalchik compares four MOV extensions and finds only the *joint additive* one
+keeps ratings unbiased with stable variance. This project already had a margin
+term, and it was the **linear** form: `target = (1-w)*actual + w*logistic(margin_z)`,
+which pays for the margin by discounting the ballot - at weight w the win/loss
+only counts (1-w). The joint additive form instead ADDS the margin residual to
+the update and leaves the ballot at full weight.
+
+| format | per side | no margin | linear blend | joint additive |
+|---|---:|---:|---:|---:|
+| parli | 2 | 0.64178 | 0.64201 | **0.64069** |
+| LD | **1** | 0.62653 | **0.61472** | 0.61823 |
+| PF | 2 | 0.62576 | 0.62324 | **0.62253** |
+| policy | 2 | 0.59815 | 0.59741 | **0.59683** |
+
+**Joint additive wins in all three 2v2 formats. Linear wins in LD, the only 1v1
+format.** That split is not noise, and it has a mechanism: speaker points are the
+only per-INDIVIDUAL signal in debate. In LD they attach directly to the one
+person being rated, so the margin is a clean measurement and the linear form -
+which weights it heavily, at the cost of the ballot - is exploiting real
+information. It is worth 0.0118 log loss there, more than the entire gap between
+this project's simplified and elaborate engines. In 2v2 the margin is a team
+aggregate shared between two debaters, so it is noisier, and the form that adds
+information without trading away the ballot is the better bet.
+
+Also worth noting: in parli the linear blend is WORSE than using no margin at
+all (0.64201 vs 0.64178), which is exactly the instability Kovalchik predicts
+for the non-joint-additive forms. `EloParams.margin_joint` selects the form.
+
+## What to do with this
+
+Ranked by expected value, all scored the same way everything else here is —
+forward-chaining out-of-sample log loss, with the elite-weighted arbiter as a
+second opinion:
+
+1. **Test Aldous's variance-stabilising update (9)** against the conventional
+   logistic update. Explicitly flagged as an open question in the literature,
+   cheap to implement, and we have more data than anyone who has asked it.
+2. **Compute `I(A)`** as a third non-transitivity measure, now across six formats
+   — it is a single number and would make the existing null result comparable
+   across formats rather than parli-only.
+3. **Revisit margin as joint-additive**, per Kovalchik, rather than the
+   multiplicative form — but expect the speaker-point noise floor to dominate.
+4. **Do not adopt** elim-loss scaling (NSD/DebateDrills) or an attendance
+   deflator (Debate Land) without measuring them. Both make the rating a function
+   of attainment rather than strength, which is the failure mode this project has
+   already measured once and rejected.

@@ -1,7 +1,8 @@
-# NPDL Parliamentary Debate Elo
+# High-School Debate Elo
 
-Elo (and Glicko-2) ratings for US high-school parliamentary debate, built from
-every NPDL-sanctioned tournament on [Tabroom](https://www.tabroom.com).
+Elo (and Glicko-2) ratings for US high-school debate, built from tournament
+results on [Tabroom](https://www.tabroom.com). Four formats are rated:
+**parliamentary**, **Lincoln-Douglas**, **public forum** and **policy**.
 
 Ratings are attached to **individual debaters**, not partnerships, and every
 hyperparameter is fitted against out-of-sample predictive accuracy rather than
@@ -10,18 +11,27 @@ picked by hand.
 ```bash
 pip install -r requirements.txt
 
-python -m npdl_elo build -v      # discover, download and ingest (slow, once)
+python -m npdl_elo -v build      # discover, download and ingest (slow, once)
 python -m npdl_elo tune          # fit the rating parameters to the data
 python -m npdl_elo rank          # the leaderboard
 python -m npdl_elo eval          # how accurate is it, really
+```
+
+Every command takes `--format {parli,ld,pf,policy}` and defaults to `parli`.
+The four are rated as four **independent pools** that are never merged or
+compared — see *Four formats* below for why, and for what that costs.
+
+```bash
+python -m npdl_elo --format ld rank      # the Lincoln-Douglas leaderboard
+python -m npdl_elo --format policy eval
 ```
 
 ---
 
 ## Where the data comes from
 
-**Which tournaments count.** The NPDL publishes its sanctioned-tournament
-calendar as a Google Sheet embedded on
+**Which tournaments count, in parli.** The NPDL publishes its
+sanctioned-tournament calendar as a Google Sheet embedded on
 [parliamentarydebate.org](https://www.parliamentarydebate.org/tournament-calendar).
 The workbook keeps **one tab per season**, so it is a multi-year record of what
 the NPDL actually recognised — not just this year's list. That is supplemented
@@ -30,6 +40,35 @@ with the Tabroom circuit calendars the NPDL rankings run off (circuits 179 and
 `past.mhtml?webname=` page lists every prior edition of the same tournament
 series. A candidate only survives if its data actually contains a
 parliamentary event with recorded ballots.
+
+**Which tournaments count, in the other three.** Nothing equivalent exists.
+There is no single body that sanctions LD, PF or policy the way the NPDL
+sanctions parli, so those formats have no published universe to inherit — which
+left only one honest answer: take all of them.
+
+**The sweep.** `python -m npdl_elo crawl` walks the entire Tabroom tournament-id
+space, 1 to 41,000, and downloads every dump. That is the only way to be
+*complete*: the calendar and circuit pages only ever show the current season,
+and `past.mhtml` only expands series something else already found, so both can
+widen a set but neither can define one. The sweep settles **32,745 tournaments
+and 8,263 dead ids**, and after it the cache *is* the universe — every format
+discovers by reading it, and back-expansion finds nothing new by construction.
+
+It is also by far the most expensive thing here, so it is built to be paid once:
+
+- **Misses are recorded, not just hits.** Roughly a fifth of the id space is
+  private, deleted, or belongs to another activity, and a miss writes no file.
+  Without `data/cache/misses.txt` every rerun would re-ask all 8,263 of them,
+  and the project's promise that a rebuild costs no additional requests would
+  quietly have become false. A *transport* failure is deliberately not recorded
+  — that would bake a network blip into the cache permanently — so those ids
+  stay unsettled and a later pass retries them.
+- **Writes are atomic.** Dumps land via a temporary file and a rename, so an
+  interrupted sweep can never leave a half-written tournament to be parsed later
+  as though it were whole.
+
+One dump carries every event at that tournament, so a single sweep serves all
+four formats; `crawl` is format-independent for exactly that reason.
 
 **The results themselves.** Tabroom has no documented public API, and it now
 puts entry lists and pairings behind a login *specifically because of scrapers*.
@@ -55,6 +94,155 @@ have ever competed in, so intersecting those sets collapses to one surname as
 soon as someone changes partners, and partners who never split are then resolved
 by elimination once either is known elsewhere. Debaters who cannot be
 disambiguated are shown as `Liu/Chen? #1234` rather than being silently guessed.
+
+**Lincoln-Douglas needs none of that**, and gets better names because of it. LD
+is debated one-on-one, so its entry label names a single person *in full* —
+`entry_name = "Cameron Sanders"`, not `"Sanders & Liu"`. There is nothing to
+disambiguate and no surname to reconstruct, so the label is taken at its word
+wherever exactly one competitor is linked to the entry. That path also picks up
+parli mavericks and the scattered one-person entries in PF and policy. The
+result is that **100% of LD debaters are named unambiguously**, against parli's
+long tail of `Liu/Chen?` pairs who never split.
+
+---
+
+## Four formats
+
+| format | tournaments | matches | debaters | unnamed | seasons | per side |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| parliamentary | 399 | 52,651 | 12,471 | 780 | 2017–2025 | 2 |
+| Lincoln-Douglas | 385 | 81,255 | 11,520 | **0** | 2012–2025 | 1 |
+| public forum | 404 | 81,359 | 24,700 | 2,463 | 2013–2025 | 2 |
+| policy | 270 | 27,122 | 8,166 | 564 | 2012–2025 | 2 |
+
+LD and PF each carry **more rated debates than parli does**, and all three of the
+new formats reach back further, because parli's back-expansion through
+`past.mhtml` pulled in older editions of tournaments that ran those formats too.
+
+**They are four pools, not one.** Ratings are never merged or compared across
+formats, and there is no cross-format leaderboard. The temptation is real —
+about 10% of debaters appear in two formats, which looks like enough to fit a
+conversion — but the crossover is small *and* selected: someone who debates both
+LD and PF is not a random LD debater. Fitting a bridge on them would measure
+who double-enters rather than who is better, and the README already records the
+same trap in another guise, where discounting by posterior width turned out to
+be discounting by attendance. Each format therefore gets its own database, its
+own tuned parameters, its own leaderboards and its own scale, and the number
+1750 means four different things.
+
+**The engine needed almost nothing.** The rating was already built around
+individuals rather than partnerships, so a one-person LD entry is not a special
+case: `team_strength` of one rating is that rating, and the partner mechanisms
+(`partner_alpha`, `mismatch_damp`, `partner_split`) are already no-ops at team
+size one. LD simply has no partnership layer — 0 partnerships, 0 inseparable
+pairs — rather than a disabled one. Speaker points needed nothing either: all
+four formats mark on a 30-point scale with a median of 28, and because
+normalisation z-scores *within each event*, policy's tighter spread (SD 0.97
+against parli's 1.21) is absorbed with no rescaling.
+
+**Sides are stored as `gov`/`opp` in every format.** That is parli's vocabulary,
+kept because roughly 35 scripts under `tools/` read those columns and they are
+the evidence behind findings this README cites. `gov` is side 1 throughout: Aff
+in LD and policy, Pro in PF. Each database records its own display labels in a
+`meta` table, and the exported bundle carries them under `format`, so nothing
+downstream has to hardcode the mapping.
+
+### The college circuits: classified, not rated
+
+APDA and NPDA are college parliamentary debate. Both are recognised by the
+classifier and neither is rated, and the split between those two facts is the
+point.
+
+**Why they are not rated: volume.** Tabroom holds 27 APDA tournaments (3,231
+matches) and 58 NPDA (4,112), against 1,560 for high-school parli. Below roughly
+a hundred tournaments a pool is too thin and too weakly connected for a rating
+to carry meaning. APDA's case is worse than the raw count suggests: the circuit
+runs [its own results system](https://results.apda.online) — ~1,099 tournaments
+back to 2004 — and tabs on mit-tab rather than Tabroom, so what is reachable
+here is a small *and non-random* slice rather than a small league. That system
+publishes tournament placings and speaker awards but **no round-by-round
+results**, so it cannot substitute: this project's unit of record is the match,
+and 1,099 tournaments of placings do not replace 27 of rounds.
+
+**Why they are still classified: it is what keeps college out of parli.** `npda`
+was a positive *parli* match from the first commit — NPDA is the National
+Parliamentary Debate *Association*, the college body, against NPDL the
+high-school league. Recognising it as its own circuit is what moves 1,790 college
+rounds at Rice, Western Washington and Mercer out of the high-school pool.
+Deleting these two entries to "drop" the formats would silently put them back,
+so they live on in `config.FORMATS` with `rated: False`. They can still be built
+and inspected through `--format`, which keeps the volume judgement above
+re-measurable rather than asserted; `config.RATED_FORMATS` is what ships.
+
+### What sweeping all of Tabroom drags in
+
+The id space is not a list of US high-school debate tournaments. It is every
+tournament Tabroom has ever hosted, and two populations in it have to be kept
+out rather than rated.
+
+**College debate, which shares this project's vocabulary.** NPDA is the National
+Parliamentary Debate *Association* — the college body — against NPDL, the
+high-school league. CEDA is college policy, NFA-LD college LD, IPDA and NPTE
+college too. An `npda` event has been a positive parli match since the first
+commit, and stayed harmless only because the NPDL calendar never pointed at a
+college tournament. Pointed at all of Tabroom it stops being harmless: those
+debaters would carry ratings on the same scale as high-schoolers they will never
+face. Rejection is judged on the **whole tournament**, not per event, because a
+college tournament gives itself away through its other events — a room running
+"Open" beside "CEDA Open" is college policy however it is labelled — and
+admitting half a college tournament is worse than admitting none.
+
+The obvious way to write that rule is wrong, and was written wrong first: a
+large share of the best high-school tournaments are *hosted at* universities and
+carry their names. Matching the bare word "college" threw out the Vassar College
+Invitational, the Harvard College Debating Union Season Opener and the Jean Ward
+Invitational at Lewis Clark College — all high-school tournaments already in the
+parli dataset. The rule now matches college *organisations* only, and is checked
+against the 399 known-good NPDL tournaments, where it rejects none.
+
+**Everything outside the US.** Tabroom hosts GB, CN, CA, IE, PH, MY, AU and NL
+tournaments whose circuits never meet the US ones, so their debaters are
+unrateable against the rest of the field. Filtered on the dump's own `country`.
+
+### Same name, never met — an inference that does not survive the scale
+
+`identity.merge_duplicate_accounts` fuses two ids carrying the same full name
+that never appeared at one tournament, reading them as one person who changed
+accounts or transferred schools. Inside a single regional league that is strong
+evidence: any two debaters plausibly *could* have met, so never meeting means
+something.
+
+Across all of Tabroom it means almost nothing. Two different students called
+Michael Chen in California and New York have never shared a tournament either,
+and never will. The rule now additionally requires the two ids to have competed
+in a **shared state**.
+
+That costs the genuine cross-country transfer, who stays split. It is the right
+way to be wrong: a false merge fuses two real careers and corrupts both ratings
+permanently, while a missed merge leaves two thin records that are each
+individually correct. It is the same asymmetry that already stops the code
+merging two debaters who once shared a tournament, and the same reasoning that
+left 119 same-name parli debaters unmerged on purpose. The count the guard
+blocks is logged on every build, so the evidence for keeping it is re-measured
+rather than asserted.
+
+### Two bugs this uncovered
+
+Both predate the multi-format work and both affected parli:
+
+- **Grade-prefixed event names were dropped entirely.** Some tournaments name an
+  event `"10Parliamentary Debate"`. The format patterns anchor on a word
+  boundary, and there is none between the `0` and the `P`, so the event matched
+  nothing and was silently discarded. Stripping the prefix recovers 9 parli
+  events, plus around 19 across the other three formats. No event that
+  previously classified as parli stopped doing so — the new classifier is a
+  strict superset, checked event-by-event across all 806 cached tournaments.
+- **A four-person entry crashed the rating engine.** Tabroom links debaters to
+  entries through their speaker-point rows, so a partnership that substituted a
+  member mid-tournament arrives as a three- or four-person entry. The hot loop
+  indexes a fixed-length table of all-ones credit vectors by team size, and that
+  table stopped at three — which was enough for parli, whose largest entry is
+  three, and raised `IndexError` on policy's six four-person entries.
 
 ---
 
@@ -353,26 +541,55 @@ buggy parser and −0.09 against the fixed one — it was compensating for bugs 
 
 ## Commands
 
+`--format {parli,ld,pf,policy}` goes before the command and applies to all of
+them, defaulting to `parli`. It redirects the database, the tuned parameters and
+the reports together, so a whole pipeline runs against one format:
+
+```bash
+for f in parli ld pf policy; do
+  python -m npdl_elo --format $f build
+  python -m npdl_elo --format $f tune
+  python -m npdl_elo --format $f publish
+done
+```
+
 | Command | What it does |
 | --- | --- |
-| `build` | Discover, download and ingest every NPDL tournament. `--no-expand` for the current season only, `--refresh` to bypass the cache. |
+| `crawl` | Sweep the whole Tabroom id space and download every tournament dump. Format-independent — one sweep serves all four. Resumable and idempotent: both hits and misses are cached, so a second run costs nothing. `--start/--stop` for a range. |
+| `build` | Discover and ingest one format from the cache. Parli defaults to the NPDL calendar as its universe; `--from-cache` gives it the whole sweep instead, and the other three always use the sweep. `--no-expand` skips back-expansion, which is redundant after a full sweep. |
 | `stats` | Dataset summary by season and division. |
-| `tune` | Random search over Elo hyperparameters against out-of-sample log loss; saves the winner to `data/elo_params.json`. |
+| `tune` | Random search over Elo hyperparameters against out-of-sample log loss; saves the winner to that format's `elo_params.json`. |
 | `eval` | Accuracy and calibration of the saved parameters on the held-out era, plus an Elo vs Glicko-2 comparison. |
 | `rank` | Debater leaderboard. `--season 2025`, `--division novice`, `--min-games N`. |
-| `teams` | Partnership leaderboard. |
+| `teams` | Partnership leaderboard. Empty for LD, which has no partnerships. |
 | `speaks` | Speaker-point dataset with tournament + judge normalisation, and a data-quality audit. |
 | `profile <name or id>` | One debater's record, partners and rating trajectory. |
 | `publish` | Clean the raw ingest and materialise every published table and view. |
+| `scope` | Restrict the data to the tournaments the NPDL rankings counted. **Parli only** — it is defined by the NPDL's own workbooks, and refuses any other format rather than matching nothing and deleting everything. |
 | `ask "<question>"` | Answer a question in English. Omit the question for a prompt. |
 
 ## Layout
 
+Parli keeps the original artefact paths — `data/npdl.sqlite`, `reports/`,
+`data/elo_params.json` — because the scripts under `tools/` hardcode them and
+are the evidence behind findings cited here. The other three sit beside it:
+
+```
+data/
+  cache/                 shared by all four; one dump holds every format
+  npdl.sqlite            parli
+  elo_params.json        parli
+  ld/ld.sqlite           ld/elo_params.json, ld/bundle.json, ...
+  pf/pf.sqlite           pf/...
+  policy/policy.sqlite   policy/...
+reports/                 parli;  reports/ld/, reports/pf/, reports/policy/
+```
+
 ```
 npdl_elo/
-  config.py     paths, endpoints, parli event classification
+  config.py     paths, endpoints, the format registry and event classification
   fetch.py      cached rate-limited HTTP
-  discover.py   which tournaments the NPDL recognises, all seasons
+  discover.py   which tournaments count: NPDL calendar (parli) or cache (rest)
   ingest.py     tournament JSON -> normalised matches
   identity.py   speaker id -> debater name
   speaks.py     speaker points: cleaning, tournament + judge normalisation
@@ -389,8 +606,9 @@ npdl_elo/
   conformal.py  calibrated lower bounds on peak skill
   report.py     leaderboards and profiles
   cli.py        command line interface
-tests/          268 tests over ingest, ratings, identity, speaks, metrics,
-                speaks leakage, search and the question parser
+tests/          318 tests over ingest, ratings, identity, speaks, metrics,
+                speaks leakage, search, the question parser, and format
+                classification / per-format isolation / one-person entries
 docs/HANDOFF.md orientation for a new contributor: what ships, what was
                 built and rejected, and which constants are load-bearing
 ```
@@ -449,9 +667,26 @@ Full working: `reports/ablation.json`, `simple_elo.json`, `rank_bakeoff.json`,
 
 ## Caveats
 
-- Coverage is only as good as the NPDL's own calendar. Sanctioned tournaments
-  whose calendar row has no Tabroom link cannot be resolved automatically and
-  are skipped; they are listed in `data/tournaments.json` by absence.
+- **In parli**, coverage is only as good as the NPDL's own calendar. Sanctioned
+  tournaments whose calendar row has no Tabroom link cannot be resolved
+  automatically and are skipped; they are listed in `data/tournaments.json` by
+  absence.
+- **In LD, PF and policy, coverage is everything Tabroom will serve — which is
+  not the same as everything that happened.** The sweep settles the entire id
+  space, so the selection bias that came from inheriting parli's tournament list
+  is gone. What remains is Tabroom's own coverage: a tournament that never used
+  Tabroom, or ran on it privately, is invisible here and there is no public
+  signal that it existed. That bites hardest in the earliest seasons and in
+  regions that adopted Tabroom late, so a debater's record is only as complete
+  as their circuit's tooling was at the time.
+- **These four pools are not one league.** Parli's ratings describe a league
+  whose members mostly play each other. LD, PF and policy at national scale are
+  thousands of tournaments across every state, and a rating is only as
+  meaningful as the field it was earned against — two debaters on opposite sides
+  of the country connected through a long chain of intermediaries are placed far
+  more loosely than their numbers suggest. The per-region uncertainty measured
+  for parli in `reports/linkage.json` has not been re-measured at this scale and
+  should be assumed larger.
 - Tabroom person ids are assumed stable. A debater with two Tabroom accounts
   appears as two people; there is no reliable public signal to merge them.
 - Ratings across divisions are comparable only to the extent that novice and

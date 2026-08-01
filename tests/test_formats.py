@@ -1,0 +1,646 @@
+"""Format classification, per-format isolation, and the one-person entry path.
+
+The four formats are rated as four independent pools. Two things therefore have
+to hold and are tested here: an event lands in exactly one format (or none), and
+one format's artefacts never resolve onto another's.
+"""
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from npdl_elo import config, db, discover, identity
+from npdl_elo.config import classify_event, classify_format, formats_named
+
+
+@pytest.fixture(autouse=True)
+def restore_format():
+    """No test may leak the active format into the next one."""
+    before = config.FORMAT
+    yield
+    config.set_format(before)
+
+
+# --- which format is this event? ---------------------------------------------
+
+@pytest.mark.parametrize("name,abbr,expected", [
+    # The plain cases, one per format.
+    ("Open Parli", "PAR", "parli"),
+    ("Varsity Lincoln Douglas", "VLD", "ld"),
+    ("Public Forum", "PF", "pf"),
+    ("Open Policy", "CX", "policy"),
+    # Naming drift across years and tournaments.
+    ("Parliamentary Debate", "PARLI", "parli"),
+    # NPDA is the college association, NPDL the high-school league. Matching
+    # NPDA as parli put 1,790 college rounds in the high-school pool.
+    ("NPDA Parli", "NPDA", "npda"),
+    ("Open NPDA", "NPDA", "npda"),
+    ("Varsity NPDA/NPTE", "NPTE", "npda"),
+    ("APDA", "APDA", "apda"),
+    ("NPDL Nationals", "NPDL", "parli"),
+    ("Novice LD", "NLD", "ld"),
+    ("Lincoln-Douglas Debate", "LD", "ld"),
+    ("PUFO", "PUFO", "pf"),
+    ("Oregon Style CX (Policy) Debate", "CX", "policy"),
+    ("Cross-Examination Debate", "CEDA", "policy"),
+    # The abbreviation carries it when the name says nothing.
+    ("Championship Division", "OPF", "pf"),
+    ("Senior Division", "VCX", "policy"),
+])
+def test_format_is_identified(name, abbr, expected):
+    assert classify_format(name, abbr, "debate") == expected
+
+
+@pytest.mark.parametrize("name,abbr,expected", [
+    ("10Parliamentary Debate", "10PARL", "parli"),
+    ("11Lincoln Douglas Debate", "11LDV", "ld"),
+    ("10Public Forum", "10PF", "pf"),
+    ("11Policy", "11CX", "policy"),
+])
+def test_grade_prefixed_names_are_read(name, abbr, expected):
+    """Some tournaments glue the grade onto the event name.
+
+    "10Parliamentary Debate" has no word boundary between the 0 and the P, so
+    the format patterns had nothing to anchor on and the event classified as
+    nothing at all. This lost real parli events long before the other three
+    formats existed.
+    """
+    assert classify_format(name, abbr, "debate") == expected
+
+
+@pytest.mark.parametrize("name,abbr", [
+    ("Big Questions", "BQ"),
+    ("Presiding Officer", "PO"),
+    ("SPAR", "SPAR"),
+    ("Varsity Extemp Debate", "VEXTD"),
+    ("Student Congress", "CONG"),
+])
+def test_debate_adjacent_events_are_not_a_format(name, abbr):
+    assert classify_format(name, abbr, "debate") is None
+
+
+def test_speech_events_are_never_classified():
+    assert classify_format("Original Oratory", "OO", "speech") is None
+    # Even a name that would otherwise match, if it is not typed as debate.
+    assert classify_format("Public Forum", "PF", "speech") is None
+
+
+def test_an_unlabelled_event_belongs_to_no_format_on_its_own():
+    """"Open" alone is ambiguous - only the tournament can speak for it."""
+    assert classify_format("Open", None, "debate") is None
+    assert classify_format("Novice", "NOV", "debate") is None
+
+
+def test_classify_event_filters_to_the_asked_format():
+    assert classify_event("Open Parli", "PAR", "debate", "parli") == "open"
+    assert classify_event("Open Parli", "PAR", "debate", "ld") is None
+    assert classify_event("Novice LD", "NLD", "debate", "ld") == "novice"
+
+
+def test_division_is_read_independently_of_format():
+    assert classify_event("Novice Public Forum", "NPF", "debate", "pf") == "novice"
+    assert classify_event("JV Policy", "JVCX", "debate", "policy") == "jv"
+    assert classify_event("Middle School Parli", "MSPAR", "debate", "parli") == "middle"
+    # Unmarked divisions default to open rather than being dropped.
+    assert classify_event("Lincoln Douglas", "LD", "debate", "ld") == "open"
+
+
+# --- the tournament-context fallback -----------------------------------------
+
+def test_formats_named_reads_a_tournament_title():
+    assert formats_named("Berkeley Parli Invitational") == {"parli"}
+    assert formats_named("CFL Parli and PF Championship") == {"parli", "pf"}
+    assert formats_named("Some Invitational") == set()
+
+
+def _dump(tourn_name, events):
+    return {
+        "id": 1, "name": tourn_name, "webname": "t", "start": "2024-10-01",
+        "categories": [{"name": "cat", "events": [
+            dict(e, rounds=[{"id": 1, "sections": [{"id": 1}]}]) for e in events
+        ]}],
+    }
+
+
+def test_single_format_tournament_claims_its_unlabelled_events():
+    """A parli-only tournament may name an event just "Round Robin"."""
+    dump = _dump("NPDL Nationals and Round Robin", [
+        {"id": 10, "name": "Open Parli", "abbr": "PAR", "type": "debate"},
+        {"id": 11, "name": "Round Robin", "abbr": "RR", "type": "debate"},
+    ])
+    ok, events = discover._tournament_events(dump, "parli")
+    assert ok
+    assert {e["event_id"] for e in events} == {10, 11}
+
+
+def test_a_two_format_tournament_claims_nothing_unlabelled():
+    """"CFL Parli and PF" calls its public forum events "PUFO".
+
+    No format pattern catches that, so an unlabelled event at a tournament
+    advertising two formats must not be swept into either of them.
+    """
+    dump = _dump("CFL Parli and PF Championship", [
+        {"id": 10, "name": "Open Parli", "abbr": "PAR", "type": "debate"},
+        {"id": 11, "name": "Championship", "abbr": "CHAMP", "type": "debate"},
+    ])
+    ok, events = discover._tournament_events(dump, "parli")
+    assert ok
+    assert {e["event_id"] for e in events} == {10}
+
+
+def test_the_fallback_never_takes_another_formats_event():
+    dump = _dump("Berkeley Parli Invitational", [
+        {"id": 10, "name": "Open Parli", "abbr": "PAR", "type": "debate"},
+        {"id": 11, "name": "Varsity LD", "abbr": "VLD", "type": "debate"},
+    ])
+    ok, events = discover._tournament_events(dump, "parli")
+    assert {e["event_id"] for e in events} == {10}
+
+
+def test_the_fallback_never_takes_a_non_format():
+    dump = _dump("Berkeley Parli Invitational", [
+        {"id": 10, "name": "Open Parli", "abbr": "PAR", "type": "debate"},
+        {"id": 11, "name": "Big Questions", "abbr": "BQ", "type": "debate"},
+    ])
+    ok, events = discover._tournament_events(dump, "parli")
+    assert {e["event_id"] for e in events} == {10}
+
+
+def test_one_dump_yields_different_events_per_format():
+    dump = _dump("Some Invitational", [
+        {"id": 10, "name": "Open Parli", "abbr": "PAR", "type": "debate"},
+        {"id": 11, "name": "Varsity LD", "abbr": "VLD", "type": "debate"},
+        {"id": 12, "name": "Public Forum", "abbr": "PF", "type": "debate"},
+    ])
+    got = {}
+    for fmt in ("parli", "ld", "pf", "policy"):
+        ok, events = discover._tournament_events(dump, fmt)
+        got[fmt] = {e["event_id"] for e in events}
+    assert got == {"parli": {10}, "ld": {11}, "pf": {12}, "policy": set()}
+
+
+# --- college circuits are their own pools ------------------------------------
+
+def test_college_parli_never_lands_in_the_high_school_pool():
+    """The bug this format split exists to fix.
+
+    A college NPDA tournament classified as high-school parli, putting college
+    debaters on the same rating scale as high-schoolers they will never face.
+    """
+    dump = _dump("Rice University Classic", [
+        {"id": 10, "name": "NPDA", "abbr": "NPDA", "type": "debate"},
+    ])
+    ok, events = discover._tournament_events(dump, "parli")
+    assert not ok and events == []
+    ok, events = discover._tournament_events(dump, "npda")
+    assert ok and {e["event_id"] for e in events} == {10}
+
+
+def test_an_apda_tournament_claims_its_plainly_named_event():
+    """APDA names its event "Parliamentary Debate"; only the category says APDA."""
+    dump = {
+        "id": 1, "name": "Northeastern University ProAms", "webname": "neu",
+        "start": "2024-10-01",
+        "categories": [{"name": "APDA", "events": [
+            {"id": 10, "name": "Parliamentary Debate", "abbr": "PARLI",
+             "type": "debate", "rounds": [{"id": 1, "sections": [{"id": 1}]}]},
+        ]}],
+    }
+    ok, events = discover._tournament_events(dump, "apda")
+    assert ok and {e["event_id"] for e in events} == {10}
+    # ...and high-school parli must not also claim it.
+    assert discover._tournament_events(dump, "parli") == (False, [])
+
+
+def test_college_formats_accept_college_tournaments():
+    """What protects the high-school pool here is classification, not scope.
+
+    `in_scope` only rejects tournaments that *announce* they are college
+    ("CEDA Nats"); a bare "Mahaffey NPDA" does not. The event still cannot reach
+    parli, because it classifies as npda and the parli fallback needs the
+    tournament to name parli unambiguously - which it does not.
+    """
+    dump = _dump("Mahaffey NPDA", [
+        {"id": 10, "name": "NPDA", "abbr": "NPDA", "type": "debate"}])
+    assert discover.in_scope(dump, "npda")
+    assert discover._tournament_events(dump, "npda")[0]
+    assert discover._tournament_events(dump, "parli") == (False, [])
+
+
+def test_foreign_tournaments_are_out_of_scope_for_every_format():
+    dump = _dump("Oxford IV", [
+        {"id": 10, "name": "Parliamentary Debate", "abbr": "PARLI", "type": "debate"}])
+    dump["country"] = "GB"
+    for fmt in sorted(config.FORMATS):
+        assert not discover.in_scope(dump, fmt), fmt
+
+
+def test_the_college_circuits_are_classified_but_not_rated():
+    """Dropping them as formats would silently undo the parli fix.
+
+    They are below the volume threshold to rate, but the classifier still has
+    to recognise them - otherwise `npda` reverts to matching parli and college
+    rounds land back in the high-school pool.
+    """
+    assert set(config.RATED_FORMATS) == {"parli", "ld", "pf", "policy"}
+    for fmt in ("apda", "npda"):
+        assert fmt in config.FORMATS
+        assert config.FORMATS[fmt]["rated"] is False
+    assert classify_format("NPDA", "NPDA", "debate") == "npda"
+    assert classify_format("APDA", "APDA", "debate") == "apda"
+
+
+# --- per-format isolation ----------------------------------------------------
+
+def test_parli_keeps_the_original_paths():
+    """tools/ hardcodes data/npdl.sqlite and reports/, and must keep resolving."""
+    config.set_format("parli")
+    assert config.db_path().name == "npdl.sqlite"
+    assert config.db_path().parent == config.DATA
+    assert config.reports_dir() == config.REPORTS
+    assert config.data_file("elo_params.json").parent == config.DATA
+
+
+@pytest.mark.parametrize("fmt", ["ld", "pf", "policy", "apda", "npda"])
+def test_other_formats_get_their_own_paths(fmt):
+    config.set_format(fmt)
+    assert config.db_path() != config.DATA / "npdl.sqlite"
+    assert fmt in str(config.db_path())
+    assert config.reports_dir() != config.REPORTS
+    assert config.data_file("elo_params.json") != config.DATA / "elo_params.json"
+
+
+def test_the_cache_is_shared_across_formats():
+    """One dump holds every format, so it is fetched once, not four times."""
+    paths = set()
+    for fmt in sorted(config.FORMATS):
+        config.set_format(fmt)
+        paths.add(config.CACHE)
+    assert len(paths) == 1
+
+
+def test_setting_an_unknown_format_is_refused():
+    with pytest.raises(ValueError):
+        config.set_format("worlds")
+
+
+# --- the database describes itself -------------------------------------------
+
+@pytest.mark.parametrize("fmt,size,side1", [
+    ("parli", "2", "Government"),
+    ("ld", "1", "Affirmative"),
+    ("pf", "2", "Pro"),
+    ("policy", "2", "Affirmative"),
+])
+def test_database_records_its_own_format(tmp_path, fmt, size, side1):
+    conn = db.init(tmp_path / f"{fmt}.sqlite", fmt=fmt)
+    assert db.get_meta(conn, "format") == fmt
+    assert db.get_meta(conn, "team_size") == size
+    assert db.get_meta(conn, "side1") == side1
+    conn.close()
+
+
+def test_reset_restamps_the_format(tmp_path):
+    path = tmp_path / "x.sqlite"
+    db.init(path, fmt="parli").close()
+    conn = db.reset(path, fmt="ld")
+    assert db.get_meta(conn, "format") == "ld"
+    conn.close()
+
+
+# --- migrating the pre-multi-format database ---------------------------------
+
+def _legacy_db(path):
+    """A database in the shape parli used before formats existed."""
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE events (
+            event_id INTEGER PRIMARY KEY, tourn_id INTEGER, name TEXT,
+            abbr TEXT, category TEXT, division TEXT);
+        CREATE TABLE judge_activity (
+            judge_id INTEGER, tourn_id INTEGER, date TEXT, ballots INTEGER,
+            parli INTEGER, PRIMARY KEY (judge_id, tourn_id));
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO events VALUES (10,1,'Open Parli','PAR','cat','open');
+        INSERT INTO judge_activity VALUES (900,1,'2024-10-01',12,7);
+    """)
+    conn.commit()
+    return conn
+
+
+def test_migration_renames_the_parli_column(tmp_path):
+    conn = _legacy_db(tmp_path / "old.sqlite")
+    applied = db.migrate(conn)
+    assert any("in_format" in a for a in applied)
+    assert db._columns(conn, "judge_activity") >= {"ballots", "in_format"}
+    row = conn.execute("SELECT in_format FROM judge_activity").fetchone()
+    assert row["in_format"] == 7
+    conn.close()
+
+
+def test_migration_backfills_the_format_column(tmp_path):
+    """Rows written before the column existed can only have been parli."""
+    conn = _legacy_db(tmp_path / "old.sqlite")
+    db.migrate(conn)
+    assert conn.execute("SELECT format FROM events").fetchone()[0] == "parli"
+    conn.close()
+
+
+def test_migration_is_idempotent(tmp_path):
+    conn = _legacy_db(tmp_path / "old.sqlite")
+    db.migrate(conn)
+    assert db.migrate(conn) == []
+    conn.close()
+
+
+# --- one-person entries ------------------------------------------------------
+
+def _solo_conn(tmp_path, label, code):
+    conn = db.init(tmp_path / "ld.sqlite", fmt="ld")
+    conn.execute("INSERT INTO tournaments VALUES (1,'T','t','2024-10-01',2024,'C','OR','x')")
+    conn.execute("INSERT INTO events VALUES (10,1,'Varsity LD','VLD','cat','open','ld')")
+    conn.execute("INSERT INTO entries VALUES (5,1,10,?,?,'Oregon City')", (code, label))
+    conn.execute("INSERT INTO debaters (person_id) VALUES (77)")
+    conn.execute("INSERT INTO entry_debaters VALUES (5,77)")
+    conn.commit()
+    return conn
+
+
+def test_a_solo_entry_gives_the_debater_their_full_name(tmp_path):
+    """LD labels name one person in full, which beats inferring a surname."""
+    conn = _solo_conn(tmp_path, "Cameron Sanders", "OreCit CS")
+    identity.resolve_all(conn)
+    row = conn.execute("SELECT * FROM debaters WHERE person_id=77").fetchone()
+    assert "Cameron Sanders" in row["display_name"]
+    assert row["last_name"] == "Sanders"
+    conn.close()
+
+
+def test_a_surname_only_solo_label_still_works(tmp_path):
+    conn = _solo_conn(tmp_path, "Sanders", "OreCit S")
+    identity.resolve_all(conn)
+    row = conn.execute("SELECT * FROM debaters WHERE person_id=77").fetchone()
+    assert row["last_name"] == "Sanders"
+    conn.close()
+
+
+# --- same-name merging across regions ----------------------------------------
+
+def _two_same_name_debaters(tmp_path, state_a, state_b):
+    """Two ids, same full name, different schools, never at one tournament."""
+    conn = db.init(tmp_path / "x.sqlite", fmt="pf")
+    for tid, state, start in ((1, state_a, "2022-10-01"), (2, state_b, "2023-10-01")):
+        conn.execute("INSERT INTO tournaments VALUES (?,?,?,?,?,?,?,?)",
+                     (tid, f"T{tid}", f"t{tid}", start, 2022, "C", state, "x"))
+        conn.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?)",
+                     (tid * 10, tid, "Public Forum", "PF", "cat", "open", "pf"))
+    for pid, tid, school, seen in ((77, 1, "Alpha", "2022-10-01"),
+                                   (78, 2, "Beta", "2023-10-01")):
+        conn.execute("INSERT INTO entries VALUES (?,?,?,?,?,?)",
+                     (pid, tid, tid * 10, f"{school} MC", "Chen & Other", school))
+        conn.execute("INSERT INTO debaters (person_id, display_name, last_name,"
+                     " school, first_seen, last_seen) VALUES (?,?,?,?,?,?)",
+                     (pid, "Michael Chen", "Chen", school, seen, seen))
+        conn.execute("INSERT INTO entry_debaters VALUES (?,?)", (pid, pid))
+        conn.execute("INSERT INTO students VALUES (?,?,?,?)",
+                     (pid, "Michael", "Chen", pid))
+    conn.commit()
+    return conn
+
+
+def test_same_name_in_one_state_still_merges(tmp_path):
+    conn = _two_same_name_debaters(tmp_path, "CA", "CA")
+    merges = identity.merge_duplicate_accounts(conn)
+    assert merges, "a within-region transfer should still fuse"
+    conn.close()
+
+
+def test_same_name_in_different_states_is_left_alone(tmp_path):
+    """Across all of Tabroom, "same name, never met" stops being evidence.
+
+    Two different students called Michael Chen in California and New York have
+    never shared a tournament either. A false merge fuses two real careers and
+    corrupts both ratings; a missed merge leaves two individually-correct
+    records, so the rule errs toward leaving them split.
+    """
+    conn = _two_same_name_debaters(tmp_path, "CA", "NY")
+    assert identity.merge_duplicate_accounts(conn) == []
+    conn.close()
+
+
+def test_the_state_guard_can_be_switched_off(tmp_path):
+    conn = _two_same_name_debaters(tmp_path, "CA", "NY")
+    assert identity.merge_duplicate_accounts(conn, require_shared_state=False)
+    conn.close()
+
+
+def test_a_two_person_label_is_not_read_as_one_persons_name(tmp_path):
+    """"Grewe & Shepsis" names a partnership; neither debater is called that."""
+    conn = db.init(tmp_path / "pf.sqlite", fmt="pf")
+    conn.execute("INSERT INTO tournaments VALUES (1,'T','t','2024-10-01',2024,'C','OR','x')")
+    conn.execute("INSERT INTO events VALUES (10,1,'Public Forum','PF','cat','open','pf')")
+    conn.execute("INSERT INTO entries VALUES (5,1,10,'Lincol GS','Grewe & Shepsis','Lincoln')")
+    for pid in (77, 78):
+        conn.execute("INSERT INTO debaters (person_id) VALUES (?)", (pid,))
+        conn.execute("INSERT INTO entry_debaters VALUES (5,?)", (pid,))
+    conn.commit()
+    identity.resolve_all(conn)
+    names = {r["display_name"] for r in conn.execute("SELECT display_name FROM debaters")}
+    assert not any("Grewe & Shepsis" in n for n in names)
+    conn.close()
+
+
+def test_a_reused_tabroom_id_is_split_into_two_careers(tmp_path):
+    """One id, two careers, nine seasons apart - so two people.
+
+    Tabroom `speaker` ids are reused. The LD all-time number one was a national
+    circuit debater at Marlborough from 2013 to 2017 and then a single 2025
+    entry at an elementary/middle school tournament. Nothing merged them; the id
+    arrived carrying both, so the fix is to split rather than to refuse to join.
+    """
+    conn = db.init(tmp_path / "s.sqlite", fmt="ld")
+    conn.execute("INSERT INTO debaters (person_id, display_name, last_name, school)"
+                 " VALUES (77,'Grace Kim','Kim','Sch')")
+    for tid, season, start in ((1, 2013, "2013-10-01"), (2, 2014, "2014-10-01"),
+                               (3, 2025, "2025-10-01")):
+        conn.execute("INSERT INTO tournaments VALUES (?,?,?,?,?,?,?,?)",
+                     (tid, f"T{tid}", f"t{tid}", start, season, "C", "CA", "x"))
+        conn.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?)",
+                     (tid * 10, tid, "Varsity LD", "VLD", "cat", "open", "ld"))
+        conn.execute("INSERT INTO entries VALUES (?,?,?,?,?,?)",
+                     (tid, tid, tid * 10, "Sch GK", "Grace Kim", "Sch"))
+        conn.execute("INSERT INTO entry_debaters VALUES (?,?)", (tid, 77))
+    conn.commit()
+
+    assert identity.split_discontinuous_careers(conn) == 1
+    owners = {r[0] for r in conn.execute("SELECT person_id FROM entry_debaters")}
+    assert len(owners) == 2, "the nine-season gap should have become two people"
+    # The earliest run keeps the original id.
+    early = conn.execute(
+        "SELECT person_id FROM entry_debaters WHERE entry_id=1").fetchone()[0]
+    assert early == 77
+    conn.close()
+
+
+def test_a_normal_career_is_not_split(tmp_path):
+    """Four consecutive seasons is an ordinary high-school career."""
+    conn = db.init(tmp_path / "n.sqlite", fmt="ld")
+    conn.execute("INSERT INTO debaters (person_id, display_name) VALUES (88,'A B')")
+    for i, season in enumerate((2021, 2022, 2023, 2024), start=1):
+        conn.execute("INSERT INTO tournaments VALUES (?,?,?,?,?,?,?,?)",
+                     (i, f"T{i}", f"t{i}", f"{season}-10-01", season, "C", "CA", "x"))
+        conn.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?)",
+                     (i * 10, i, "Varsity LD", "VLD", "cat", "open", "ld"))
+        conn.execute("INSERT INTO entries VALUES (?,?,?,?,?,?)",
+                     (i, i, i * 10, "Sch AB", "A B", "Sch"))
+        conn.execute("INSERT INTO entry_debaters VALUES (?,?)", (i, 88))
+    conn.commit()
+    assert identity.split_discontinuous_careers(conn) == 0
+    conn.close()
+
+
+def test_placeholder_competitors_are_unlinked(tmp_path):
+    """A tab room's test entry debates real rounds and reaches the leaderboard.
+
+    Two unnamed placeholder entries sat 2nd and 3rd all-time in public forum at
+    29-0, because JUNK_NAME_RE screened tournament names and nothing screened
+    the competitor's own.
+    """
+    from npdl_elo import publish
+    conn = db.init(tmp_path / "j.sqlite", fmt="pf")
+    conn.execute("INSERT INTO tournaments VALUES (1,'T','t','2024-10-01',2024,'C','CA','x')")
+    conn.execute("INSERT INTO events VALUES (10,1,'Public Forum','PF','cat','open','pf')")
+    for pid, nm in ((1, "Real Person"), (2, "Fake Name"), (3, "TBD"),
+                    (4, "Test 140"), (5, "Maverick Placeholder")):
+        conn.execute("INSERT INTO debaters (person_id, display_name) VALUES (?,?)",
+                     (pid, nm))
+        conn.execute("INSERT INTO entries VALUES (?,1,10,?,?,'Sch')",
+                     (pid, f"Sch {pid}", nm))
+        conn.execute("INSERT INTO entry_debaters VALUES (?,?)", (pid, pid))
+    # A contested match, so the tournament is not removed as empty - clean()
+    # does several things and this test is only about the placeholder screen.
+    conn.execute("INSERT INTO rounds VALUES (100,10,1,'1','prelim','2024-10-01',1,0)")
+    conn.execute(
+        "INSERT INTO matches (match_id, round_id, event_id, tourn_id, section_id,"
+        " gov_entry, opp_entry, gov_ballots, opp_ballots, n_ballots, gov_score,"
+        " sort_key) VALUES (1,100,10,1,1,1,2,1,0,1,1.0,'k1')")
+    conn.commit()
+    stats = publish.clean(conn)
+    assert stats["placeholder_competitors_removed"] == 4
+    left = {r[0] for r in conn.execute("SELECT person_id FROM entry_debaters")}
+    assert left == {1}, "only the real competitor should keep their entry link"
+    conn.close()
+
+
+@pytest.mark.parametrize("name", [
+    "Na Kim",           # Na is a common Korean and Vietnamese name
+    "Nathan Test", "Tester Wang", "Testa Rossi", "Nadia Ali",
+    "Nancy Null", "Tba Nguyen", "Null Sethi", "None Wang",
+])
+def test_real_names_are_never_treated_as_placeholders(name):
+    """The screen must key on the WHOLE name, not a leading token.
+
+    An earlier version matched a leading token and caught "Na Kim", which would
+    have deleted real debaters. A name that merely begins with a placeholder
+    syllable is still a name.
+    """
+    from npdl_elo.publish import JUNK_DEBATER_RE
+    assert not JUNK_DEBATER_RE.search(name), f"{name} is a real name"
+
+
+@pytest.mark.parametrize("name", [
+    "Fake Name", "TBD", "tbd", "N/A", "Test 140", "Hi Test", "Testing",
+    "Placeholder", "Maverick Placeholder", "Debater 12",
+])
+def test_placeholders_are_caught(name):
+    from npdl_elo.publish import JUNK_DEBATER_RE
+    assert JUNK_DEBATER_RE.search(name), f"{name} is a placeholder"
+
+
+# --- Placeholder schools and synthetic brackets -----------------------------
+#
+# A rule that deletes whole TOURNAMENTS is the most destructive thing in the
+# cleaning pass, so its boundary is pinned here. The first version measured the
+# placeholder share over the ENTRY CODE and condemned the California Middle
+# School State Championship, a real tournament with 175 real matches whose entry
+# codes happen to be anonymised. Measuring over the roster-resolved school
+# clears it and still catches the NSDA's shipped tab-training data.
+
+@pytest.mark.parametrize("school", [
+    "School 4", "School 28", "school 6", "Team B", "TEAM A", "Club 12",
+    "Chapter 3", " School A ",
+])
+def test_placeholder_school_matches(school):
+    from npdl_elo.publish import PLACEHOLDER_SCHOOL_RE
+    assert PLACEHOLDER_SCHOOL_RE.search(school), f"{school!r} is a placeholder"
+
+
+@pytest.mark.parametrize("school", [
+    # Real schools that a loose pattern would swallow.
+    "Young Genius", "BASIS Independent", "Brooks", "Team Excellence Academy",
+    "School of the Arts", "Schoolcraft", "Chapter Hill", "Club de Debate",
+    "The Latin School", "Teamwork Charter", "School for Advanced Studies",
+])
+def test_real_school_not_placeholder(school):
+    from npdl_elo.publish import PLACEHOLDER_SCHOOL_RE
+    assert not PLACEHOLDER_SCHOOL_RE.search(school), f"{school!r} is a real school"
+
+
+def _synthetic_ids(rows, min_named=4, share=0.6):
+    """Mirror of the selection in publish, over (tourn_id, resolved_school)."""
+    agg = {}
+    for tid, school in rows:
+        if school is None:
+            continue
+        rec = agg.setdefault(tid, [0, 0])
+        rec[1] += 1
+        from npdl_elo.publish import PLACEHOLDER_SCHOOL_RE
+        if PLACEHOLDER_SCHOOL_RE.search(school):
+            rec[0] += 1
+    return {t for t, (ph, n) in agg.items() if n >= min_named and ph / n > share}
+
+
+def test_real_tournament_with_anonymised_entry_codes_survives():
+    """California Middle School: real roster schools, so it must be kept."""
+    rows = [(1, s) for s in
+            ["Young Genius", "BASIS Independent", "Brooks", "Young Genius",
+             "BASIS Independent Silicon Valley", "Brooks"]]
+    assert _synthetic_ids(rows) == set()
+
+
+def test_nsda_training_bracket_is_removed():
+    """The shipped demo roster resolves to School 1..School 7 and must go."""
+    rows = [(2, f"School {i}") for i in range(1, 8)] + [(2, "Golden State")]
+    assert _synthetic_ids(rows) == {2}
+
+
+def test_small_tournament_not_condemned_by_one_label():
+    """Three named entries is too little evidence to delete a whole bracket."""
+    assert _synthetic_ids([(3, "School 1"), (3, "School 2"), (3, "Regis")]) == set()
+
+
+def test_mixed_bracket_below_threshold_survives():
+    """A real tournament carrying a minority of placeholder labels is kept."""
+    rows = [(4, "School 1"), (4, "School 2"), (4, "Stuyvesant"),
+            (4, "Brearley"), (4, "Dalton"), (4, "Regis")]
+    assert _synthetic_ids(rows) == set()
+
+
+@pytest.mark.parametrize("name", [
+    "Staff 1", "Staff 2", "staff 10", "Coach 3", "Judge 7", "Demo 2", "Sample 1",
+])
+def test_tab_room_staff_is_junk(name):
+    """"Staff 1" went 29-0 and held rank 1 of the PF all-time list."""
+    from npdl_elo.publish import JUNK_DEBATER_RE
+    assert JUNK_DEBATER_RE.search(name), f"{name} is a tab room placeholder"
+
+
+@pytest.mark.parametrize("name", [
+    "John Staff", "Staff Sergeant Wilson", "Amy Coach", "Judge Judy",
+    "Staffan Olsson", "Demonte Wilson", "Samples Lee", "Staff", "Coach",
+])
+def test_real_names_containing_staff_survive(name):
+    from npdl_elo.publish import JUNK_DEBATER_RE
+    assert not JUNK_DEBATER_RE.search(name), f"{name} is a real name"

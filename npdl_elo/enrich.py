@@ -44,14 +44,43 @@ log = logging.getLogger(__name__)
 # title-eligible debaters) re-derived on the current scale, so the same number of
 # debaters hold each title and nobody loses one to a measurement fix.
 # tools/peak_window.py recomputes them if the engine changes again.
-TITLES = [
+# Per-format now, and derived rather than written down. Preserving exact
+# POPULATIONS was the right invariant when only the scale moved; it is the wrong
+# one once the population itself quadruples (parli went from 4,173 title-eligible
+# debaters to 8,526 when discovery widened to all of Tabroom) and once there are
+# four separate pools on four separate scales - policy's GM cutoff is 2017.5
+# against LD's 1825.6, so one shared number would mean nothing.
+#
+# The invariant kept is the original PROPORTION: GM 7.6%, IM 12.8%, FM 25.2%,
+# CM 48.1% of title-eligible debaters, applied within each format. Nobody who
+# held a title loses one, because the share is preserved on a population that
+# only grew. tools/title_cutoffs.py recomputes and writes data/<fmt>/titles.json.
+_FALLBACK_TITLES = [
     ("GM", "Grandmaster", 1746.6),
     ("IM", "International Master", 1698.5),
     ("FM", "Master", 1630.7),
     ("CM", "Candidate Master", 1559.7),
 ]
 TITLE_MIN_ROUNDS = 12
-ATGM_COUNT = 15          # "All-Time GM": the pantheon, by peak rating ever
+_FALLBACK_ATGM = 15      # "All-Time GM": the pantheon, by peak rating ever
+
+
+def _load_titles():
+    """Cutoffs for the active format, falling back to the original parli set."""
+    try:
+        from . import config
+        path = config.data_file("titles.json")
+        if path.exists():
+            import json
+            data = json.loads(path.read_text())
+            titles = [(t["code"], t["label"], t["cutoff"]) for t in data["titles"]]
+            return titles, data.get("atgm_count", _FALLBACK_ATGM)
+    except Exception:                                  # noqa: BLE001
+        pass
+    return list(_FALLBACK_TITLES), _FALLBACK_ATGM
+
+
+TITLES, ATGM_COUNT = _load_titles()
 
 # Longevity awards, earned by showing up rather than by winning. Debate careers
 # are short, so 300 rounds is genuinely rare and worth marking.
