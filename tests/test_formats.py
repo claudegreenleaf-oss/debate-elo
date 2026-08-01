@@ -695,3 +695,39 @@ def test_numeric_nyc_schools_survive(school):
 def test_school_recovered_at_name_boundary(raw, names, want):
     from npdl_elo.publish import _school_before_surname
     assert _school_before_surname(raw, names) == want
+
+
+# --- The junk rule must see the bare name -----------------------------------
+#
+# display_name carries the school in parentheses. The junk rule is whole-name
+# anchored - it has to be, because an unanchored version matched inside real
+# names and removed ~510 real people - so the suffix defeated the anchor and
+# "Staff 1 (PFBC Staff)" survived at rank 1 of the PF all-time list.
+
+@pytest.mark.parametrize("decorated,bare", [
+    ("Staff 1 (PFBC Staff)", "Staff 1"),
+    ("Jasmine Liang (Q300)", "Jasmine Liang"),
+    ("Na Kim (Lowell)", "Na Kim"),
+    ("Test 3 (School 4)", "Test 3"),
+    # An identity marker is not a parenthetical and must survive intact.
+    ("Georgatos/Wang? #1146219", "Georgatos/Wang? #1146219"),
+    ("Browne/Leung? #985322", "Browne/Leung? #985322"),
+])
+def test_undecorated_strips_only_the_parenthetical(decorated, bare):
+    from npdl_elo.publish import _undecorated
+    assert _undecorated(decorated) == bare
+
+
+@pytest.mark.parametrize("decorated", ["Staff 1 (PFBC Staff)", "Test 3 (School 4)"])
+def test_decorated_junk_is_caught(decorated):
+    from npdl_elo.publish import JUNK_DEBATER_RE, _undecorated
+    assert JUNK_DEBATER_RE.search(_undecorated(decorated))
+
+
+@pytest.mark.parametrize("decorated", [
+    "Jasmine Liang (Q300)", "Na Kim (Lowell)", "Georgatos/Wang? #1146219",
+    "Dalia Farraj (Q300)", "Staffan Olsson (Lowell)",
+])
+def test_decorated_real_people_survive(decorated):
+    from npdl_elo.publish import JUNK_DEBATER_RE, _undecorated
+    assert not JUNK_DEBATER_RE.search(_undecorated(decorated))

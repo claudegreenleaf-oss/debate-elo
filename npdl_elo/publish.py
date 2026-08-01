@@ -714,6 +714,18 @@ def _name_certain(display: str) -> int:
     return 1
 
 
+_DECORATION_RE = re.compile(r"\s*\([^()]*\)\s*$")
+
+
+def _undecorated(name: str) -> str:
+    """The bare name, without the trailing "(school)" or "(?)" marker.
+
+    Identity markers of the form "Liu/Chen? #1234" live in the name itself, not
+    in a parenthetical, so they are untouched by this.
+    """
+    return _DECORATION_RE.sub("", name).strip()
+
+
 def _surnames_for_labels(conn: sqlite3.Connection, table: str) -> dict[str, set]:
     """Surnames of the debaters filed under each entry-label-shaped school."""
     if table == "debaters":
@@ -1120,9 +1132,15 @@ def clean(conn: sqlite3.Connection) -> dict:
     # 3d. Placeholder competitors. Unlinking them from their entries is enough:
     #     load_matches drops any match whose side has no identified debater, so
     #     the round stops being rated without anything being deleted outright.
+    #     Match on the NAME, not the decorated display string. display_name
+    #     carries the school in parentheses - "Staff 1 (PFBC Staff)" - and the
+    #     junk rule is whole-name anchored (it has to be: an unanchored version
+    #     matched inside real names and removed ~510 real people). The suffix
+    #     therefore defeated the anchor, and Staff 1 and Staff 2 went 29-0 and
+    #     held ranks 1 and 2 of the PF all-time list.
     junk_people = [r[0] for r in conn.execute(
         "SELECT person_id, display_name FROM debaters WHERE display_name IS NOT NULL")
-        if JUNK_DEBATER_RE.search(r[1] or "")]
+        if JUNK_DEBATER_RE.search(_undecorated(r[1] or ""))]
     if junk_people:
         marks = ",".join("?" * len(junk_people))
         conn.execute(f"DELETE FROM entry_debaters WHERE person_id IN ({marks})",
