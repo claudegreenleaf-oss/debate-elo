@@ -57,6 +57,22 @@ COLLEGE_CIRCUIT_SEED_RE = re.compile(
 PLACEHOLDER_SCHOOL_RE = re.compile(
     r"^\s*(?:school|team|club|chapter)\s*[0-9a-z]{1,3}\s*$", re.I)
 
+# A school that is nothing but a number is an opaque CODE, not a placeholder,
+# and the difference decides whether a tournament lives. LIFA (the Long Island
+# Forensic Association) tabs its entries as "9 BD" - school code, then initials -
+# so Debate at Jericho, Schreiber, Syosset and Half Hollow Hills all come through
+# with schools "1".."21" across 281 LD tournaments. Those are real tournaments
+# with real debaters, several of whom the roster resolves to Jericho or Half
+# Hollow Hills by name.
+#
+# So this pattern is used ONLY to null the meaningless label. It is deliberately
+# NOT fed to the synthetic-bracket test above: doing so would put every LIFA
+# tournament over the 60% line and delete the lot.
+#
+# Letters keep a school safe, which is what protects the genuinely numeric New
+# York City schools - Q300, MS 50, IS 278, PS 161, I.S.75.
+OPAQUE_SCHOOL_RE = re.compile(r"^\s*\d{1,3}\s*$")
+
 JUNK_DEBATER_RE = re.compile(
     r"^\s*(?:"
     r"tbd|tba|n/a|none|null|unknown|placeholder|dummy|do not use"
@@ -873,14 +889,18 @@ def clean(conn: sqlite3.Connection) -> dict:
     # Whatever placeholder labels survive at real tournaments become NULL: an
     # absent school is honest, an invented one is not.
     nulled_ph = 0
+    def _meaningless(name: str) -> bool:
+        return bool(PLACEHOLDER_SCHOOL_RE.search(name)
+                    or OPAQUE_SCHOOL_RE.search(name))
+
     for (school,) in conn.execute(
             "SELECT DISTINCT school FROM entries WHERE school IS NOT NULL").fetchall():
-        if PLACEHOLDER_SCHOOL_RE.search(school):
+        if _meaningless(school):
             nulled_ph += conn.execute(
                 "UPDATE entries SET school=NULL WHERE school=?", (school,)).rowcount
     for (school,) in conn.execute(
             "SELECT DISTINCT school FROM debaters WHERE school IS NOT NULL").fetchall():
-        if PLACEHOLDER_SCHOOL_RE.search(school):
+        if _meaningless(school):
             conn.execute("UPDATE debaters SET school=NULL WHERE school=?", (school,))
     # REJECTED: propagating "synthetic" along the shared demo roster. The school
     # rule catches the seed brackets but not their siblings, because a demo person

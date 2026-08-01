@@ -644,3 +644,29 @@ def test_tab_room_staff_is_junk(name):
 def test_real_names_containing_staff_survive(name):
     from npdl_elo.publish import JUNK_DEBATER_RE
     assert not JUNK_DEBATER_RE.search(name), f"{name} is a real name"
+
+
+# --- Opaque numeric schools (LIFA) ------------------------------------------
+#
+# LIFA tabs entries as "9 BD" - school code then initials - so 281 real LD
+# tournaments (Jericho, Schreiber, Syosset, Half Hollow Hills) arrive with
+# schools "1".."21". The label is meaningless and gets nulled, but the pattern
+# must never reach the synthetic-bracket test, which would delete them all.
+
+@pytest.mark.parametrize("school", ["1", "9", "21", " 5 ", "100"])
+def test_bare_number_is_opaque_not_placeholder(school):
+    from npdl_elo.publish import OPAQUE_SCHOOL_RE, PLACEHOLDER_SCHOOL_RE
+    assert OPAQUE_SCHOOL_RE.search(school)
+    # Critical: must NOT condemn the tournament.
+    assert not PLACEHOLDER_SCHOOL_RE.search(school), (
+        f"{school!r} must not reach the synthetic-bracket test")
+
+
+@pytest.mark.parametrize("school", [
+    "Q300", "MS 50", "IS 278", "PS 161", "I.S.75", "M.S255",
+    "1st Baptist", "A1", "Jericho", "Half Hollow Hills East",
+])
+def test_numeric_nyc_schools_survive(school):
+    """New York City schools really are named by number; letters keep them safe."""
+    from npdl_elo.publish import OPAQUE_SCHOOL_RE
+    assert not OPAQUE_SCHOOL_RE.search(school), f"{school!r} is a real school"
