@@ -206,7 +206,7 @@ def test_glicko_rd_shrinks_with_games():
               gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
         for i in range(1, 15)
     ]
-    players, _ = run_glicko(matches, params)
+    _, _, players = run_glicko(matches, params)
     _, rd = glicko_rating(players[1])
     assert rd < params.rd_init
 
@@ -220,7 +220,7 @@ def test_glicko_winner_outranks_loser():
               gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
         for i in range(1, 6)
     ]
-    players, _ = run_glicko(matches, params)
+    _, _, players = run_glicko(matches, params)
     assert glicko_rating(players[1])[0] > glicko_rating(players[3])[0]
 
 
@@ -233,7 +233,7 @@ def test_glicko_predictions_are_probabilities():
               gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
         for i in range(1, 6)
     ]
-    _, preds = run_glicko(matches, params)
+    _, preds, _ = run_glicko(matches, params)
     assert all(0.0 < p.expected < 1.0 for p in preds)
     assert all(math.isfinite(p.expected) for p in preds)
 
@@ -994,3 +994,42 @@ def test_tau_zero_disables_it_entirely():
                     k_rating_tau=0.0)
     s.rating[7] = 2400.0
     assert s.k_for(7) == pytest.approx(100.0)
+
+
+def _two_season_matches():
+    """Debaters 1-2 compete only in 2024; 3-4 carry on into 2025."""
+    out = []
+    for i in range(1, 9):
+        out.append(Match(i, tourn_id=i, event_id=1, round_id=i, season=2024,
+                         date="2024-10-01", division="open", is_elim=0,
+                         n_ballots=1, field_size=32, margin_z=None,
+                         judge_exp=30.0, judge_exp_format=15.0, gov_score=1.0,
+                         gov=(1, 2), opp=(3, 4), sort_key=f"a{i}"))
+    for i in range(9, 17):
+        out.append(Match(i, tourn_id=i, event_id=1, round_id=i, season=2025,
+                         date="2025-10-01", division="open", is_elim=0,
+                         n_ballots=1, field_size=32, margin_z=None,
+                         judge_exp=30.0, judge_exp_format=15.0, gov_score=1.0,
+                         gov=(3, 4), opp=(5, 6), sort_key=f"b{i}"))
+    return out
+
+
+def test_glicko_final_state_is_frozen_at_the_last_round():
+    """rd must not keep inflating for a debater who stopped competing.
+
+    The season bump raises rd for everyone who has ever played, every season, so
+    the live state answers "would they still be this good today". A leaderboard
+    asks "how good were they", and ranking on the aged value buried a 2018
+    debater 2,456th. run_glicko therefore returns both.
+    """
+    from npdl_elo.ratings import run_glicko, GlickoParams
+    matches = _two_season_matches()
+    live, _, final = run_glicko(matches, GlickoParams())
+    quitter = 1          # only competes in the first season
+    stayer = 3           # competes in both
+    assert final[quitter].phi <= live[quitter].phi, (
+        "the frozen rd must not exceed the aged one")
+    assert final[quitter].phi < live[quitter].phi, (
+        "a debater who stopped should have been aged, so freezing must differ")
+    # Someone still active is unaffected by the freeze.
+    assert final[stayer].phi == pytest.approx(live[stayer].phi)

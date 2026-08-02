@@ -111,6 +111,13 @@ def is_camp_tournament(name: str | None, start: str | None) -> bool:
     return bool(CAMP_CONTEXT_RE.search(name)) and (start or "")[5:7] in CAMP_MONTHS
 
 
+# How many rating deviations below the Glicko estimate the headline ordering
+# sits. Fitted against the NPDL table with recency held fixed - 1x scores 0.580,
+# 2x 0.622, 3x 0.647, 4x 0.582 - and 3 is also the convention TrueSkill uses for
+# a leaderboard, which is a reassuring place for the data to land.
+RANK_RD_MULT = 3.0
+
+
 # A school literally named "School 4" or "Team B" is a tab room's synthetic
 # bracket, not a school. These reach the leaderboard as a school label - the
 # parli all-time list carried "Fakest Fakeriest (School 4)" at rank 13 - and a
@@ -185,8 +192,13 @@ CREATE TABLE IF NOT EXISTS debater_ratings (
     peak_date   TEXT,     -- when the fitted peak fell
     peak_lcb    REAL,     -- CONFORMAL 5th percentile. The only one of these that
                           -- may be called a lower bound; coverage was measured
-    rank_stat   REAL,     -- peak - 1.645*sd. Orders the headline list. A DISCOUNT,
-                          -- never to be labelled with a confidence
+    -- glicko2 - RANK_RD_MULT * glicko2_rd: a conservative lower bound on skill,
+    -- and what the headline list is ORDERED by. Glicko's rd already measures how
+    -- much evidence stands behind a rating, so a thin record is placed low by
+    -- the evidence rather than hidden behind a round floor. Validated against
+    -- the NPDL's own table with recency held fixed: 0.647 against peak's 0.575
+    -- for debaters last seen in 2025-26, 0.664 against 0.551 for 2023-24.
+    rank_stat   REAL,
     drift_band  REAL      -- era-linkage uncertainty of the peak's season.
                           -- DISPLAY ONLY; deliberately not in rank_stat
 );
@@ -1356,7 +1368,9 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     speak_z = load_speaks(conn)
     state, _ = run_elo(matches, params, schools=schools,
                        leagues=leagues, speaks=speak_z)
-    players, _ = run_glicko(matches, GlickoParams(side_adv=params.side_adv))
+    # The frozen end-of-career state, not the value aged forward to today:
+    # a leaderboard asks how good someone WAS.
+    _, _, players = run_glicko(matches, GlickoParams(side_adv=params.side_adv))
     glicko = {pid: glicko_rating(g) for pid, g in players.items()}
 
     sos = strength_of_schedule(state)
@@ -1451,7 +1465,10 @@ def publish(conn: sqlite3.Connection, params: EloParams,
              elo_rel_for(se_fit, games),
              elo_lcb_for(se_fit, round(rating, 1), games),
              rk.get("peak_posterior"), rk.get("peak_sd"), rk.get("peak_date"),
-             rk.get("peak_lcb"), rk.get("rank_stat"), rk.get("drift_band")),
+             rk.get("peak_lcb"),
+             (round(g_rating - RANK_RD_MULT * g_rd, 1)
+              if g_rating and g_rd else None),
+             rk.get("drift_band")),
         )
 
     conn.execute("DELETE FROM season_ratings")

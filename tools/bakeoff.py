@@ -113,7 +113,7 @@ if __name__ == "__main__":
     print("  " + "-"*73)
     out = []
     t=time.time(); _, pr = run_elo(M, ELO, predict_from=TEST); out.append(show("Elo (tuned)", pr, time.time()-t))
-    t=time.time(); _, pr = run_glicko(M, GlickoParams(side_adv=ELO.side_adv), predict_from=TEST); out.append(show("Glicko-2", pr, time.time()-t))
+    t=time.time(); _, pr, _ = run_glicko(M, GlickoParams(side_adv=ELO.side_adv), predict_from=TEST); out.append(show("Glicko-2", pr, time.time()-t))
 
     best = json.load(open(os.path.expanduser("~/debate-elo/data/whr_search.json")))[0]["params"] \
         if os.path.exists(os.path.expanduser("~/debate-elo/data/whr_search.json")) else \

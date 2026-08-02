@@ -42,7 +42,7 @@ def elo(ctx):
 
 
 def glicko(ctx):
-    _, pr = run_glicko(ctx.matches, GlickoParams(side_adv=ctx.params.side_adv),
+    _, pr, _ = run_glicko(ctx.matches, GlickoParams(side_adv=ctx.params.side_adv),
                        predict_from=ctx.test)
     return {p.match.match_id: p.expected for p in pr}
 

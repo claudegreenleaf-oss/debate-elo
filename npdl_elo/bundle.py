@@ -175,10 +175,11 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
         FROM debater_ratings r
         LEFT JOIN debater_speaks s USING (person_id)
         WHERE r.rounds >= {int(min_rounds)}
-        -- Peak, not the current rating: the site's ranks must agree with every
-        -- report, and a decayed rating ranks a graduated debater below their own
-        -- record.
-        ORDER BY r.peak_elo DESC""")
+        -- rank_stat is glicko2 - 3*rd, a conservative bound that places a thin
+        -- record by how little evidence stands behind it rather than by a round
+        -- floor. peak is still SHOWN - it is the interpretable number - but the
+        -- ordering is the one that validates against the NPDL table.
+        ORDER BY COALESCE(r.rank_stat, r.peak_elo) DESC""")
 
     # Ranks and percentiles are computed once here rather than in the client,
     # so every surface agrees on them.

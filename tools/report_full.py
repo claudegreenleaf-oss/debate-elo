@@ -30,12 +30,13 @@ def q1(conn, sql, args=()):
 def board(conn, season, limit, min_rounds):
     if season is None:
         return conn.execute(
-            "SELECT name, elo, peak_elo AS peak, rounds, wins, win_pct,"
-            "       first_season, last_season, sos"
+            "SELECT name, elo, peak_elo AS peak,"
+            "       COALESCE(rank_stat, peak_elo) AS rating,"
+            "       rounds, wins, win_pct, first_season, last_season, sos"
             "  FROM debater_ratings WHERE rounds >= ?"
-            " ORDER BY peak_elo DESC LIMIT ?", (min_rounds, limit)).fetchall()
+            " ORDER BY rating DESC LIMIT ?", (min_rounds, limit)).fetchall()
     return conn.execute(
-        "SELECT name, elo, peak AS peak, rounds, wins, win_pct,"
+        "SELECT name, elo, peak AS peak, peak AS rating, rounds, wins, win_pct,"
         "       season AS first_season, season AS last_season, NULL AS sos"
         "  FROM season_ratings WHERE season = ? AND rounds >= ?"
         " ORDER BY peak DESC LIMIT ?", (season, min_rounds, limit)).fetchall()
@@ -43,13 +44,15 @@ def board(conn, season, limit, min_rounds):
 
 def render(rows, title):
     print(f"\n  {title}")
-    print(f"  {'#':>3} {'peak':>7} {'now':>7} {'rds':>4} {'W-L':>9} {'win%':>6}  debater")
+    print(f"  {'#':>3} {'rating':>7} {'peak':>7} {'now':>7} {'rds':>4}"
+          f" {'W-L':>9} {'win%':>6}  debater")
     print("  " + "-" * 76)
     for i, r in enumerate(rows, 1):
         w = r["wins"] or 0
         rec = f"{w:.0f}-{(r['rounds'] or 0) - w:.0f}"
         pct = f"{r['win_pct']:.1f}%" if r["win_pct"] is not None else "-"
-        print(f"  {i:>3} {r['peak'] or 0:7.1f} {r['elo'] or 0:7.1f} {r['rounds'] or 0:>4}"
+        print(f"  {i:>3} {r['rating'] or 0:7.1f} {r['peak'] or 0:7.1f}"
+              f" {r['elo'] or 0:7.1f} {r['rounds'] or 0:>4}"
               f" {rec:>9} {pct:>6}  {(r['name'] or '?')[:42]}")
 
 
@@ -107,13 +110,8 @@ def extras(conn, fmt):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=20)
-    # Career floor, likewise set against the league table: agreement runs
-    # 0.595 at 20 rounds, 0.639 at 30, 0.671 at 50, 0.685 at 60. Stopping at
-    # 50 rather than chasing the optimum is deliberate - league points reward
-    # attendance, so a round-count filter agrees with the target partly by
-    # construction, and the gain past 50 is mostly that tautology.
-    ap.add_argument("--min-rounds", type=int, default=50, dest="min_rounds")
-    ap.add_argument("--season-min-rounds", type=int, default=20, dest="smr")
+    ap.add_argument("--min-rounds", type=int, default=20, dest="min_rounds")
+    ap.add_argument("--season-min-rounds", type=int, default=10, dest="smr")
     a = ap.parse_args()
 
     for fmt in config.RATED_FORMATS:
@@ -130,7 +128,8 @@ def main() -> int:
         print(f"  {meta['label'].upper()}   ({fmt})")
         print("=" * 80)
         render(board(conn, None, a.limit, a.min_rounds),
-               f"ALL-TIME top {a.limit} by peak (min {a.min_rounds} rounds)")
+               f"ALL-TIME top {a.limit} by rating = glicko2 - 3*rd"
+               f" (min {a.min_rounds} rounds)")
         if latest is not None:
             render(board(conn, latest, a.limit, a.smr),
                    f"{latest}-{str(latest+1)[-2:]} SEASON top {a.limit}"

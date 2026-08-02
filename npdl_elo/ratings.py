@@ -1510,6 +1510,16 @@ def run_glicko(
     are simultaneous evidence about the same version of a debater.
     """
     players: dict[int, _G] = {}
+    # State as of each debater's LAST ACTUAL ROUND, never aged past it.
+    #
+    # The season bump below raises rd for everyone who has ever competed, every
+    # season, so a debater who graduated in 2016 has been bumped at every season
+    # boundary since and their rd has saturated at rd_init - mean rd runs 88 for
+    # debaters last seen in 2025 against 171 for 2012-2019. That is right for
+    # "how sure are we they would still be this good today", which is what a
+    # prediction needs, and wrong for "how good were they", which is what a
+    # leaderboard asks. Ranking on the aged value buried Steven Herman at 2456th.
+    final: dict[int, _G] = {}
     preds: list[Pred] = []
     seen_count: dict[int, int] = {}
 
@@ -1558,8 +1568,9 @@ def run_glicko(
 
         for pid, results in outcomes.items():
             players[pid] = _update(snap[pid], results, params.tau)
+            final[pid] = players[pid]
 
-    return players, preds
+    return players, preds, final
 
 
 def _update(p: _G, results: list[tuple[_G, float]], tau: float) -> _G:

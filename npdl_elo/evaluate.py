@@ -228,7 +228,7 @@ def compare_engines(
     for side in (elo_params.side_adv, 0.0):
         for tau in (0.3, 0.5, 0.8):
             gp = GlickoParams(tau=tau, side_adv=side)
-            _, gpreds = run_glicko(matches, gp, predict_from=test_start)
+            _, gpreds, _ = run_glicko(matches, gp, predict_from=test_start)
             st = metrics(gpreds, min_games=min_games, division=division)
             if st["n"] and (best_stats is None or st["log_loss"] < best_stats["log_loss"]):
                 best_g, best_stats = gp, st
