@@ -224,6 +224,36 @@ def resolve_all(conn: sqlite3.Connection) -> int:
             # pair's two surnames but not who is who. Show both candidates and
             # keep the person id, so two teammates never collapse into one
             # indistinguishable label.
+            #
+            # This is as far as the data goes, and the tempting way out has been
+            # tested and rejected. `entries.name` lists the partnership IN ORDER
+            # and the entry code's initials agree with it - "South Western WYM"
+            # against "Wolfgang & Yeagley & Maxwell" - so if entry_debaters kept
+            # the same order, the k-th person could take the k-th surname and
+            # ~30,800 profiles across the four formats would resolve.
+            #
+            # It does not, and the reason is structural rather than marginal.
+            # Ingest harvests an entry's members from the speaker-point rows of
+            # every ballot - there is no roster listing in the dump - and
+            # accumulates them into a SET (ingest.entry_people). A set has no
+            # order, so whatever order the source had is destroyed before it
+            # reaches the database.
+            #
+            # Measured against entries whose names are already certain, rowid
+            # order agrees with the listed order 57.2% of the time in parli,
+            # 53.4% in PF, 55.2% in policy and 47.0% in LD. That is not a weak
+            # signal worth strengthening - it is a coin flip, which is exactly
+            # what set-iteration order should produce for a two-person entry.
+            #
+            # Resolving these needs an ordered slot captured at ingest, and
+            # before that is worth building, the prior question is whether the
+            # dump carries a meaningful order at all: the per-ballot score list
+            # is SPEECH order, which in a two-person format alternates and does
+            # not correspond to the order of names in entries.name.
+            #
+            # Nor can propagation help these: 3,965 of a 4,000-person PF sample
+            # have exactly one partner ever, so there is no second entry whose
+            # surname set could be intersected with the first.
             options = sorted(candidates[pid])
             last = options[0]
             display = f"{'/'.join(options)}? #{pid} ({schools.get(pid) or 'unknown'})"
