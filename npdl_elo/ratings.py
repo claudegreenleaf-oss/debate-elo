@@ -104,6 +104,15 @@ class EloParams:
     k_init: float = 40.0        # K for a brand-new debater
     k_final: float = 16.0       # K once established
     k_tau: float = 20.0         # rounds over which K decays from init to final
+    # K also shrinks as a rating gets high, the way USCF and FIDE drop K in
+    # bands. The round-count decay above cannot tell a genuinely strong debater
+    # from one riding a short streak - both are early in their career - while a
+    # rating-linked damp acts only at the top of the scale, which is where the
+    # leaderboard is decided and where a spike does visible harm. It leaves the
+    # mid-pool, most of the matches and most of the predictive signal, alone.
+    # Disabled at k_rating_tau = 0.
+    k_rating_r0: float = 1900.0   # rating at which the damping starts
+    k_rating_tau: float = 0.0     # rating points over which K halves past r0
     side_adv: float = 0.0       # rating-point advantage of government
     panel_exp: float = 0.0      # K scales with n_ballots ** panel_exp
     season_carry: float = 0.80  # fraction of rating-above-mean kept across seasons
@@ -749,6 +758,10 @@ class EloState:
         if k is None:
             k = p.k_final + (p.k_init - p.k_final) * math.exp(-n / max(p.k_tau, 1e-9))
             self._k_base[n] = k
+        if p.k_rating_tau > 0.0:
+            over = self.rating.get(pid, BASE_RATING) - p.k_rating_r0
+            if over > 0.0:
+                k /= 1.0 + over / p.k_rating_tau
         if p.time_k and today:
             k *= self.rust_mult(pid, today)
         return k

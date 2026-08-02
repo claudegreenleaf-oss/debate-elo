@@ -943,3 +943,54 @@ def test_a_regressing_carry_still_compounds_over_an_absence():
     solo, _ = run_elo(first, params)
     earned = solo.get(1) - BASE_RATING
     assert seen[99] - BASE_RATING == pytest.approx(earned * 0.5 ** 3, rel=1e-6)
+
+
+# --- K shrinks as a rating gets high ----------------------------------------
+#
+# The round-count decay cannot tell a genuinely strong debater from one riding a
+# short streak, because both are early in their career. A rating-linked damp
+# acts only at the top of the scale, the way USCF and FIDE drop K in bands.
+# Measured on parli it IMPROVES held-out log loss (0.63553 -> 0.63423) while
+# cutting short records in the all-time top 50 from 25 to 17, so it is not a
+# trade of accuracy for tidiness.
+
+def _state_with(**kw):
+    from npdl_elo.ratings import EloState, EloParams
+    return EloState(EloParams(**kw))
+
+
+def test_rating_damp_is_off_by_default():
+    from npdl_elo.ratings import EloParams
+    assert EloParams().k_rating_tau == 0.0
+
+
+def test_no_damping_below_the_threshold():
+    s = _state_with(k_init=100.0, k_final=100.0, k_rating_r0=1900.0,
+                    k_rating_tau=250.0)
+    s.rating[7] = 1500.0
+    assert s.k_for(7) == pytest.approx(100.0)
+
+
+def test_k_halves_one_tau_above_the_threshold():
+    s = _state_with(k_init=100.0, k_final=100.0, k_rating_r0=1900.0,
+                    k_rating_tau=250.0)
+    s.rating[7] = 1900.0 + 250.0
+    assert s.k_for(7) == pytest.approx(50.0)
+
+
+def test_damping_is_monotone_in_rating():
+    s = _state_with(k_init=100.0, k_final=100.0, k_rating_r0=1600.0,
+                    k_rating_tau=250.0)
+    seen = []
+    for r in (1600.0, 1700.0, 1900.0, 2100.0, 2400.0):
+        s.rating[7] = r
+        seen.append(s.k_for(7))
+    assert seen == sorted(seen, reverse=True)
+    assert seen[0] > seen[-1]
+
+
+def test_tau_zero_disables_it_entirely():
+    s = _state_with(k_init=100.0, k_final=100.0, k_rating_r0=1600.0,
+                    k_rating_tau=0.0)
+    s.rating[7] = 2400.0
+    assert s.k_for(7) == pytest.approx(100.0)

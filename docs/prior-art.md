@@ -488,3 +488,41 @@ about what a peak means — not evidence that the number is noise. Elo already
 prices most of the schedule difference in. Round-count shrinkage, a peak LCB and
 a higher round floor are all rejected; if the schedule point is ever worth
 acting on, the honest lever is strength of schedule directly.
+
+### 7. K that shrinks as a rating gets high
+
+The round-count decay (`k_init` → `k_final` over `k_tau`) cannot tell a
+genuinely strong debater from one riding a short streak, because both are early
+in their career. parliamentary's tuned `k_init` is 110 against a `k_final` of 16
+and a `k_tau` of 90, so a 30-round debater still updates at K ≈ 83 — which is
+why a hot streak spikes a peak.
+
+**Cutting K globally is expensive.** Sweeping `k_init` on the untouched test
+era: 110 → 0.63553, 70 → 0.63694, 55 → 0.63897, 40 → 0.64243, 30 → 0.64588. The
+model's entire edge over a coin flip is 0.693 − 0.636 = 0.057, so `k_init` = 40
+spends **12% of all the signal it has** to clear short records from the top 50.
+Slowing the decay pays some of it back (70/130 beats 70/90) but not most.
+
+**Damping K by RATING instead is free, and better than free.** This is what
+USCF and FIDE do in bands, and it acts only at the top of the scale, where the
+leaderboard is decided, leaving the mid-pool — most of the matches and most of
+the predictive signal — alone:
+
+    k /= 1 + max(0, rating - k_rating_r0) / k_rating_tau
+
+| format | fitted r0 / tau | log loss off → on | short records in top 50 |
+|---|---|---|---|
+| parli | 1550 / 250 | 0.63553 → **0.63423** | 25 → 17 |
+| LD | 1600 / 250 | 0.60561 → **0.60390** | 1 → 0 |
+| PF | 1700 / 250 | 0.61632 → **0.61572** | 0 → 0 |
+| policy | **off** | 0.58112 (best) | — |
+
+So accuracy improves *and* the short-record inflation falls: it is not a trade
+of prediction for tidiness, which is what a global K cut would have been.
+
+Policy is the exception and is left undamped. Its log loss rises monotonically
+as damping strengthens, approaching the undamped value from above (r0 1500 →
+0.58813, 1700 → 0.58420, 1900 → 0.58210, 2000 → 0.58160, off → 0.58112). Policy
+has by far the widest rating spread — a 2568 maximum against parli's 2255 — so
+its high band sits above anything worth damping, and its ratings evidently
+still carry information at the top that a smaller K would throw away.
