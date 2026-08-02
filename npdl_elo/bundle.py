@@ -175,7 +175,10 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
         FROM debater_ratings r
         LEFT JOIN debater_speaks s USING (person_id)
         WHERE r.rounds >= {int(min_rounds)}
-        ORDER BY r.elo DESC""")
+        -- Peak, not the current rating: the site's ranks must agree with every
+        -- report, and a decayed rating ranks a graduated debater below their own
+        -- record.
+        ORDER BY r.peak_elo DESC""")
 
     # Ranks and percentiles are computed once here rather than in the client,
     # so every surface agrees on them.

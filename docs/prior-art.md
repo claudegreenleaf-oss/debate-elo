@@ -441,3 +441,50 @@ is a separate pool.
 
 So the scope stands as it is, and the circuit list is kept as a *reporting*
 dimension rather than a filter.
+
+### 6. Is ranking by peak overfitting to short hot streaks?
+
+A reasonable worry, and the reasoning behind it is sound: peak is a *maximum*,
+maxima are biased upward by whatever noise is in the series, and a short career
+has a high K and an unconverged rating. The parliamentary all-time list is full
+of 26- to 36-round records sitting above 178-round ones, which is what a
+noise-inflated maximum would look like.
+
+The descriptive evidence looked damning at first. The 99th-percentile peak by
+round count *rises* with rounds in the deep formats — LD 1842 → 2234, PF 1834 →
+2157 — which is what should happen, since climbing means beating more strong
+people. Parliamentary is **flat**: 2006, 2082, 2074, 2104, 2076, 2078. A
+25-round parli debater reaches the same ceiling as a 200-round one.
+
+Two out-of-sample tests, both on a chronological 70/30 split of parli, say the
+correction is nevertheless wrong.
+
+**Shrinkage fitted on held-out rounds.** Scoring `mu + (peak - mu) * n/(n+k)`
+against each debater's win rate over rounds not used to compute the peak:
+
+| k | 0 | 10 | 30 | 50 | 100 | 250 |
+|---|---|---|---|---|---|---|
+| Spearman | **0.5946** | 0.5893 | 0.5868 | 0.5857 | 0.5822 | 0.5777 |
+
+k = 0 is raw peak, and it wins outright; every amount of discounting makes the
+ordering monotonically worse.
+
+**Do short peaks over-predict?** If a 26-round peak were mostly luck, those
+debaters would fall short of it later. Observed minus expected win rate on
+held-out rounds, bucketed by the rounds behind the peak: 20-29 **+2.76%**, 30-49
++1.57%, 50-79 +3.54%, 80-129 +4.09%, 130+ +1.22%. No downward trend for short
+records. (The uniformly positive residual is survivorship — this cohort is by
+construction still competing.)
+
+**What the flat ceiling actually is.** Strength of schedule explains it. Among
+the top 50, LD debaters face the same opposition at every career length (~1769),
+because its pool is deep enough that the top is unreachable without playing
+strong people. Parliamentary's short top-50 records face **1596.8** against its
+long records' **1639.5** — 43 Elo weaker. The NPDL is a thin enough field that
+the ceiling can be reached quickly.
+
+So a short parli peak is a slightly *cheaper* achievement, which is a claim
+about what a peak means — not evidence that the number is noise. Elo already
+prices most of the schedule difference in. Round-count shrinkage, a peak LCB and
+a higher round floor are all rejected; if the schedule point is ever worth
+acting on, the honest lever is strength of schedule directly.

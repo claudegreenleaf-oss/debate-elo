@@ -99,7 +99,12 @@ def leaderboard(
             "div_rounds": division_rounds.get(pid, 0) if division else games,
         })
 
-    rows.sort(key=lambda r: -r["elo"])
+    # Ranked on PEAK, not on the current rating. The current rating decays with
+    # inactivity and carries down across seasons, so ordering by it ranks a
+    # graduated debater below their own record: Steven Herman peaked at 2255 and
+    # now sits at 1832. Every report already ordered by peak; this is what makes
+    # the ranks agree with them.
+    rows.sort(key=lambda r: -r["peak_elo"])
     for i, r in enumerate(rows, 1):
         r["rank"] = i
     return rows[:limit]
@@ -188,7 +193,12 @@ def season_leaderboard(
             "divisions": ",".join(sorted(divisions.get(pid, ()))),
         })
 
-    rows.sort(key=lambda r: -r["elo"])
+    # Peak WITHIN the season, for the same reason the career list uses peak: a
+    # debater who ended the season on a loss should not fall below someone who
+    # never rose as high. season_ratings.rank comes from here, and the season
+    # report already ordered by peak - so ordering by elo made the stored rank
+    # disagree with the list every reader sees.
+    rows.sort(key=lambda r: -r["peak"])
     for i, r in enumerate(rows, 1):
         r["rank"] = i
     return rows[:limit]
