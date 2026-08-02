@@ -128,6 +128,12 @@ def season_index(matches) -> dict:
     return idx
 
 
+# Rounds before a season rank is a standing rather than a carried-in rating.
+# Matches the minimum the season reports already display, so the stored rank and
+# the visible list finally agree.
+SEASON_RANK_MIN = 10
+
+
 def season_leaderboard(
     conn: sqlite3.Connection,
     matches: list[Match],
@@ -199,8 +205,27 @@ def season_leaderboard(
     # report already ordered by peak - so ordering by elo made the stored rank
     # disagree with the list every reader sees.
     rows.sort(key=lambda r: -r["peak"])
-    for i, r in enumerate(rows, 1):
+
+    # Ranked in two batches. A season rating is dominated by whatever the debater
+    # CARRIED IN until they have played enough of the season to move it, so a
+    # thin record is not a standing - public forum's 2025-26 season was topped by
+    # a two-round entry whose season peak was identical to his career peak, i.e.
+    # earned entirely in previous years.
+    #
+    # Everyone with at least SEASON_RANK_MIN rounds is ranked first, and that is
+    # the ranking every surface shows. Everyone below it is ranked afterwards,
+    # among themselves, and carries provisional=1 so a surface can mark the
+    # number as approximate rather than pretend it is a standing. They keep a
+    # rank because dropping them makes a profile page look broken.
+    settled = [r for r in rows if r["rounds"] >= SEASON_RANK_MIN]
+    thin = [r for r in rows if r["rounds"] < SEASON_RANK_MIN]
+    for i, r in enumerate(settled, 1):
         r["rank"] = i
+        r["provisional"] = 0
+    for i, r in enumerate(thin, len(settled) + 1):
+        r["rank"] = i
+        r["provisional"] = 1
+    rows = settled + thin
     return rows[:limit]
 
 

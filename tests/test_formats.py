@@ -831,3 +831,56 @@ def test_camp_tournaments_detected(name, start):
 def test_real_tournaments_are_not_camps(name, start):
     from npdl_elo.publish import is_camp_tournament
     assert not is_camp_tournament(name, start), f"{name} is real competition"
+
+
+# --- Season ranks are assigned in two batches -------------------------------
+#
+# A season rating is dominated by whatever the debater CARRIED IN until they
+# have played enough of the season to move it. Public forum's 2025-26 season was
+# topped by a two-round entry whose season peak was identical to his career peak
+# - earned entirely in previous years. The settled batch is ranked first and is
+# what every surface shows; thin records are ranked after it and flagged, rather
+# than dropped, so a profile page still has a number.
+
+def _rank_two_batches(rows, min_rounds=10):
+    """Mirror of the ranking in report.season_leaderboard."""
+    rows = sorted(rows, key=lambda r: -r["peak"])
+    settled = [r for r in rows if r["rounds"] >= min_rounds]
+    thin = [r for r in rows if r["rounds"] < min_rounds]
+    for i, r in enumerate(settled, 1):
+        r["rank"], r["provisional"] = i, 0
+    for i, r in enumerate(thin, len(settled) + 1):
+        r["rank"], r["provisional"] = i, 1
+    return settled + thin
+
+
+def test_thin_season_ranks_below_every_settled_one():
+    """The 2-round carry-in must not outrank a full season."""
+    out = _rank_two_batches([
+        {"name": "carry-in", "peak": 2231.3, "rounds": 2},
+        {"name": "full",     "peak": 2203.8, "rounds": 15},
+        {"name": "fuller",   "peak": 2202.2, "rounds": 78},
+    ])
+    assert [r["name"] for r in out] == ["full", "fuller", "carry-in"]
+    assert [r["rank"] for r in out] == [1, 2, 3]
+    assert [r["provisional"] for r in out] == [0, 0, 1]
+
+
+def test_settled_batch_is_ordered_by_peak():
+    out = _rank_two_batches([
+        {"name": "a", "peak": 2100.0, "rounds": 40},
+        {"name": "b", "peak": 2200.0, "rounds": 12},
+        {"name": "c", "peak": 2150.0, "rounds": 99},
+    ])
+    assert [r["name"] for r in out] == ["b", "c", "a"]
+    assert all(r["provisional"] == 0 for r in out)
+
+
+def test_thin_records_keep_a_rank_rather_than_being_dropped():
+    out = _rank_two_batches([{"name": "x", "peak": 1900.0, "rounds": 3}])
+    assert len(out) == 1 and out[0]["rank"] == 1 and out[0]["provisional"] == 1
+
+
+def test_exactly_at_the_minimum_counts_as_settled():
+    out = _rank_two_batches([{"name": "x", "peak": 1900.0, "rounds": 10}])
+    assert out[0]["provisional"] == 0

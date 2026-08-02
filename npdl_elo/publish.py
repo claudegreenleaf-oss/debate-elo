@@ -205,6 +205,10 @@ CREATE TABLE IF NOT EXISTS season_ratings (
     win_pct     REAL,
     divisions   TEXT,
     rank        INTEGER,    -- rank within the season
+    provisional INTEGER,    -- 1 = fewer than SEASON_RANK_MIN rounds, so the
+                            -- rating is mostly what they carried in and the
+                            -- rank is approximate. Ranked after the settled
+                            -- batch rather than dropped.
     PRIMARY KEY (season, person_id)
 );
 
@@ -263,8 +267,8 @@ LEFT JOIN debater_speaks s USING (person_id);
 
 DROP VIEW IF EXISTS v_season_ranks;
 CREATE VIEW v_season_ranks AS
-SELECT season, rank, name, school, elo, change, peak, rounds, wins, win_pct,
-       divisions, person_id
+SELECT season, rank, provisional, name, school, elo, change, peak, rounds,
+       wins, win_pct, divisions, person_id
 FROM season_ratings ORDER BY season DESC, rank;
 
 DROP VIEW IF EXISTS v_matches;
@@ -1335,6 +1339,10 @@ def publish(conn: sqlite3.Connection, params: EloParams,
         "peak_posterior": "REAL", "peak_sd": "REAL", "peak_date": "TEXT",
         "peak_lcb": "REAL", "rank_stat": "REAL", "drift_band": "REAL"})
     _ensure_columns(conn, "debater_speaks", {"avg_n": "INTEGER", "z_n": "INTEGER"})
+    # season_ratings survives `build` - the shard merge deliberately preserves
+    # published tables - so CREATE TABLE IF NOT EXISTS never adds a new column
+    # and the INSERT below fails on every already-published copy.
+    _ensure_columns(conn, "season_ratings", {"provisional": "INTEGER"})
     matches = load_matches(conn)
     if not matches:
         raise SystemExit("No matches to publish - run `build` first.")
@@ -1460,10 +1468,11 @@ def publish(conn: sqlite3.Connection, params: EloParams,
             _season_rows.append(
                 (season, row["person_id"], row["name"], row["school"], row["elo"],
                  row["start_elo"], row["change"], row["peak"], row["rounds"],
-                 row["wins"], row["win_pct"], row["divisions"], row["rank"]))
+                 row["wins"], row["win_pct"], row["divisions"], row["rank"],
+                 row.get("provisional", 0)))
     # One statement rather than 211k of them for public forum.
     conn.executemany(
-        "INSERT OR REPLACE INTO season_ratings VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT OR REPLACE INTO season_ratings VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         _season_rows)
 
     conn.execute("DELETE FROM debater_speaks")

@@ -417,9 +417,15 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
                                "best_name", "best_id"],
                     "rows": schools_rows},
         "tournaments": tourns,
+        # Thin seasons ship too, carrying provisional=1. A season rating is
+        # mostly what the debater carried in until they have played enough of
+        # the season to move it, so those ranks are approximate rather than
+        # standings - but dropping them makes a profile page look broken, and
+        # the flag lets the page say which it is.
         "season_ranks": _table(conn, """
-            SELECT season, person_id, rank, elo, change, rounds, win_pct
-            FROM season_ratings WHERE rounds >= 3 ORDER BY season DESC, rank"""),
+            SELECT season, person_id, rank, provisional, elo, change, rounds,
+                   win_pct
+            FROM season_ratings ORDER BY season DESC, rank"""),
         "judges": {"fields": ["judge_id", "name", "ballots", "tournaments", "events",
                               "gov_rate", "elim_share", "first_season", "last_season",
                               "dissent", "panel_ballots", "generosity"],
