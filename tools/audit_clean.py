@@ -159,11 +159,40 @@ def level_mix(conn) -> dict:
             FROM entry_debaters ed JOIN entries e USING (entry_id)
             WHERE e.event_id IN ({marks})""", ms_e) or 0
     total_deb = one(conn, "SELECT COUNT(*) FROM debater_ratings")
+
+    # `debaters_in_middle_events` counts everyone who EVER entered one, which
+    # includes the ordinary career - middle school, then the high-school
+    # circuit - and so reads as 10% contamination when most of it is nothing of
+    # the kind. The number that would matter is the debater whose whole record
+    # is middle-school rounds, and then only if such a debater reaches the
+    # leaderboard. Measured: none does, in any format, so this stays a reported
+    # metric rather than a cleaning rule.
+    only = ms_top = 0
+    if ms_t:
+        marks = ",".join("?" * len(ms_t))
+        in_ms = {r[0] for r in conn.execute(
+            f"SELECT DISTINCT ed.person_id FROM entry_debaters ed"
+            f" JOIN entries e USING (entry_id)"
+            f" WHERE e.tourn_id IN ({marks})", ms_t)}
+        outside = {r[0] for r in conn.execute(
+            f"SELECT DISTINCT ed.person_id FROM entry_debaters ed"
+            f" JOIN entries e USING (entry_id)"
+            f" WHERE e.tourn_id NOT IN ({marks})", ms_t)}
+        ms_only = in_ms - outside
+        only = len(ms_only)
+        top = [r[0] for r in conn.execute(
+            "SELECT person_id FROM debater_ratings WHERE rounds >= 20"
+            " ORDER BY peak_elo DESC LIMIT 200")]
+        ms_top = sum(1 for pid in top if pid in ms_only)
     return {
         "middle_school_tournaments": len(ms_t),
         "middle_school_events": len(ms_e),
         "debaters_in_middle_events": deb,
         "as_pct_of_rated": round(100 * deb / max(total_deb, 1), 2),
+        "middle_school_only_debaters": only,
+        "middle_school_only_pct": round(100 * only / max(total_deb, 1), 2),
+        # The one that would justify action. Expected 0.
+        "middle_school_only_in_top_200": ms_top,
         "sample": [r["name"][:44] for r in t if r["tourn_id"] in ms_t[:6]],
     }
 
