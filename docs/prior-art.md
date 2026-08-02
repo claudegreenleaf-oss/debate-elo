@@ -526,3 +526,60 @@ as damping strengthens, approaching the undamped value from above (r0 1500 →
 has by far the widest rating spread — a 2568 maximum against parli's 2255 — so
 its high band sits above anything worth damping, and its ratings evidently
 still carry information at the top that a smaller K would throw away.
+
+### 8. The NPDL table, and the round floors it sets
+
+Parliamentary had no external check — Debate Land does not cover it, so every
+parli finding above rested on internal evidence. The NPDL publishes its own
+season standings (`npdl_elo/rankings.py`, seasons 2017–2025), and that is the
+league itself, which makes it the closest thing to ground truth available.
+
+It measures something different and that governs the reading: NPDL points
+**accumulate over tournaments attended**, so they reward travel as well as
+winning, and Elo has no attendance term at all. Perfect agreement is neither
+expected nor wanted.
+
+**Joining it is where the first attempt went wrong.** Candidates were keyed by
+surname in a dict, so a school with two debaters sharing one silently kept
+whichever came last: Menlo's "Egleson" resolved to Tamsin (11 rounds) rather
+than Persis (99), Berkeley's "Goldblum" to Sage (10) rather than Kash (92).
+That understated agreement and had to be fixed before anything could be read
+off it — keep every same-surname candidate, take the most active, and require
+BOTH partners before counting a team.
+
+**What it showed.** Our top 25 for 2025 split almost perfectly on round count:
+every debater with 60+ rounds sat in the league's top 4% (Miller and Georgatos
+at 0.6%, Egleson 1.1%, Greenleaf 1.7%, Savla 2.3%), while those under ~35 sat in
+its bottom half or worse — Crepon-Wall 19th on 20 rounds against a league
+standing in the bottom 0.6%, Wray 22nd on 19 rounds and unranked entirely.
+
+**This overturned §6.** The held-out test there found raw peak beat every
+shrinkage and concluded short records were fine. That test required each debater
+to have later rounds to score against, which structurally excluded the debater
+who spikes over 15 rounds and stops — exactly the population in question. The
+league table has no such hole.
+
+Sweeping the floor against it, over 3,485 matched debater-seasons and 2,142
+careers:
+
+| season floor | agreement | | career floor | agreement |
+|---|---|---|---|---|
+| 5 | 0.503 | | 20 | 0.595 |
+| 10 (was) | 0.567 | | 30 | 0.639 |
+| **20** | **0.653** | | **50** | **0.671** |
+| 30 | 0.651 | | 60 | 0.685 |
+| 40 | 0.599 | | 80 | 0.689 |
+
+So the season floor moves 10 → 20 and the career floor 20 → 50. Shrinkage was
+re-tested against the same target and is still not worth it (0.503 raw, 0.516 at
+its best k), which is why the fix is a floor and not a discount.
+
+The career floor stops at 50 rather than the 80 optimum deliberately: league
+points reward attendance, so a round-count filter agrees with the target partly
+*by construction*, and the gain past 50 is mostly that tautology.
+
+Median league percentile of our 2025 top 25 afterwards: **8.0%**, with 25 of 25
+matched. The three that remain low — Winkel, Crepon-Wall, Pham — are not a
+round-count problem (Pham has 39). The league ranks NPDL member teams only, so a
+debater whose Tabroom results we rate but who is not registered with the league
+scores near zero there whatever their skill.

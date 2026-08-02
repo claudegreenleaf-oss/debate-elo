@@ -129,9 +129,15 @@ def season_index(matches) -> dict:
 
 
 # Rounds before a season rank is a standing rather than a carried-in rating.
-# Matches the minimum the season reports already display, so the stored rank and
-# the visible list finally agree.
-SEASON_RANK_MIN = 10
+#
+# Set from the NPDL's own published table, which is the only external ground
+# truth parliamentary has. Agreement between our season order and the league's
+# points, over 3,485 matched debater-seasons: 0.503 at a 5-round floor, 0.567 at
+# 10, 0.653 at 20, 0.651 at 30, 0.599 at 40. Ten rounds was letting through
+# debaters the league ranks nowhere near the top - Emily Crepon-Wall sat 19th on
+# 20 rounds against a league standing in the bottom 0.6%, Winston Wray 22nd on
+# 19 rounds while the league does not rank him at all.
+SEASON_RANK_MIN = 20
 
 
 def season_leaderboard(

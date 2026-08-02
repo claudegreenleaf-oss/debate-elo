@@ -107,8 +107,13 @@ def extras(conn, fmt):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=20)
-    ap.add_argument("--min-rounds", type=int, default=20, dest="min_rounds")
-    ap.add_argument("--season-min-rounds", type=int, default=10, dest="smr")
+    # Career floor, likewise set against the league table: agreement runs
+    # 0.595 at 20 rounds, 0.639 at 30, 0.671 at 50, 0.685 at 60. Stopping at
+    # 50 rather than chasing the optimum is deliberate - league points reward
+    # attendance, so a round-count filter agrees with the target partly by
+    # construction, and the gain past 50 is mostly that tautology.
+    ap.add_argument("--min-rounds", type=int, default=50, dest="min_rounds")
+    ap.add_argument("--season-min-rounds", type=int, default=20, dest="smr")
     a = ap.parse_args()
 
     for fmt in config.RATED_FORMATS:
