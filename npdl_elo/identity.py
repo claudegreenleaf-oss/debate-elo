@@ -355,15 +355,26 @@ def merge_duplicate_accounts(
     # Canonical schools matter here: "Cleveland" and "Cleveland HS (OR)" are one
     # programme, and without collapsing them two accounts of the same debater
     # look like they belong to different schools and are never considered.
+    #
+    # The directory only knows NPDL schools, so for the other three formats the
+    # fallback carries the weight - and a plain .lower() left "Menlo-Atherton"
+    # and "MenloAtherton" looking like different schools. config.school_key also
+    # drops punctuation and spacing, which is what actually makes the fallback
+    # work outside parliamentary.
     canon: dict[str, str] = {}
     try:
-        from . import rankings
+        from . import config, rankings
         index = rankings.school_lookup()
         for row in conn.execute("SELECT DISTINCT school FROM debaters WHERE school IS NOT NULL"):
             rec = rankings.canonicalise(row["school"], index)
-            canon[row["school"]] = (rec["name"] if rec else row["school"]).lower()
+            canon[row["school"]] = config.school_key(
+                rec["name"] if rec else row["school"])
     except Exception as exc:  # noqa: BLE001
         log.warning("school directory unavailable for merging: %s", exc)
+        from . import config
+        for row in conn.execute("SELECT DISTINCT school FROM debaters"
+                                " WHERE school IS NOT NULL"):
+            canon[row["school"]] = config.school_key(row["school"])
 
     # A real first name makes this far safer than surname alone - two Lees at
     # one school are only the same person if they are both, say, Rachel Lee.

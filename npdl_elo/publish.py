@@ -726,6 +726,54 @@ def _undecorated(name: str) -> str:
     return _DECORATION_RE.sub("", name).strip()
 
 
+_school_key = config.school_key
+
+
+def _collapse_school_variants(conn: sqlite3.Connection) -> int:
+    """Fold "MenloAtherton" and "Menlo Atherton" back into "Menlo-Atherton".
+
+    One school reaches us spelled several ways - "H.H. Dow", "HHDow", "H.HDow",
+    "HH Dow" - because every tab room types it afresh. Left alone each spelling
+    is a separate school, which inflates the singleton count, undercounts the
+    per-school statistics, and quietly weakens identity resolution: the
+    duplicate-account and transfer rules compare schools for equality, so two
+    records of the same debater that disagree on punctuation never merge.
+
+    The winner is the most common EXISTING spelling, not a canonical form of our
+    own invention - the page should show a name somebody actually typed. Ties go
+    to the longer spelling, which keeps the punctuated "Harvard-Westlake" over
+    "Harvard Westlake".
+
+    This does not conflate two genuinely different schools that happen to share
+    a name: schools are keyed by name throughout, so a second "St Mary's" was
+    already indistinguishable from the first before this ran.
+    """
+    counts: dict[str, int] = {}
+    for table in ("entries", "debaters"):
+        for school, n in conn.execute(
+                f"SELECT school, COUNT(*) FROM {table}"
+                f" WHERE school IS NOT NULL GROUP BY school"):
+            counts[school] = counts.get(school, 0) + n
+    groups: dict[str, list] = {}
+    for school in counts:
+        key = _school_key(school)
+        if len(key) >= 2:
+            groups.setdefault(key, []).append(school)
+    changed = 0
+    for variants in groups.values():
+        if len(variants) < 2:
+            continue
+        best = max(variants, key=lambda s: (counts[s], len(s)))
+        for other in variants:
+            if other == best:
+                continue
+            for table in ("entries", "debaters"):
+                conn.execute(f"UPDATE {table} SET school=? WHERE school=?",
+                             (best, other))
+            changed += 1
+    return changed
+
+
 def _surnames_for_labels(conn: sqlite3.Connection, table: str) -> dict[str, set]:
     """Surnames of the debaters filed under each entry-label-shaped school."""
     if table == "debaters":
@@ -1036,6 +1084,11 @@ def clean(conn: sqlite3.Connection) -> dict:
     stats["entry_labels_in_school_fixed"] = fixed
     stats["entry_labels_in_school_nulled"] = nulled
     _t = _phase("2b recover school labels", _t)
+
+    # 2c. One school, several spellings. Runs after recovery so the schools that
+    #     recovery just pulled out of entry labels are folded in too.
+    stats["school_variants_collapsed"] = _collapse_school_variants(conn)
+    _t = _phase("2c collapse school variants", _t)
 
     # 3. Speaker points that no scale can explain are not worth keeping.
     bad = conn.execute(

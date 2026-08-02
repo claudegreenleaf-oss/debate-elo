@@ -392,3 +392,17 @@ def season_of(start: str | None) -> int | None:
     except (ValueError, TypeError):
         return None
     return year if month >= 8 else year - 1
+
+_SCHOOL_KEY_RE = re.compile(r"[^a-z0-9]+")
+
+
+def school_key(name: str) -> str:
+    """Comparison form of a school name: case, spacing and punctuation removed.
+
+    One school reaches us spelled several ways - "H.H. Dow", "HHDow", "H.HDow",
+    "HH Dow" - because every tab room types it afresh. Anything that compares
+    two schools for equality has to compare these, not the raw strings: the
+    duplicate-account and transfer rules in `identity` do exactly that, and two
+    records of one debater that disagree only on a hyphen never merged.
+    """
+    return _SCHOOL_KEY_RE.sub("", (name or "").lower())

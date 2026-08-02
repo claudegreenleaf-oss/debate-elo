@@ -731,3 +731,48 @@ def test_decorated_junk_is_caught(decorated):
 def test_decorated_real_people_survive(decorated):
     from npdl_elo.publish import JUNK_DEBATER_RE, _undecorated
     assert not JUNK_DEBATER_RE.search(_undecorated(decorated))
+
+
+# --- One school, several spellings ------------------------------------------
+
+@pytest.mark.parametrize("a,b", [
+    ("Menlo-Atherton", "MenloAtherton"),
+    ("Menlo-Atherton", "Menlo Atherton"),
+    ("H.H. Dow", "HHDow"),
+    ("H.H. Dow", "HH Dow"),
+    ("Harvard-Westlake", "HArVaRd WeStLaKe"),
+    ("St Mary's", "St. Mary's"),
+    ("Bishop O'Dowd", "Bishop ODowd"),
+    ("De Soto", "DeSoto"),
+])
+def test_school_spellings_share_a_key(a, b):
+    from npdl_elo.publish import _school_key
+    assert _school_key(a) == _school_key(b)
+
+
+@pytest.mark.parametrize("a,b", [
+    # Distinct schools that must stay distinct.
+    ("Menlo", "Menlo-Atherton"),
+    ("Head-Royce", "Head Start"),
+    ("St Francis", "St Frances"),
+    ("Westfield", "Westfield/Watkinson"),
+    ("Lynbrook", "Lynbrook South"),
+])
+def test_different_schools_keep_different_keys(a, b):
+    from npdl_elo.publish import _school_key
+    assert _school_key(a) != _school_key(b)
+
+
+def test_variant_collapse_picks_the_commonest_spelling(tmp_path):
+    """The page should show a name somebody actually typed."""
+    import sqlite3
+    from npdl_elo.publish import _collapse_school_variants
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE entries (school TEXT)")
+    conn.execute("CREATE TABLE debaters (school TEXT)")
+    for s in ["Menlo-Atherton"] * 5 + ["MenloAtherton"] * 2 + ["Menlo Atherton"]:
+        conn.execute("INSERT INTO entries VALUES (?)", (s,))
+    changed = _collapse_school_variants(conn)
+    left = {r[0] for r in conn.execute("SELECT DISTINCT school FROM entries")}
+    assert left == {"Menlo-Atherton"}
+    assert changed == 2
