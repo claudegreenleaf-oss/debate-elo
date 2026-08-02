@@ -377,9 +377,12 @@ what should be expected between an Elo and a points-accumulation system. The
 two disagree most on *how far apart* the top debaters are, and Part 1 explains
 why: their deflator penalises attendance, ours does not.
 
-**Re-checked after the synthetic-bracket and placeholder cleaning**, against
-`/datasets/2026-national-varsity-lincoln-douglas`, to confirm the deletions did
-not degrade agreement. 14 of our LD 2025-26 top 20 appear in their top 25:
+**Re-checked after every deletion pass** — synthetic brackets, placeholders,
+camp exclusion and the 985 duplicate-account merges — against
+`/datasets/2026-national-varsity-lincoln-douglas`, to confirm none of it
+degraded agreement. It did not: the matching set is identical before and after,
+only the internal ranks moved. 13 of our LD 2025-26 top 20 appear in their top
+25.
 
 | ours | theirs | debater |
 |---|---|---|
@@ -389,8 +392,8 @@ not degrade agreement. 14 of our LD 2025-26 top 20 appear in their top 25:
 | 4 | 25 | Sarah Koshy (Greenhill) |
 | 6 | 4 | Sterling Utovac (Peninsula) |
 | 8 | 7 | Olivia Ohr (Marlborough) |
-| 10 | 21 | Abby Merges (Marlborough) |
-| 11 | 5 | Kaitlyn Tapia (Coppell) |
+| 10 | 5 | Kaitlyn Tapia (Coppell) |
+| 11 | 21 | Abby Merges (Marlborough) |
 | 12 | 13 | Salma Gheith (Horace Greeley) |
 | 13 | 10 | Zayn Charania (American Heritage Broward) |
 | 14 | 11 | Kaison Maruyama (Harvard-Westlake) |
@@ -399,11 +402,11 @@ not degrade agreement. 14 of our LD 2025-26 top 20 appear in their top 25:
 
 Three caveats, stated because the number is only as good as its units. Their
 public list identifies most entries by school plus initials ("Lynbrook BZ"), so
-the join is by initials and is ambiguous where a school has two debaters
-sharing them — "Harker SS" is either Sanjith Senthil or Sofia Shah, and both
-are in our top 20. Their season is 2026 and in progress; ours is 2025-26
-complete. And their ordering is OTR, so a rank gap is not by itself an error in
-either system.
+the join is by initials and is ambiguous where a school has two debaters sharing
+them: "Harker SS" is either Sanjith Senthil or Sofia Shah, and both are in our
+top 20 — which is why the count is 13 and not 14. Their season is 2026 and in
+progress; ours is 2025-26 complete. And their ordering is OTR, so a rank gap is
+not by itself an error in either system.
 
 The comparison is also **not available for parliamentary or policy**: Debate
 Land publishes neither, which is why the college-circuit and synthetic-bracket
