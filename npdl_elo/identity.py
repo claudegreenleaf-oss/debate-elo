@@ -378,6 +378,11 @@ def _states_of(conn: sqlite3.Connection) -> dict[int, set[str]]:
 DEFAULT_MAX_GAP_DAYS = 400
 
 
+# A duplicate made for one tournament is small by definition. Allowing more than
+# a few turns this from "registered twice" into "might be two people".
+MAX_DUPLICATE_TOURNAMENTS = 3
+
+
 def merge_duplicate_accounts(
     conn: sqlite3.Connection, max_gap_days: int = DEFAULT_MAX_GAP_DAYS,
     require_shared_state: bool = True
@@ -538,6 +543,100 @@ def merge_duplicate_accounts(
                 # season, so the two records overlap in time while still being
                 # one person. Never sharing a tournament is the real test.
                 merges.append((a, b))
+
+    # Third: the duplicate account created for a single big tournament. A
+    # registrar signing a school up for Harvard or the Glenbrooks makes a fresh
+    # Tabroom account for a student who already has one, so a long career gains
+    # a one- or two-tournament twin. These cluster exactly where that story
+    # predicts - Harvard 2016 and 2017, the Glenbrooks, the Barkley Forum, NSDA
+    # Nationals - and not at camps, which was the first guess and was wrong.
+    #
+    # The evidence is stronger than "same name, same school". The pair never
+    # shares a tournament, so the long-career id is ABSENT from the tournament
+    # where its twin appears: a debater with eleven Harvard-less seasons and a
+    # same-name, same-school id at Harvard is one person registered twice.
+    #
+    # Guards are deliberately tight, because a false merge fuses two real careers
+    # permanently while a missed one leaves two individually-correct records:
+    # exactly two accounts in the group, both names certain, never teammates,
+    # never at one tournament, the small side at most a few tournaments, and its
+    # span nested inside the long one.
+    #
+    # Identity comes from the RESOLVED display name here, not from `fullname`.
+    # fullname is built from the students roster, and the accounts this branch
+    # exists to catch are precisely the ones with no roster row - a registrar
+    # made them for one weekend. Keying on the roster made the branch blind to
+    # its own subject: Michael Tao, Kathy Liu and Nithin Chalapathi of West all
+    # kept a seven-round twin. resolve_all has already run by this point, so
+    # display_name carries the same "first last" the roster would have.
+    nested_pairs = 0
+    resolved_name: dict[int, str] = {}
+    for pid, disp in conn.execute(
+            "SELECT person_id, display_name FROM debaters"
+            " WHERE display_name IS NOT NULL"):
+        bare = re.sub(r"\s*\([^()]*\)\s*$", "", disp).strip().lower()
+        if " " in bare:                       # a real first name, as above
+            resolved_name[pid] = bare
+
+    # The school likewise cannot come from debaters.school. Most of that column
+    # is filled in later, by publish - at this point in the BUILD the one-weekend
+    # account usually has none, so requiring it silently dropped every pair this
+    # branch was written for. entries.school is set during ingest, so take the
+    # school the person actually competed under.
+    entry_school: dict[int, str] = {}
+    for pid, school in conn.execute(
+            "SELECT ed.person_id, e.school FROM entry_debaters ed"
+            " JOIN entries e USING (entry_id)"
+            " WHERE e.school IS NOT NULL AND TRIM(e.school) <> ''"):
+        entry_school.setdefault(pid, school)
+
+    by_school_name: dict[tuple, list[int]] = defaultdict(list)
+    for pid, who in resolved_name.items():
+        if pid in ambiguous or pid not in known:
+            continue
+        row = meta.get(pid)
+        school = (row["school"] if row else None) or entry_school.get(pid)
+        if not school:
+            continue
+        by_school_name[(canon.get(school, config.school_key(school)), who)].append(pid)
+
+    for ids in by_school_name.values():
+        if len(ids) < 2:
+            continue
+        # One long career plus however many one-weekend twins - NOT necessarily
+        # exactly two. Requiring a pair made the branch miss its own cases: a
+        # third Michael Tao account put the West group at three, the pair was
+        # skipped, and the third id was then merged away by the transfer rule
+        # anyway, leaving the twin behind. Take the largest account as the career
+        # and test every other member against it individually.
+        ids = sorted(ids, key=lambda p: len(tourns_of.get(p, set())), reverse=True)
+        big = ids[0]
+        tbig = tourns_of.get(big, set())
+        if not tbig:
+            continue
+        rb = meta.get(big)
+        if not (rb and rb["first_seen"] and rb["last_seen"]):
+            continue
+        for small in ids[1:]:
+            tsmall = tourns_of.get(small, set())
+            if not tsmall or len(tsmall) > MAX_DUPLICATE_TOURNAMENTS:
+                continue
+            if len(tbig) <= len(tsmall):
+                continue
+            if tbig & tsmall:                    # both at one tournament: two people
+                continue
+            if tuple(sorted((big, small))) in teammates:
+                continue
+            rs = meta.get(small)
+            if not (rs and rs["first_seen"] and rs["last_seen"]):
+                continue
+            if not (rb["first_seen"] <= rs["first_seen"]
+                    and rs["last_seen"] <= rb["last_seen"]):
+                continue                          # the twin sits inside the career
+            merges.append((big, small))
+            nested_pairs += 1
+    if nested_pairs:
+        log.info("  single-tournament duplicate accounts: %d", nested_pairs)
 
     # A debater can switch accounts twice, giving chains like A -> B -> C.
 
