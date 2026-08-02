@@ -408,3 +408,33 @@ either system.
 The comparison is also **not available for parliamentary or policy**: Debate
 Land publishes neither, which is why the college-circuit and synthetic-bracket
 findings in those two formats rest on internal evidence alone.
+
+### 5. Scope, checked against the TOC bid circuit
+
+tocbidlist.com is unreachable (307, its APIs 404), but the national circuit does
+not need a third-party list. Tabroom defines it directly as **circuit 228,
+"Tournament of Champions"** — Yale, Glenbrooks, Berkeley, Stanford, the Barkley
+Forum, Blake, Greenhill, Apple Valley and the rest. `tools/toc_circuit.py`
+crawls its calendar across 2013–2026 (679 tournament ids, saved to
+`data/toc_circuit_ids.txt`) and reports the overlap.
+
+| format | circuit tournaments in our data | circuit share of matches | circuit share of the top 100's entries |
+|---|---|---|---|
+| parli | 62 | 8.4% | 7.1% |
+| LD | 380 | 16.2% | **37.9%** |
+| PF | 369 | 18.6% | **35.0%** |
+| policy | 312 | 16.5% | **27.7%** |
+
+The question was never whether to rate *only* these — that discards four fifths
+of the data. It is whether the leaderboards measure circuit debate or measure
+who entered the most local tournaments. In the three national formats the top
+100 draw roughly **twice** the base rate of their rounds from bid tournaments,
+which is the enrichment you would want and did not have to be engineered: no
+part of the rating knows what a bid tournament is.
+
+Parliamentary is the exception at 7.1%, and correctly so — the NPDL is a
+separate league that does not compete on the TOC circuit, which is also why it
+is a separate pool.
+
+So the scope stands as it is, and the circuit list is kept as a *reporting*
+dimension rather than a filter.

@@ -776,3 +776,58 @@ def test_variant_collapse_picks_the_commonest_spelling(tmp_path):
     left = {r[0] for r in conn.execute("SELECT DISTINCT school FROM entries")}
     assert left == {"Menlo-Atherton"}
     assert changed == 2
+
+
+# --- Camp and institute tournaments -----------------------------------------
+#
+# Real debates, but practice under instruction. The detector is split in two
+# because a single pattern gets it wrong: "workshop" reads like a camp and is
+# not, while "camp" as a whole word is reliable and catches winter camps that a
+# summer-months rule would miss.
+
+@pytest.mark.parametrize("name,start", [
+    ("NSD Camp Tournament", "2020-07-01"),
+    ("Public Forum Boot Camp Debates", "2025-07-01"),
+    ("Michigan Summer Institute", "2012-08-01"),
+    ("NDF Boston Intensive", "2019-07-01"),
+    ("VBI Los Angeles", "2015-07-01"),
+    ("National Symposium for Debate", "2014-08-01"),
+    # Winter camps: caught by the word, not the month.
+    ("Camp Smilodon", "2026-02-01"),
+    ("Outreach x Win Winter Camp", "2026-01-01"),
+    ("Excel Debate Winter Camp", "2020-12-01"),
+    # No leading word boundary, or these are missed.
+    ("Nueva Summercamp Xtravaganza", "2019-07-01"),
+    ("Michigan Summer Institutes", "2015-08-01"),
+])
+def test_camp_tournaments_detected(name, start):
+    from npdl_elo.publish import is_camp_tournament
+    assert is_camp_tournament(name, start), f"{name} is a camp"
+
+
+@pytest.mark.parametrize("name,start", [
+    # "Workshop" is ordinary competition.
+    ("TCFL Fall Open Speech Debate Workshop", "2025-10-01"),
+    ("EastJackson Novice Workshop", "2020-10-01"),
+    ("Tyler Legacy HS UIL Debate Meet Congress Workshop", "2025-10-01"),
+    ("SADL 1st Middle School Debate Tournament Workshop", "2017-09-01"),
+    # An organisation that runs a camp also runs real tournaments.
+    ("The NDF Round Robin at Strake Jesuit", "2016-12-01"),
+    # A camp acronym out of season is not a camp.
+    ("NDF Invitational", "2019-11-01"),
+    # Substrings must not fire.
+    ("Campolindo Invitational", "2019-11-01"),
+    ("Berkeley Invitational", "2019-02-01"),
+    ("Harvard Invitational", "2020-02-01"),
+    # The trailing boundary is what keeps the leading one unnecessary: each of
+    # these continues with a word character after "camp".
+    ("Pittsburgh NSDA Campus Tournament", "2019-07-01"),
+    ("Big Cat Swing Online on NSDA Campus", "2019-07-01"),
+    ("2023 Campbell Aloha Classic", "2023-07-01"),
+    ("Robert D Nordyke Campus Invitational", "2019-07-01"),
+    ("DEE Torneo Campeon", "2019-07-01"),
+    ("Campolindo Parli Party", "2019-07-01"),
+])
+def test_real_tournaments_are_not_camps(name, start):
+    from npdl_elo.publish import is_camp_tournament
+    assert not is_camp_tournament(name, start), f"{name} is real competition"

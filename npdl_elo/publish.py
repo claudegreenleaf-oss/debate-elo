@@ -50,6 +50,67 @@ COLLEGE_CIRCUIT_SEED_RE = re.compile(
 # name - which would have deleted real debaters. A placeholder is a name that is
 # ENTIRELY a placeholder; a real name that merely starts with one of these
 # syllables is a real name.
+def _delete_tournaments(conn: sqlite3.Connection, ids) -> int:
+    """Remove tournaments and everything hanging off them.
+
+    Batched at 500 because SQLite caps host parameters, and ordered children
+    first so nothing is left pointing at a deleted parent.
+    """
+    ids = list(ids)
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        marks = ",".join("?" * len(chunk))
+        conn.execute(
+            f"DELETE FROM speaker_points WHERE ballot_id IN (SELECT ballot_id"
+            f" FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
+            f" WHERE tourn_id IN ({marks})))", chunk)
+        conn.execute(
+            f"DELETE FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
+            f" WHERE tourn_id IN ({marks}))", chunk)
+        conn.execute(
+            f"DELETE FROM entry_debaters WHERE entry_id IN (SELECT entry_id"
+            f" FROM entries WHERE tourn_id IN ({marks}))", chunk)
+        for table in ("matches", "rounds", "entries", "events", "tournaments"):
+            conn.execute(f"DELETE FROM {table} WHERE tourn_id IN ({marks})", chunk)
+    return len(ids)
+
+
+# Summer camp and institute tournaments. Real debates between real debaters, but
+# practice rounds under instruction: lab-assigned pairings, fields of beginners,
+# and no bearing on the circuit. They are excluded from the rated pool.
+#
+# The detector is split in two because the obvious single pattern is wrong.
+# "Workshop" reads like a camp and is not: the TCFL Fall Open Speech Debate
+# Workshop, UIL Debate Meets and half a dozen novice tournaments carry the word
+# and are ordinary competition. "Camp" as a whole word IS reliable, and catches
+# the winter camps (Camp Smilodon, Outreach Winter Camp, Excel Debate Winter
+# Camp) that a summer-months rule would miss. Everything else - institute,
+# intensive, and the camp acronyms - only counts in June, July or August, which
+# is what keeps the NDF's December round robin as the real competition it is.
+# No LEADING word boundary: "Nueva Summercamp Xtravaganza" is a camp and the
+# boundary blocked it. The TRAILING boundary is what keeps this safe - "Campus",
+# "Campbell" and "Campolindo" all continue with a word character after "camp"
+# and so never match.
+CAMP_WORD_RE = re.compile(r"camps?\b", re.I)
+CAMP_CONTEXT_RE = re.compile(
+    r"\b(?:institutes?|intensives?)\b"
+    r"|\b(?:vbi|nsd|sdi|ddi|endi|tdi|gdi|mndi|jdi|ndf|nsdi|cndi)\b"
+    r"|victory\s+briefs|national\s+symposium", re.I)
+# An organisation that runs a camp also runs real tournaments.
+NOT_CAMP_RE = re.compile(r"round\s*robin", re.I)
+CAMP_MONTHS = ("06", "07", "08")
+
+
+def is_camp_tournament(name: str | None, start: str | None) -> bool:
+    """True for a camp or institute practice tournament."""
+    name = name or ""
+    if NOT_CAMP_RE.search(name):
+        return False
+    if CAMP_WORD_RE.search(name):
+        return True
+    return bool(CAMP_CONTEXT_RE.search(name)) and (start or "")[5:7] in CAMP_MONTHS
+
+
 # A school literally named "School 4" or "Team B" is a tab room's synthetic
 # bracket, not a school. These reach the leaderboard as a school label - the
 # parli all-time list carried "Fakest Fakeriest (School 4)" at rank 13 - and a
@@ -983,21 +1044,7 @@ def clean(conn: sqlite3.Connection) -> dict:
     # Named>=4 so a three-entry fragment cannot be condemned by one label.
     synthetic = [t for t, (ph, named) in ph_by_tourn.items()
                  if named >= 4 and ph / named > 0.6]
-    for i in range(0, len(synthetic), 500):
-        chunk = synthetic[i:i + 500]
-        marks = ",".join("?" * len(chunk))
-        conn.execute(
-            f"DELETE FROM speaker_points WHERE ballot_id IN (SELECT ballot_id"
-            f" FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
-            f" WHERE tourn_id IN ({marks})))", chunk)
-        conn.execute(
-            f"DELETE FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
-            f" WHERE tourn_id IN ({marks}))", chunk)
-        conn.execute(
-            f"DELETE FROM entry_debaters WHERE entry_id IN (SELECT entry_id"
-            f" FROM entries WHERE tourn_id IN ({marks}))", chunk)
-        for table in ("matches", "rounds", "entries", "events", "tournaments"):
-            conn.execute(f"DELETE FROM {table} WHERE tourn_id IN ({marks})", chunk)
+    _delete_tournaments(conn, synthetic)
     # Whatever placeholder labels survive at real tournaments become NULL: an
     # absent school is honest, an invented one is not.
     nulled_ph = 0
@@ -1032,6 +1079,15 @@ def clean(conn: sqlite3.Connection) -> dict:
     stats["synthetic_bracket_tournaments_removed"] = len(synthetic)
     stats["placeholder_school_labels_nulled"] = nulled_ph
     _t = _phase("1b synthetic brackets", _t)
+
+    # 1c. Camp and institute tournaments: real debates, but practice under
+    #     instruction. Removed from the rated pool - about 2% of matches.
+    camps = [t for t, name, start in conn.execute(
+        "SELECT tourn_id, name, start FROM tournaments")
+        if is_camp_tournament(name, start)]
+    _delete_tournaments(conn, camps)
+    stats["camp_tournaments_removed"] = len(camps)
+    _t = _phase("1c camp tournaments", _t)
 
     # 2. Tidy school names: stray whitespace and duplicated spacing make the
     #    same school look like three different ones.

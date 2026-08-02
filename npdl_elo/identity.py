@@ -245,11 +245,23 @@ def resolve_all(conn: sqlite3.Connection) -> int:
             # signal worth strengthening - it is a coin flip, which is exactly
             # what set-iteration order should produce for a two-person entry.
             #
-            # Resolving these needs an ordered slot captured at ingest, and
-            # before that is worth building, the prior question is whether the
-            # dump carries a meaningful order at all: the per-ballot score list
-            # is SPEECH order, which in a two-person format alternates and does
-            # not correspond to the order of names in entries.name.
+            # The dump was then checked directly, and it carries no per-entry
+            # roster at all: a ballot has entry_code, entry_name and entry, and
+            # its score rows have only {speaker, value, tag, id}. There is no
+            # position field to capture, so a `slot` column has nothing to hold.
+            #
+            # The one ordering that does exist is the order of score rows within
+            # a ballot, and it is genuinely stable - 20,411 PF entries have a
+            # consistent first/second speaker across their rounds. It still does
+            # not answer the question: matched against entries whose names are
+            # certain, that order agrees with the order of names in entry_name
+            # 46.4% of the time. Speaking position is simply not the order the
+            # registration was typed in.
+            #
+            # Both available orderings have now been measured and both are coin
+            # flips. With this source the ambiguity is permanent, and the
+            # "Surname/Surname? #id" marker is the correct final answer rather
+            # than a placeholder for future work.
             #
             # Nor can propagation help these: 3,965 of a 4,000-person PF sample
             # have exactly one partner ever, so there is no second entry whose
