@@ -78,6 +78,23 @@ def shell() -> None:
 
     # The data scripts move into data/ so the generated files and the design
     # sources never sit in the same directory.
+    #
+    # Two transfer-layer tricks were tried here and both measured flat, so
+    # neither is in the build. Written down so they are not retried:
+    #
+    #   <link rel=preload>   The data <script>s sit in the raw HTML inside
+    #                        <helmet>, so Chrome's preload scanner already
+    #                        starts all five at ~60ms. A preload declaration on
+    #                        top of that changed nothing at 20 Mbps and was
+    #                        slightly worse at 5, having pushed React behind
+    #                        them.
+    #   fetchpriority=low    On the data <script>s, to let the three files the
+    #                        first paint waits on beat the two it does not.
+    #                        bundle-core still finished at 4.67s against 4.65s.
+    #
+    # The page is download-bound on data it genuinely needs, not on scheduling.
+    # See README for the part that would actually move: 31% of the transfer is
+    # not needed to paint, and freeing it needs an app-side guard.
     for name in DATA_FILES:
         before = f'<script src="./{name}"></script>'
         if before not in html:
