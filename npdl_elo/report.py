@@ -218,6 +218,9 @@ def season_leaderboard(
             rows[-1]["glicko2"] = None
             rows[-1]["glicko2_rd"] = None
             rows[-1]["rank_stat"] = None
+        n_sos = state.season_sos_n.get((season, pid), 0)
+        rows[-1]["sos"] = (round(state.season_sos_sum[(season, pid)] / n_sos, 1)
+                           if n_sos else None)
 
     # Peak WITHIN the season, for the same reason the career list uses peak: a
     # debater who ended the season on a loss should not fall below someone who

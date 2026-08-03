@@ -723,6 +723,10 @@ class EloState:
     # there from final ratings instead would leak the future.
     sos_sum: dict[int, float] = field(default_factory=dict)  # opponents faced
     sos_n: dict[int, int] = field(default_factory=dict)
+    # The same accumulator per season, so a standing can show the difficulty of
+    # the schedule that season rather than of a whole career.
+    season_sos_sum: dict[tuple, float] = field(default_factory=dict)
+    season_sos_n: dict[tuple, int] = field(default_factory=dict)
     last_season: int | None = None
     history: list[tuple] = field(default_factory=list)
     # Per-debater, per-round record, populated only when run_elo is asked for
@@ -1189,6 +1193,8 @@ def run_elo(
     st_speak_n = state.speak_n
     st_sos_sum = state.sos_sum
     st_sos_n = state.sos_n
+    st_ssos_sum = state.season_sos_sum
+    st_ssos_n = state.season_sos_n
     st_league_rounds = state.league_rounds
     st_season_games = state.season_games
     st_season_wins = state.season_wins
@@ -1396,6 +1402,9 @@ def run_elo(
             for pid in _side:
                 st_sos_sum[pid] = st_sos_sum.get(pid, 0.0) + _faced
                 st_sos_n[pid] = st_sos_n.get(pid, 0) + 1
+                _sk = (m.season, pid)
+                st_ssos_sum[_sk] = st_ssos_sum.get(_sk, 0.0) + _faced
+                st_ssos_n[_sk] = st_ssos_n.get(_sk, 0) + 1
 
         _lg = leagues.get(m.tourn_id) if leagues else None
         for pid in everyone:

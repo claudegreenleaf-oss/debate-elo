@@ -346,6 +346,29 @@ def cmd_page(args):
     print(f"\nOpen it directly - no server needed:\n  {out}")
 
 
+def cmd_site(args):
+    """Build the liquid-glass site straight from the live database.
+
+    Same first step as ``page``: re-export the bundle from the current
+    connection, so the site is built from what the engine holds now rather than
+    from whatever ``data/bundle.json`` happened to be left over. Then hand it to
+    site/build.py, which regenerates the data files and assembles dist/.
+    """
+    import subprocess, sys as _sys
+    conn = db.connect()
+    path = bundle_mod.write(conn, _load_params())
+    size = os.path.getsize(path) / 1e6
+    print(f"bundle  {path}  ({size:.2f} MB)")
+    build = ROOT / "site" / "build.py"
+    cmd = [_sys.executable, str(build)]
+    if args.shell_only:
+        cmd.append("--shell-only")
+    subprocess.run(cmd, check=True)
+    out = ROOT / "site" / "dist"
+    print(f"\nServe it:\n  python3 -m http.server 8731 --directory {out}")
+    print(f"Publish it:\n  ./site/deploy.sh")
+
+
 def cmd_ask(args):
     """Answer a natural-language question, or open a prompt if none is given."""
     from . import ask as ask_mod
@@ -549,6 +572,11 @@ def main(argv=None):
 
     p = sub.add_parser("page", help="build the standalone search page (one HTML file)")
     p.set_defaults(func=cmd_page)
+
+    p = sub.add_parser("site", help="build the liquid-glass site from the live database")
+    p.add_argument("--shell-only", action="store_true",
+                   help="rebuild the HTML shell only, leave the data files alone")
+    p.set_defaults(func=cmd_site)
 
     p = sub.add_parser("serve", help="serve the page on localhost (no size limit)")
     p.add_argument("--port", type=int, default=8777)

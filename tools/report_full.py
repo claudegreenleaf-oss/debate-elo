@@ -39,23 +39,24 @@ def board(conn, season, limit, min_rounds):
         "SELECT name, elo, peak AS peak,"
         "       COALESCE(rank_stat, peak) AS rating,"
         "       rounds, wins, win_pct,"
-        "       season AS first_season, season AS last_season, NULL AS sos"
+        "       season AS first_season, season AS last_season, sos"
         "  FROM season_ratings WHERE season = ? AND rounds >= ?"
         " ORDER BY rating DESC LIMIT ?", (season, min_rounds, limit)).fetchall()
 
 
 def render(rows, title):
     print(f"\n  {title}")
-    print(f"  {'#':>3} {'rating':>7} {'peak':>7} {'now':>7} {'rds':>4}"
-          f" {'W-L':>9} {'win%':>6}  debater")
+    print(f"  {'#':>3} {'rating':>7} {'peak':>7} {'rds':>4} {'W-L':>9}"
+          f" {'win%':>6} {'opp':>7}  debater")
     print("  " + "-" * 76)
     for i, r in enumerate(rows, 1):
         w = r["wins"] or 0
         rec = f"{w:.0f}-{(r['rounds'] or 0) - w:.0f}"
         pct = f"{r['win_pct']:.1f}%" if r["win_pct"] is not None else "-"
+        sos = f"{r['sos']:7.0f}" if r["sos"] is not None else "      -"
         print(f"  {i:>3} {r['rating'] or 0:7.1f} {r['peak'] or 0:7.1f}"
-              f" {r['elo'] or 0:7.1f} {r['rounds'] or 0:>4}"
-              f" {rec:>9} {pct:>6}  {(r['name'] or '?')[:42]}")
+              f" {r['rounds'] or 0:>4} {rec:>9} {pct:>6} {sos}"
+              f"  {(r['name'] or '?')[:42]}")
 
 
 def distribution(conn):
