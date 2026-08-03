@@ -1520,6 +1520,10 @@ def run_glicko(
     # prediction needs, and wrong for "how good were they", which is what a
     # leaderboard asks. Ranking on the aged value buried Steven Herman at 2456th.
     final: dict[int, _G] = {}
+    # Same freeze, per season: a debater's state at their last round IN that
+    # season, so a season standing is ranked on the evidence that season
+    # actually produced rather than on a career-final or time-aged value.
+    season_final: dict[tuple[int, int], _G] = {}
     preds: list[Pred] = []
     seen_count: dict[int, int] = {}
 
@@ -1569,8 +1573,9 @@ def run_glicko(
         for pid, results in outcomes.items():
             players[pid] = _update(snap[pid], results, params.tau)
             final[pid] = players[pid]
+            season_final[(season, pid)] = players[pid]
 
-    return players, preds, final
+    return players, preds, final, season_final
 
 
 def _update(p: _G, results: list[tuple[_G, float]], tau: float) -> _G:

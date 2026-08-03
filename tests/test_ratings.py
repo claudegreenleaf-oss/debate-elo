@@ -206,7 +206,7 @@ def test_glicko_rd_shrinks_with_games():
               gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
         for i in range(1, 15)
     ]
-    _, _, players = run_glicko(matches, params)
+    _, _, players, _ = run_glicko(matches, params)
     _, rd = glicko_rating(players[1])
     assert rd < params.rd_init
 
@@ -220,7 +220,7 @@ def test_glicko_winner_outranks_loser():
               gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
         for i in range(1, 6)
     ]
-    _, _, players = run_glicko(matches, params)
+    _, _, players, _ = run_glicko(matches, params)
     assert glicko_rating(players[1])[0] > glicko_rating(players[3])[0]
 
 
@@ -233,7 +233,7 @@ def test_glicko_predictions_are_probabilities():
               gov=(1, 2), opp=(3, 4), sort_key=f"k{i}")
         for i in range(1, 6)
     ]
-    _, preds, _ = run_glicko(matches, params)
+    _, preds, _, _ = run_glicko(matches, params)
     assert all(0.0 < p.expected < 1.0 for p in preds)
     assert all(math.isfinite(p.expected) for p in preds)
 
@@ -1024,7 +1024,7 @@ def test_glicko_final_state_is_frozen_at_the_last_round():
     """
     from npdl_elo.ratings import run_glicko, GlickoParams
     matches = _two_season_matches()
-    live, _, final = run_glicko(matches, GlickoParams())
+    live, _, final, _ = run_glicko(matches, GlickoParams())
     quitter = 1          # only competes in the first season
     stayer = 3           # competes in both
     assert final[quitter].phi <= live[quitter].phi, (

@@ -48,7 +48,7 @@ def leaderboard(
     glicko: dict[int, tuple[float, float]] = {}
     if with_glicko:
         gp = GlickoParams(side_adv=params.side_adv)
-        _, _, players = run_glicko(matches, gp)
+        _, _, players, _ = run_glicko(matches, gp)
         glicko = {pid: glicko_rating(g) for pid, g in players.items()}
 
     last_season: dict[int, int] = {}
@@ -135,6 +135,10 @@ def season_index(matches) -> dict:
 # rating cannot speak to at all - a season that is almost entirely carry-in.
 SEASON_RANK_MIN = 10
 
+# How many rating deviations below the Glicko estimate a standing sits. Same
+# value the career list uses; see publish.RANK_RD_MULT for how it was fitted.
+RANK_RD_MULT = 3.0
+
 
 def season_leaderboard(
     conn: sqlite3.Connection,
@@ -147,6 +151,7 @@ def season_leaderboard(
     state=None,
     people=None,
     divisions_by_season=None,
+    glicko_season=None,
 ) -> list[dict]:
     """Ranking *as that season stood*, not as it looks today.
 
@@ -200,13 +205,28 @@ def season_leaderboard(
             "win_pct": round(100 * wins / games, 1),
             "divisions": ",".join(sorted(divisions.get(pid, ()))),
         })
+        # The same conservative bound the career list uses, on this season's own
+        # evidence. Without it a season was ordered on peak, which is a maximum
+        # and so inflated by exactly the noise a thin season carries most of.
+        g = (glicko_season or {}).get((season, pid))
+        if g is not None:
+            g_r, g_rd = glicko_rating(g)
+            rows[-1]["glicko2"] = round(g_r, 1)
+            rows[-1]["glicko2_rd"] = round(g_rd, 1)
+            rows[-1]["rank_stat"] = round(g_r - RANK_RD_MULT * g_rd, 1)
+        else:
+            rows[-1]["glicko2"] = None
+            rows[-1]["glicko2_rd"] = None
+            rows[-1]["rank_stat"] = None
 
     # Peak WITHIN the season, for the same reason the career list uses peak: a
     # debater who ended the season on a loss should not fall below someone who
     # never rose as high. season_ratings.rank comes from here, and the season
     # report already ordered by peak - so ordering by elo made the stored rank
     # disagree with the list every reader sees.
-    rows.sort(key=lambda r: -r["peak"])
+    # Ordered by the conservative bound where it exists, peak otherwise.
+    rows.sort(key=lambda r: -(r["rank_stat"] if r["rank_stat"] is not None
+                              else r["peak"]))
 
     # Ranked in two batches. A season rating is dominated by whatever the debater
     # CARRIED IN until they have played enough of the season to move it, so a

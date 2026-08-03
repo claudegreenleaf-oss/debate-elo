@@ -28,3 +28,17 @@ extension/data/snapshot.json
 # copy of the pairing engine - having two of it invites editing the wrong one.
 *.orig
 sidelock_rows.json
+
+# The built site: ~8.5MB, entirely reproducible by `python site/build.py`.
+# It is published straight to the gh-pages branch, never committed to main.
+site/dist/
+# The design's own data snapshots. build_data.js reproduces core, history and
+# agg from data/bundle.json byte-for-byte, so these are only the oracle for
+# `--verify`; re-export the handoff bundle from claude.ai/design to run it.
+# bundle-riv.js and bundle-circ.js are NOT ignored - the build still needs them.
+site/src/bundle-core.js
+site/src/bundle-history.js
+site/src/bundle-agg.js
+
+# Visual-verification runs from the opencode/proofshot skill.
+proofshot-artifacts/

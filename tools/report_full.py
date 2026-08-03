@@ -36,10 +36,12 @@ def board(conn, season, limit, min_rounds):
             "  FROM debater_ratings WHERE rounds >= ?"
             " ORDER BY rating DESC LIMIT ?", (min_rounds, limit)).fetchall()
     return conn.execute(
-        "SELECT name, elo, peak AS peak, peak AS rating, rounds, wins, win_pct,"
+        "SELECT name, elo, peak AS peak,"
+        "       COALESCE(rank_stat, peak) AS rating,"
+        "       rounds, wins, win_pct,"
         "       season AS first_season, season AS last_season, NULL AS sos"
         "  FROM season_ratings WHERE season = ? AND rounds >= ?"
-        " ORDER BY peak DESC LIMIT ?", (season, min_rounds, limit)).fetchall()
+        " ORDER BY rating DESC LIMIT ?", (season, min_rounds, limit)).fetchall()
 
 
 def render(rows, title):

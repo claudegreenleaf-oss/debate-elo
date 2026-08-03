@@ -217,6 +217,9 @@ CREATE TABLE IF NOT EXISTS season_ratings (
     win_pct     REAL,
     divisions   TEXT,
     rank        INTEGER,    -- rank within the season
+    glicko2     REAL,       -- this season's own evidence, frozen at its last
+    glicko2_rd  REAL,       -- round rather than aged forward or career-final
+    rank_stat   REAL,       -- glicko2 - RANK_RD_MULT*rd; ORDERS the season list
     provisional INTEGER,    -- 1 = fewer than SEASON_RANK_MIN rounds, so the
                             -- rating is mostly what they carried in and the
                             -- rank is approximate. Ranked after the settled
@@ -279,8 +282,8 @@ LEFT JOIN debater_speaks s USING (person_id);
 
 DROP VIEW IF EXISTS v_season_ranks;
 CREATE VIEW v_season_ranks AS
-SELECT season, rank, provisional, name, school, elo, change, peak, rounds,
-       wins, win_pct, divisions, person_id
+SELECT season, rank, provisional, name, school, elo, change, peak, rank_stat,
+       glicko2, glicko2_rd, rounds, wins, win_pct, divisions, person_id
 FROM season_ratings ORDER BY season DESC, rank;
 
 DROP VIEW IF EXISTS v_matches;
@@ -1354,7 +1357,9 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     # season_ratings survives `build` - the shard merge deliberately preserves
     # published tables - so CREATE TABLE IF NOT EXISTS never adds a new column
     # and the INSERT below fails on every already-published copy.
-    _ensure_columns(conn, "season_ratings", {"provisional": "INTEGER"})
+    _ensure_columns(conn, "season_ratings", {
+        "provisional": "INTEGER", "glicko2": "REAL", "glicko2_rd": "REAL",
+        "rank_stat": "REAL"})
     matches = load_matches(conn)
     if not matches:
         raise SystemExit("No matches to publish - run `build` first.")
@@ -1370,7 +1375,8 @@ def publish(conn: sqlite3.Connection, params: EloParams,
                        leagues=leagues, speaks=speak_z)
     # The frozen end-of-career state, not the value aged forward to today:
     # a leaderboard asks how good someone WAS.
-    _, _, players = run_glicko(matches, GlickoParams(side_adv=params.side_adv))
+    _, _, players, glicko_season = run_glicko(
+        matches, GlickoParams(side_adv=params.side_adv))
     glicko = {pid: glicko_rating(g) for pid, g in players.items()}
 
     sos = strength_of_schedule(state)
@@ -1481,15 +1487,25 @@ def publish(conn: sqlite3.Connection, params: EloParams,
         for row in report.season_leaderboard(
             conn, matches, params, season=season, min_games=1, limit=10**9,
             state=state, people=_people, divisions_by_season=_season_div,
+            glicko_season=glicko_season,
         ):
             _season_rows.append(
                 (season, row["person_id"], row["name"], row["school"], row["elo"],
                  row["start_elo"], row["change"], row["peak"], row["rounds"],
                  row["wins"], row["win_pct"], row["divisions"], row["rank"],
-                 row.get("provisional", 0)))
+                 row.get("glicko2"), row.get("glicko2_rd"),
+                 row.get("rank_stat"), row.get("provisional", 0)))
     # One statement rather than 211k of them for public forum.
     conn.executemany(
-        "INSERT OR REPLACE INTO season_ratings VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        # Columns NAMED, never positional. _ensure_columns appends a new column
+        # at the END of the physical layout, so a bare VALUES list silently
+        # writes glicko2 into provisional on any database that predates them -
+        # which is every already-published copy.
+        "INSERT OR REPLACE INTO season_ratings"
+        " (season, person_id, name, school, elo, start_elo, change, peak,"
+        "  rounds, wins, win_pct, divisions, rank, glicko2, glicko2_rd,"
+        "  rank_stat, provisional)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         _season_rows)
 
     conn.execute("DELETE FROM debater_speaks")

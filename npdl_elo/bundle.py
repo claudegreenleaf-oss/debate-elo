@@ -424,8 +424,8 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
         # standings - but dropping them makes a profile page look broken, and
         # the flag lets the page say which it is.
         "season_ranks": _table(conn, """
-            SELECT season, person_id, rank, provisional, elo, change, rounds,
-                   win_pct
+            SELECT season, person_id, rank, provisional, elo, change,
+                   rank_stat, rounds, win_pct
             FROM season_ratings ORDER BY season DESC, rank"""),
         "judges": {"fields": ["judge_id", "name", "ballots", "tournaments", "events",
                               "gov_rate", "elim_share", "first_season", "last_season",
