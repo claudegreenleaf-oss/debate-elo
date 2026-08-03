@@ -143,12 +143,36 @@ def core_anchor(conn: sqlite3.Connection, matches, ratings: dict,
 # a leaderboard, which is a reassuring place for the data to land.
 RANK_RD_MULT = 3.0
 
-# core_anchor below is REPORTED, not subtracted. Discounting by it was measured
-# and rejected twice over: the gain flipped sign once Glicko inherited the Elo
-# engine's team and season handling (2025-26 0.660 -> 0.664 but 2023-24 0.675 ->
-# 0.669), and ranking by anchor ALONE already scores 0.424 against the rating's
-# 0.434, so most of the apparent gain was that confound rather than skill. The
-# measurement stands on its own as a diagnostic.
+# A rating is comparable to the field only through the chain of rounds joining
+# it to the field. With no rounds against the core there is no chain, so the
+# cluster's whole offset from everyone else is unknown - and that unknown is
+# shared by every member of it, on top of each member's own rd.
+#
+# It therefore enters as UNCERTAINTY, not as a penalty:
+#
+#     rd_effective = sqrt(rd**2 + (ANCHOR_PRIOR_RD / sqrt(1 + core_rounds))**2)
+#
+# The FORM follows from what rd means; only the width is chosen, and it is
+# chosen against what it does rather than by fitting the league - that table
+# ranks NPDL members and so cannot tell "weak" from "not in the league", which
+# is precisely the population at issue.
+#
+#   width   2025-26  2023-24   unanchored left in the top 40
+#     0      0.6599   0.6751        4
+#    60      0.6695   0.6801        2
+#   120      0.6676   0.6719        0     <- chosen
+#   200      0.6453   0.6528        0
+#   350      0.6139   0.6270        0
+#
+# 120 is the smallest width that clears the top 40 of debaters who have never
+# met it, and it costs nothing to do so - better than no anchoring in one era
+# and a shade worse in the other. Going to the full prior width of 350 was the
+# first attempt and was simply too blunt: it also demotes debaters with modest
+# but real anchoring, and the agreement collapses.
+#
+# At 120 the added uncertainty is 120 at zero anchoring rounds, 26 at twenty,
+# 12 at a hundred - it disappears for anyone who meets the field at all.
+ANCHOR_PRIOR_RD = 120.0
 
 
 # A school literally named "School 4" or "Team B" is a tab room's synthetic
@@ -1424,7 +1448,7 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     glicko = {pid: glicko_rating(g) for pid, g in players.items()}
 
     sos = strength_of_schedule(state)
-    anchor = core_anchor(conn, matches, state.peak)  # diagnostic only
+    anchor = core_anchor(conn, matches, state.peak)
     records = split_records(matches)
     # The error bar is expressed on the scale of the published ratings, so the
     # spread of those ratings is what it is measured against.
@@ -1517,8 +1541,10 @@ def publish(conn: sqlite3.Connection, params: EloParams,
              elo_lcb_for(se_fit, round(rating, 1), games),
              rk.get("peak_posterior"), rk.get("peak_sd"), rk.get("peak_date"),
              rk.get("peak_lcb"),
-             (round(g_rating - RANK_RD_MULT * g_rd, 1)
-              if g_rating and g_rd else None),
+             (round(g_rating - RANK_RD_MULT * math.sqrt(
+                 g_rd ** 2
+                 + (ANCHOR_PRIOR_RD / math.sqrt(1.0 + anchor.get(pid, 0))) ** 2
+             ), 1) if g_rating and g_rd else None),
              rk.get("drift_band")),
         )
 
