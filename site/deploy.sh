@@ -52,12 +52,23 @@ touch "$TMP/.nojekyll"
 git -C "$TMP" init -q
 git -C "$TMP" checkout -q -b "$BRANCH"
 git -C "$TMP" add -A
-git -C "$TMP" -c user.email="$(git config user.email)" \
-              -c user.name="$(git config user.name)" \
+# This repo has no user.name/user.email set - commits here take their identity
+# from the system default - so fall back to whoever authored the last commit
+# rather than failing with "empty ident name".
+NAME=$(git config user.name || true)
+MAIL=$(git config user.email || true)
+[ -n "$NAME" ] || NAME=$(git log -1 --format='%an')
+[ -n "$MAIL" ] || MAIL=$(git log -1 --format='%ae')
+git -C "$TMP" -c user.email="$MAIL" -c user.name="$NAME" \
               commit -q -m "Debate Elo site: $(date -u '+%Y-%m-%d %H:%M UTC')"
 git -C "$TMP" push -q --force "$REMOTE" "$BRANCH"
 
-SLUG=$(printf '%s' "$REMOTE" | sed -E 's#.*[:/]([^/]+/[^/]+?)(\.git)?$#\1#')
-OWNER=${SLUG%%/*}; REPO=${SLUG##*/}
+# owner/repo out of either git@host:owner/repo.git or https://host/owner/repo.git.
+# Done with shell parameter expansion rather than sed: BSD sed has no lazy
+# quantifier, so the obvious one-liner works on Linux and fails on macOS.
+SLUG=${REMOTE%.git}
+SLUG=${SLUG##*:}
+OWNER=$(basename "$(dirname "$SLUG")")
+REPO=$(basename "$SLUG")
 echo "deploy: pushed $BRANCH to $SLUG"
 echo "deploy: https://${OWNER}.github.io/${REPO}/"
