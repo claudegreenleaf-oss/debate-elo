@@ -111,11 +111,44 @@ def is_camp_tournament(name: str | None, start: str | None) -> bool:
     return bool(CAMP_CONTEXT_RE.search(name)) and (start or "")[5:7] in CAMP_MONTHS
 
 
+def core_anchor(conn: sqlite3.Connection, matches, ratings: dict,
+                core_size: int = 200) -> dict[int, int]:
+    """Rounds each debater has played against the strongest part of the field.
+
+    Elo compares two debaters only through the chain of rounds joining them, so
+    a rating built entirely inside one cluster is internally consistent and only
+    loosely tied to everyone else's. Four of the parliamentary top forty had
+    never debated ANYONE in the top two hundred - Q300's and AN's entries - which
+    makes their rating "beat these people", not "would beat the field".
+
+    Glicko's rd cannot express this. It counts how many rounds, not who against,
+    so a debater with eighty rounds inside a closed pool looks precisely as well
+    determined as one with eighty against the circuit.
+    """
+    core = {pid for pid, _ in sorted(ratings.items(), key=lambda kv: -kv[1])
+            [:core_size]}
+    anchor: dict[int, int] = {}
+    for m in matches:
+        for side, other in ((m.gov, m.opp), (m.opp, m.gov)):
+            hits = sum(1 for q in other if q in core)
+            if hits:
+                for p in side:
+                    anchor[p] = anchor.get(p, 0) + hits
+    return anchor
+
+
 # How many rating deviations below the Glicko estimate the headline ordering
 # sits. Fitted against the NPDL table with recency held fixed - 1x scores 0.580,
 # 2x 0.622, 3x 0.647, 4x 0.582 - and 3 is also the convention TrueSkill uses for
 # a leaderboard, which is a reassuring place for the data to land.
 RANK_RD_MULT = 3.0
+
+# core_anchor below is REPORTED, not subtracted. Discounting by it was measured
+# and rejected twice over: the gain flipped sign once Glicko inherited the Elo
+# engine's team and season handling (2025-26 0.660 -> 0.664 but 2023-24 0.675 ->
+# 0.669), and ranking by anchor ALONE already scores 0.424 against the rating's
+# 0.434, so most of the apparent gain was that confound rather than skill. The
+# measurement stands on its own as a diagnostic.
 
 
 # A school literally named "School 4" or "Team B" is a tab room's synthetic
@@ -1376,11 +1409,22 @@ def publish(conn: sqlite3.Connection, params: EloParams,
                        leagues=leagues, speaks=speak_z)
     # The frozen end-of-career state, not the value aged forward to today:
     # a leaderboard asks how good someone WAS.
+    # The Glicko run inherits the Elo engine's tuned team and season handling.
+    # Textbook Glicko-2 treats every debater as independent and every season
+    # boundary as pure uncertainty, and it showed: it lost 0.024-0.049 log loss
+    # to the Elo engine, and ranked worse against the league too. Carrying these
+    # two across recovers a fifth of the prediction gap and, more to the point
+    # here, lifts agreement from 0.648 to 0.662 (2025-26) and 0.663 to 0.675
+    # (2023-24). They are read from the format's own tuned parameters rather
+    # than fixed, so each pool keeps its own.
     _, _, players, glicko_season = run_glicko(
-        matches, GlickoParams(side_adv=params.side_adv))
+        matches, GlickoParams(side_adv=params.side_adv,
+                              season_carry=params.season_carry,
+                              partner_alpha=params.partner_alpha))
     glicko = {pid: glicko_rating(g) for pid, g in players.items()}
 
     sos = strength_of_schedule(state)
+    anchor = core_anchor(conn, matches, state.peak)  # diagnostic only
     records = split_records(matches)
     # The error bar is expressed on the scale of the published ratings, so the
     # spread of those ratings is what it is measured against.

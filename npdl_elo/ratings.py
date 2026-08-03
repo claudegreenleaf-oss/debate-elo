@@ -1491,6 +1491,18 @@ class GlickoParams:
     vol_init: float = 0.06
     side_adv: float = 0.0
     season_rd_bump: float = 50.0
+    # --- carried over from the Elo engine -----------------------------------
+    # Textbook Glicko-2 treats every round as one unit of evidence, which threw
+    # away most of what this project had already learned: it lost 0.024 (parli)
+    # to 0.049 (policy) log loss to the tuned Elo engine, about 40% of the whole
+    # edge over a coin flip. These enter where evidence is accumulated, which is
+    # the natural place for them - a round on a five-judge panel IS more evidence
+    # than a round on one.
+    panel_exp: float = 0.0      # weight a round by n_ballots ** panel_exp
+    elim_weight: float = 1.0    # elimination rounds carry more
+    field_exp: float = 0.0      # weight by field size ** field_exp
+    season_carry: float = 1.0   # regress mu toward the mean between seasons
+    partner_alpha: float = 1.0  # 1.0 = plain mean of partners, as before
 
 
 @dataclass
@@ -1552,9 +1564,11 @@ def run_glicko(
     for _tid, season, group in periods:
         if last_season is not None and season != last_season:
             bump = params.season_rd_bump / GLICKO_SCALE
+            carry = params.season_carry
             for pid, p in players.items():
-                players[pid] = _G(p.mu, min(math.sqrt(p.phi**2 + bump**2),
-                                            params.rd_init / GLICKO_SCALE), p.sigma)
+                players[pid] = _G(p.mu * carry,
+                                  min(math.sqrt(p.phi**2 + bump**2),
+                                      params.rd_init / GLICKO_SCALE), p.sigma)
         last_season = season
 
         # Snapshot: everyone in this tournament is rated as they were on arrival.
@@ -1563,9 +1577,9 @@ def run_glicko(
 
         side = params.side_adv / GLICKO_SCALE
         for m in group:
-            g_mu = sum(snap[p].mu for p in m.gov) / len(m.gov)
+            g_mu = _team_mu([snap[p].mu for p in m.gov], params.partner_alpha)
             g_phi = math.sqrt(sum(snap[p].phi ** 2 for p in m.gov)) / len(m.gov)
-            o_mu = sum(snap[p].mu for p in m.opp) / len(m.opp)
+            o_mu = _team_mu([snap[p].mu for p in m.opp], params.partner_alpha)
             o_phi = math.sqrt(sum(snap[p].phi ** 2 for p in m.opp)) / len(m.opp)
 
             if predict_from is None or m.date >= predict_from:
@@ -1574,10 +1588,19 @@ def run_glicko(
             for pid in m.gov + m.opp:
                 seen_count[pid] = seen_count.get(pid, 0) + 1
 
+            w = 1.0
+            if params.panel_exp:
+                w *= max(m.n_ballots or 1, 1) ** params.panel_exp
+            if m.is_elim and params.elim_weight != 1.0:
+                w *= params.elim_weight
+            if params.field_exp and m.field_size:
+                w *= max(m.field_size, 1) ** params.field_exp
             for pid in m.gov:
-                outcomes.setdefault(pid, []).append((_G(o_mu - side, o_phi, 0.0), m.gov_score))
+                outcomes.setdefault(pid, []).append(
+                    (_G(o_mu - side, o_phi, 0.0), m.gov_score, w))
             for pid in m.opp:
-                outcomes.setdefault(pid, []).append((_G(g_mu + side, g_phi, 0.0), 1.0 - m.gov_score))
+                outcomes.setdefault(pid, []).append(
+                    (_G(g_mu + side, g_phi, 0.0), 1.0 - m.gov_score, w))
 
         for pid, results in outcomes.items():
             players[pid] = _update(snap[pid], results, params.tau)
@@ -1587,18 +1610,38 @@ def run_glicko(
     return players, preds, final, season_final
 
 
-def _update(p: _G, results: list[tuple[_G, float]], tau: float) -> _G:
+def _team_mu(mus: list[float], alpha: float) -> float:
+    """How a partnership's strength aggregates from its members.
+
+    alpha = 1 is the plain mean. Below 1 the stronger partner counts for more,
+    which is what the Elo engine found: a strong debater carries a weak one
+    further than an average would imply.
+    """
+    if len(mus) == 1 or alpha >= 1.0:
+        return sum(mus) / len(mus)
+    hi, lo = max(mus), min(mus)
+    return alpha * hi + (1.0 - alpha) * lo
+
+
+def _update(p: _G, results, tau: float) -> _G:
+    """Glicko-2 update, with each result carrying a weight.
+
+    A weight scales how much evidence a round contributes, which is exactly
+    where panel size, elimination status and field size belong: they change how
+    much a result tells us, not what it says. Weight 1.0 throughout reproduces
+    textbook Glicko-2 exactly.
+    """
     if not results:
         phi = math.sqrt(p.phi**2 + p.sigma**2)
         return _G(p.mu, phi, p.sigma)
 
     v_inv = 0.0
     delta_sum = 0.0
-    for opp, score in results:
+    for opp, score, w in results:
         gj = _g(opp.phi)
         ej = _e(p.mu, opp.mu, opp.phi)
-        v_inv += gj * gj * ej * (1 - ej)
-        delta_sum += gj * (score - ej)
+        v_inv += w * gj * gj * ej * (1 - ej)
+        delta_sum += w * gj * (score - ej)
     if v_inv <= 0:
         return p
     v = 1.0 / v_inv
