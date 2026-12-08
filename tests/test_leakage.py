@@ -44,12 +44,18 @@ def _stream():
     return out
 
 
-# Speaks live and loud: the fusion on, the split on, the margin on. If any of
-# these paths can leak, this configuration is where it shows.
+# Speaks live and loud: the fusion on, the split on, the margin on, the own-z
+# credit on. If any of these paths can leak, this configuration is where it
+# shows. speak_credit is here because without it these tests are VACUOUS for
+# that path: it reads the round's own speaker points and applies them in the
+# UPDATE - legitimate, and the same shape as margin_weight - but nothing
+# otherwise asserts it stays out of that round's own FORECAST, and
+# tools/ablation.py's constraint 3 ("zero speaks leakage, by
+# tests/test_leakage.py") would pass without ever touching it.
 LOUD = EloParams(
     speak_a=1.0, speak_gamma=260.0, speak_ke=12.0, speak_ks=1.0,
     speak_max_games=0, partner_split=0.25, margin_weight=0.6, margin_ramp=0.0,
-    monotone_result=False,
+    speak_credit=0.25, monotone_result=False,
 )
 
 

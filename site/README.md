@@ -12,7 +12,7 @@ python site/build.py                   # build from whatever data/bundle.json ho
 python site/build.py --shell-only      # leave dist/data alone
 node site/build_data.js data/bundle.json site/dist/data --verify
 python3 -m http.server 8731 --directory site/dist
-./site/deploy.sh                       # publish to GitHub Pages
+./site/deploy.sh                       # build here, deploy from the VPS to Cloudflare
 ```
 
 `npdl_elo site` is the live path: it re-exports `data/bundle.json` from the
@@ -45,6 +45,35 @@ become a site:
   and the build fails if they drift, so the swap is byte-identical.
 - **Data moves to `data/`**, which `build_data.js` regenerates.
 - **A title and description**, which a mock had no need of.
+- **`search.js` is loaded**, beside React and for the same reason: the design's
+  `find()` delegates to `window.NPDLSearch`, so it has to exist before the
+  first render. It sits outside `src/` — `build.py` copies only
+  `index.dc.html` and `support.js` out of the export, and a re-export must not
+  be able to clobber the matcher. If the file 404s, `find()`'s original body
+  still runs, so the palette degrades rather than empties
+  (`tools/verify_search_wiring.py --no-search` is that path).
+
+### How it loads
+
+`build.py` moves the data `<script>`s out of the helmet and into `<head>`, for a
+reason that was measured rather than assumed: the runtime's helmet manager
+re-appends every helmet script to the head when the document mounts, so each
+data file was parsed and evaluated TWICE (a counter appended to bundle-agg.js
+reported 2). In the head they carry `async`, React, the matcher and the runtime
+carry `defer`, and a plain HTML skeleton at the top of `<body>` paints first
+(first paint on an emulated fast 4G went from 27.7 s to 0.3 s on the box, with
+no compression on either side). The app polls for `window.B` and `window.AGG`
+before it renders, and `bundle-history.js` is requested only once core has
+landed: nothing on the first screen reads it, the three decoders answer empty
+until it is there, and one more render fills the sparklines, panels and
+predictor in. A file that fails to load turns the skeleton into an error state
+with a Retry button. `window.__boot` is the whole contract between the two.
+
+The stylesheet ends in a block headed "phones, contrast, reach". It is
+additive, so a re-export of the design keeps it, and most of it carries
+`!important` because the element it corrects sets the same property inline.
+React serialises inline styles with a space after the colon, so attribute
+selectors on `style` have to be written that way (`[style*="font-size: 9px"]`).
 
 ### The one trap
 
@@ -71,15 +100,27 @@ the August 2026 archive forever. `build_data.js` closes that loop.
 
 | file | contents | regenerated |
 |---|---|---|
-| `bundle-core.js` | `window.B` — the bundle minus `history` | **yes, byte-exact** |
+| `bundle-core.js` | `window.B` — the bundle minus `history`, `search.codes` and `search.rounds` | **yes, byte-exact** |
 | `bundle-history.js` | `window.H` — trajectories, last rounds, fixture graph | **yes, byte-exact** |
 | `bundle-agg.js` | `window.AGG` — school rivalries, NPDL regions | **yes, byte-exact** |
-| `bundle-riv.js` | `window.RIV` — rivalry boards, upsets, giant killers | no — copied from `src/` |
+| `bundle-riv.js` | `window.RIV` — rivalry boards, upsets, giant killers | no — `build_riv.js` exists but is not wired; see job 3 |
 | `bundle-circ.js` | `window.CIRC` — Louvain circuits, six degrees | no — copied from `src/` |
 
 `--verify` rebuilds the first three in memory and diffs them against the shipped
-snapshots. All three match exactly, which is the evidence that the rules
-recovered below are the rules the design actually used. Keep it passing.
+snapshots. All three matched exactly on the vintage they were written against,
+and that is the evidence that the rules recovered below are the rules the design
+actually used.
+
+**It cannot run against an unscoped database, and it now says so instead of
+failing.** `site/src/*.js` is the scoped **12,388-debater / 399-tournament /
+9-season** extract the design was drawn against; `data/npdl.sqlite` today is
+unscoped at 19,256 / 1,186 / 14. Diffing those reports every row as different,
+which reads as a rules failure and is nothing of the kind — no school or format
+edit adds five seasons. The check compares vintages first and exits with a
+message naming both. To actually run it, either `python -m npdl_elo scope
+--apply` (which **deletes** the tournaments the NPDL rankings do not count, so it
+is a deliberate step) and re-export, or re-export the handoff bundle from
+claude.ai/design so the snapshot matches what is in the database now.
 
 Rules worth not rediscovering, all recovered from the shipped files and the
 app's own decoders:
@@ -99,12 +140,16 @@ app's own decoders:
 
 ### What is not regenerated yet
 
-`bundle-riv.js` and `bundle-circ.js` are copied through from `src/`, and the
-build says so on every run. They are **stale against a freshly published
-bundle** — the Circuits and Rivalries sections will show August 2026 while every
-other section moves.
+`bundle-circ.js` is copied through from `src/`, and the build says so on every
+run. It is **stale against a freshly published bundle** — the Circuits section
+shows August 2026 while every other section moves, and the build drops it
+entirely rather than ship it once its person ids stop resolving.
 
-Both are derivable from `bundle.json` alone; the work is real but bounded. The
+`bundle-riv.js` is in the same position, and for a different reason:
+`site/build_riv.js` generates it and it works, but it is not wired in yet — see
+job 3 for the measured reasons why not.
+
+CIRC is derivable from `bundle.json` alone; the work is real but bounded. The
 encodings are already pinned down by the app's decoders (`_app.js` `circ()` and
 the `RIV` reader): VLQ base64, five data bits per character, low group first,
 bit 32 continues; `adj` is per-node gaps to higher-numbered neighbours; `meet`
@@ -145,6 +190,143 @@ rather than the snapshot's exact ones. `mod` should land near 0.6007 with about
 12 communities. Byte-exactness is the right bar for the other four files and the
 wrong bar for that one.
 
+## Next three jobs
+
+In the order they are worth doing. Each has been scoped but not started.
+
+### 1. Schools are dirty, and the site shows it — **done**
+
+Fixed in the engine, as this said it should be. See
+`docs/site-audit-findings.md` §§2–5, 7–8 for the working; in summary:
+
+- **Junk labels** — the bare two-letter codes are quarantined
+  (`publish._quarantine_school_codes`), and so is the same fault one character
+  longer: `entries.school` arrives as the entry code minus its last surname, so
+  code `"AK Hoang & Chen"` became a school called `"AK Hoang &"`. **0 remain**
+  of either shape, against roughly 600 debaters before.
+- **Unmerged variants** — `_collapse_school_variants` now unions punctuation
+  folding with the NPDL directory through a union-find, so the two rules compose
+  instead of competing. Evergreen Valley, Crystal Springs Uplands and Canyon
+  Crest Academy are merged; distinct values went 1,642 → 1,381.
+- **`school` values with no schools-table row** — measured and explained rather
+  than fixed: 1,381 against 1,190, and the gap is exactly the open-division
+  filter `bundle.build` already applies. A school whose every rated career was
+  spent in novice or JV has no row because it has no listed debater.
+
+Two pairs deliberately stay apart, and they are the rule rather than the
+exception: bare "Cleveland" (98) beside "Cleveland HS (OR)" (45), and bare
+"St Mary's" (65) beside "St. Mary's (CA)" (4). The directory holds two of each —
+Cleveland (CA)/(OR) and St. Mary's (CA)/(OR) — so a bare spelling names two real
+schools and `canonicalise` returns `None` for it. Merging them would file
+Oregonians under a Californian school. See finding §4.
+
+While fixing this, the schools table turned out to be keyed on a different
+string than the roster the panel renders beneath it: **171 of 1,156 school
+panels printed a headcount their own list contradicted**, 13 of them a non-zero
+count above an empty body. `bundle._check_school_contract` now fails the build
+if the two ever diverge again.
+
+### 2. The advanced search is shipped but not wired — **done**
+
+`site/search.js` is the matcher and `find()` (`src/index.dc.html:2329`) is a
+thin delegate to it — the one sanctioned edit to the design export. Measured
+paired against the shipped scan on 7,591 generated queries
+(`reports/search_eval_js.json`, rebuild the query set with
+`tools/search_eval_queries.py`), recall@1:
+
+| shape | n | the scan | now |
+|---|---:|---:|---:|
+| full | 1,343 | 77.4% | **79.2%** |
+| surname | 1,133 | 24.4% | **24.9%** |
+| reversed | 1,172 | 0.0% | **48.7%** |
+| initial | 1,172 | 2.6% | **43.3%** |
+| nickname | 119 | 0.8% | **73.1%** |
+| typo | 1,326 | 0.0% | **47.6%** |
+| drop | 1,326 | 0.2% | **69.5%** |
+| **all** | **7,591** | **17.8%** | **53.5%** |
+
+**It is not a speed change and must not be sold as one.** Keystroke to rendered
+options is 179.4 ms against the scan's 178.9 ms — flat — because a
+one-character query that returns from `find()` before doing anything already
+costs 179 ms. That is the palette's own paint. `find()` itself went 0.8 ms →
+1.0 ms median, 3.7 ms → 8.5 ms worst, and the index build (272 ms in Chromium,
+36,076 entities, 1.38 M bigram postings, 140,243 alias forms) runs on
+`requestIdleCallback`, armed by the first render's own `find('')`, so the first
+painted row does not move. `reports/search_latency_after.json`.
+
+Three things worth knowing before touching it:
+
+- **The measured engine is two files, and `site/README`'s earlier advice to
+  reuse `tools/page/app.js`'s `searchAll` was wrong on the scoring half.**
+  `reports/search_eval.json` measured *data* from `npdl_elo/search.py` under
+  the *scorer* in `tools/search_eval.py:46-93` — `100 − 4·pos − 0.15·len`,
+  subsequence capped at 40, context a flat 12.0. `app.js` scores on a
+  ~300–1000 scale with context at −260 and a `BONUS` that adds the kind base a
+  second time. What was copied from `app.js` is the machinery — the packed
+  bigram index, the 28-bit character mask, metaphone, the CAP/floor trim — and
+  the arithmetic is `search_eval.py`'s.
+- **Two rank tiers were added, and they are new.** The measured scale is
+  internally inconsistent across kinds: the string score spans ~100 while
+  `BASE` spans 288, so a bare subsequence hit collected a debater's 300-point
+  kind bonus and beat a real substring hit in another kind — "menlo" answered
+  with "Malena Bloom", and "mlk" never reached the tournament whose initialism
+  it is. A contiguous substring now outranks a context hit, which outranks
+  letters that merely appear in order; *within* a tier the ordering is exactly
+  the measured one. Paired, that is better on every shape except `initial`
+  recall@1 (43.9% → 43.3%). See `docs/HANDOFF.md` §3.
+- **Teams and rounds are not indexed**, because `find()`'s contract has four
+  kinds and the palette renders anything else as a judge row. `B.search.codes`
+  and `B.search.rounds` — 1.17 MB of the 1.79 MB `B.search` — have nothing to
+  land on here, and judges' context (the tournaments they sat at) is the one
+  field the bundle cannot rebuild.
+
+Load-bearing constants, all in `docs/HANDOFF.md` §3: `SPAN=12` (prominence is a
+tiebreaker — 140–360 cut exact-name recall@1 from 84.3% to 56.2%), alias
+separator `|` never a space, fold both sides with the identical function, and
+context hits score *without* the kind bonus.
+
+### 3. RIV and CIRC are still not regenerated — but RIV is most of the way
+
+`site/build_riv.js` generates `window.RIV` from `bundle.json` and it works: the
+Rivalries board renders real, current pairings. It is **deliberately not wired
+into the build**, because a review found it quietly wrong in ways a reader
+cannot see, and a section that is 5% off is worse than one that is empty.
+
+The blocker this README used to record — round identity — is solved. `D.history`
+stores a round per PERSON, so a partner is not in their own row, but the round's
+identity is recoverable: two people on the same side share a tournament, a round
+label and an opponent set. Rounds where that key is held by three or more people
+are ambiguous and get skipped and counted (6,072 of them) rather than guessed.
+
+What is left, all of it measured rather than suspected:
+
+- **School-pair rounds run ~5% light** — 366 for Los Altos vs Nueva against 386
+  from SQL. Two causes: the skipped ambiguous rounds, and school identity being
+  known only for open-division debaters, so a mixed entry is dropped rather than
+  attributed.
+- **The board keeps 400 pairings**, which makes the 3+ and 4+ gate settings
+  unreachable and distorts the "most lopsided" view, since those gates need the
+  long tail the truncation removed.
+- **The conversion board takes the top 120 by absolute kills**, so debaters with
+  a high conversion RATE on fewer kills can never appear even though the view
+  sorts on rate.
+- **An upset is pushed once per qualifying partner**, so a round can appear
+  twice on the board.
+- `MAX_SCHOOLS = 300` silently truncates the by-top-five-rating pool, and is the
+  only thing keeping `i*1024+j` in range.
+
+The aim that was wrong, and worth not repeating: the original goal was to
+*reproduce the snapshot* — `sn` at exactly 192 schools, `sp` at 936 pairs. That
+is unreachable and pointless, because the snapshot describes a smaller,
+differently-scoped archive. What has to carry over is the RULES, and the app
+prints them in its own footer: 150-point upsets, a 40-round gate, 12 chances
+before a conversion rate is shown.
+
+**CIRC has not been started.** Its Louvain pass is order-dependent, so a
+reimplementation gives *valid* communities rather than the snapshot's, and
+`mod` near 0.6007 with about twelve communities is the bar rather than
+byte-equality.
+
 ## Hosting
 
 The site is fully static — no server, no API, no build step at request time.
@@ -153,11 +335,24 @@ The site is fully static — no server, no API, no build step at request time.
 |---|---:|---:|
 | `index.html` | 468 KB | 118 KB |
 | `support.js` + React | 212 KB | 66 KB |
+| `search.js` | 32 KB | 12 KB |
 | `bundle-core.js` | 5.09 MB | 1.65 MB |
 | `bundle-history.js` | 2.15 MB | 656 KB |
 | `bundle-circ.js` | 849 KB | 412 KB |
 | `bundle-riv.js` + `bundle-agg.js` | 123 KB | 45 KB |
-| **total** | **8.5 MB** | **2.80 MB** |
+| **total** | **8.5 MB** | **2.81 MB** |
+
+Those are the **scoped** build the design was drawn against; an unscoped one is
+about twice the size, and the shape of the table is what matters here rather
+than the absolute numbers.
+
+**1.17 MB of that was `search.codes` and `search.rounds`, which nothing on this
+site reads** — team codes and the round table, for kinds `find()` has no
+contract for and `search.js` never indexes. `build_data.js` now drops them from
+`bundle-core.js` (they stay in `data/bundle.json`). Measured on the unscoped
+build: raw **11,108 KB → 9,928 KB**, gzip **3,395 KB → 2,999 KB**, i.e. **396 KB
+off the first load** of the one file the first paint waits on. That is worth
+more than either transfer-layer change tried below, both of which measured flat.
 
 **GitHub Pages fits comfortably.** The limits are 1 GB published, 100 MB per
 file and a soft 100 GB/month of bandwidth; the site is 8.5 MB, the largest file

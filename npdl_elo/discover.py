@@ -280,9 +280,35 @@ def _tournament_events(dump: dict, fmt: str | None = None) -> tuple[bool, list[d
         for rec in unlabelled:
             rec["division"] = division_of(rec["name"], rec["abbr"])
             events.append(rec)
+    events = [rec for rec in events if not _mostly_solo(dump, rec["event_id"], fmt)]
     if events:
         return True, events
     return False, []
+
+
+def _mostly_solo(dump: dict, event_id, fmt: str) -> bool:
+    """An event of a two-person format whose entries are mostly one person.
+
+    The event name can be silent about the format and the tournament can say
+    "parli" while an event inside it is something else: the Harvard-Westlake
+    "HW Round Robin" is Lincoln-Douglas, 186 of its 208 entries a single
+    student, and the tournament context claimed it for parli. A parli field has
+    mavericks, but not a majority of them. Only judged when at least five
+    entries carry students, so a dump that lists none is left alone.
+    """
+    if config.FORMATS[fmt]["team_size"] != 2:
+        return False
+    sizes = []
+    for school in dump.get("schools") or []:
+        for entry in school.get("entries") or []:
+            if str(entry.get("event")) != str(event_id):
+                continue
+            n = len(entry.get("students") or [])
+            if n:
+                sizes.append(n)
+    if len(sizes) < 5:
+        return False
+    return sum(1 for n in sizes if n == 1) / len(sizes) > 0.6
 
 
 def inspect(tourn_id: int, refresh: bool = False, fmt: str | None = None) -> dict | None:
@@ -387,7 +413,7 @@ def cached_tournament_ids() -> list[int]:
 # in it are never re-parsed, so a sweep that adds new tournaments only pays for
 # those. It is derived data and safe to delete at any time.
 MANIFEST_PATH_NAME = "classification.json.gz"
-MANIFEST_VERSION = 3   # bump when classification logic changes
+MANIFEST_VERSION = 4   # bump when classification logic changes
 
 
 def manifest_path():

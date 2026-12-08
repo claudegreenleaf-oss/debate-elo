@@ -8,6 +8,15 @@ data/*.log
 data/*.out
 reports/*.csv
 reports/*.json
+# ...and the same one level down. `reports/*.json` does not match a
+# subdirectory, so a per-format run (reports/ld/evaluation.json) or a sharded
+# verification run (reports/verify/shard-*.json) was being offered for commit -
+# 94,000 lines of generated artefact on the first `git add -A`.
+reports/**/*.json
+reports/**/*.csv
+reports/**/*.log
+reports/*.txt
+reports/*.sql
 # The site itself: ~18MB of generated HTML, rebuilt by `python -m npdl_elo page`
 # in well under a minute. Committing it added a fresh copy on every rebuild.
 reports/*.html

@@ -67,6 +67,15 @@ It is also by far the most expensive thing here, so it is built to be paid once:
   interrupted sweep can never leave a half-written tournament to be parsed later
   as though it were whole.
 
+**A new season is the one case where "cached forever" is wrong.** A tournament
+swept before it happened is cached as an empty dump, and the classification
+manifest then remembers it as "no ballots". `python tools/refresh_season.py`
+re-asks the dumps that had not finished at sweep time, the recent misses, and the
+ids above the old ceiling, and drops every id it touched from the manifest so
+`classify` reads them again. Skip that last part and the refreshed results are
+on disk but invisible, which is how Harvard and Yale went missing from the first
+2026-27 rebuild. Then `build --from-cache`, `publish`, `site`.
+
 One dump carries every event at that tournament, so a single sweep serves all
 four formats; `crawl` is format-independent for exactly that reason.
 
@@ -356,17 +365,21 @@ to any model at all. The systems below capture about half of it.
 | experience-gated hybrid | **0.6188** | 66.13% | head-to-head calculator |
 | prediction engine (gradient boosting) | 0.6224 | 65.84% | inside the hybrid |
 | Elo, elaborate | 0.6244 | 65.74% | inside the hybrid |
-| **Elo, simplified — five parameters** | **0.6350** | **64.17%** | **every displayed rating and ranking** |
+| **Elo, as shipped (`data/elo_params.json`)** | **0.6335** | **64.2%** | **every displayed rating and ranking** |
 | Whole-History Rating | 0.6417 | 63.23% | built, measured, not shipped |
 | Bradley-Terry, static | 0.6421 | 63.01% | — |
 | Glicko-2 | 0.6545 | 61.50% | shown for its confidence band |
 | TrueSkill | 0.7531 | 60.99% | — |
 | OpenSkill (Plackett-Luce / Bradley-Terry) | 0.7551 | 62.43% | — |
 
-The first four rows are re-measured on the current database, which now runs to
-2026-05-30; the lower rows are the earlier figures on the previous snapshot and are
-not exactly comparable. **The shipped rating is fourth on this table on purpose** —
-see the two-jobs split above.
+The shipped row was re-measured in September 2026 by forward-chaining on the test
+era from 2025-01-26 (16,313 matches): log loss 0.6335, Brier 0.2058, accuracy
+64.2%, expected calibration error 0.018, slightly underconfident and mostly in
+debut matches. One caveat on that row: the rating-linked K damping and `k_init`
+were swept on the same era before it was frozen, so it is not a fully untouched
+test and the figure is mildly optimistic. The first three rows are from the
+2026-05-30 database; the lower rows are earlier figures on the previous snapshot
+and are not exactly comparable.
 
 All scored on the identical held-out subset. TrueSkill and OpenSkill rank
 competently but are wildly overconfident on their defaults, which are tuned for
@@ -381,17 +394,35 @@ each, rather than one compromise:
 
 | job | model | where it appears |
 |---|---|---|
-| **rate and rank** | simplified Elo — five parameters | every rating, leaderboard, profile and title on the site |
+| **rate and rank** | the tuned Elo in `data/elo_params.json` | every rating, leaderboard, profile and title on the site |
 | **predict** | experience-gated hybrid over a gradient-boosted engine | the head-to-head calculator only |
 
-**The displayed rating is deliberately the simpler and less accurate one.** Simple
-Elo is a K schedule, a side term and a season regression: a team is the mean of its
-two debaters, both partners move by the same delta on their own K, a 2-1 counts as
-two-thirds of a win. That is the whole model. It costs **0.0106 nats** against the
-elaborate version — about 7.6% of all the headroom that exists between a coin flip
-and the entropy floor — and it was still chosen, because the elaborate version's
-leaderboards did not survive inspection and a rating nobody believes is worth less
-than a rating that is 1.5% less sharp.
+**The displayed rating is the tuned Elo, and this is what it contains.** An earlier
+version of this section described a "simplified Elo, five parameters"; that model
+(`data/elo_params_simple.json`) was measured and is not the one that ships. The
+rating every reader sees is `data/elo_params.json`, fitted for parli by `tune`:
+
+- **K schedule:** K starts at 110 and decays toward 16 with a time constant of 90
+  rounds, so a thirty-round debater still updates at about K 80.
+- **Rating-linked damping:** above 1550 K is divided by `1 + (rating - 1550) / 250`,
+  so a strong debater's rating moves slowly at the top. This is the one term that
+  shapes the leaderboard: it was fitted on held-out data and improved log loss
+  (0.63553 to 0.63423), and it compressed the top of the scale, which is why the
+  all-time peak is 2056 and not the 2255 an older version of this file quoted.
+- **Season carry 0.85:** a rating is pulled 15% of the way back to the mean over a
+  summer.
+- **Hierarchical prior (`prior_kappa` 20):** a debut rating starts from their
+  school's running mean rather than from 1500, weighted as 20 rounds of evidence.
+- **Partner attribution (`partner_alpha` 0.8):** a team is not the plain mean of its
+  members; the stronger partner carries more of the team rating.
+- **Mismatch damping 2, motion shrink 25, panel exponent 0.25, elimination weight
+  1.25, field exponent 0.15, side advantage -10:** a lopsided pairing moves ratings
+  less, a round's motion effect is shrunk toward zero, a 3-0 counts more than a 2-1
+  but not three times as much, elimination rounds count a quarter more, a deep field
+  counts a little more, and Opposition wins slightly more often than Government.
+
+Speaker points are not fused into the update (`speak_gamma` 0). It costs about
+0.011 nats against the fully elaborate configuration inside the head-to-head model.
 
 The head-to-head calculator has no such constraint. Nobody reads a prediction as a
 verdict on their career, so it uses everything: speaker-point features, panel and
@@ -452,7 +483,7 @@ Where they enter now depends on which model, and the split is the whole point:
 
 | model | speaks? |
 |---|---|
-| the **displayed rating** (simplified Elo) | **no.** Not in the forecast, not in the update, not in the margin. The published number is built from ballots alone. |
+| the **displayed rating** (the shipped Elo) | **no.** Not in the forecast, not in the update, not in the margin. The published number is built from ballots alone. |
 | the **head-to-head calculator** | **yes** — prior-tournament and prior-career speaker form as engine features, the speaker-point margin in the update, and the speaks fusion on the elaborate rating it uses internally |
 
 So the original sentence is true again *of the number on the page*, and false of the
@@ -615,10 +646,14 @@ docs/HANDOFF.md orientation for a new contributor: what ships, what was
 
 ## What the leaderboards rank
 
-The all-time list is ordered by **peak rating** and nothing else. A season list is
-ordered by peak within that season. There is no discount, no posterior, no
-uncertainty term and no drift correction in the ordering — that is what "simplified"
-means, and it is the point.
+The all-time list is ordered by **peak rating**, with one gate: a career under 30
+rounds is listed as provisional and not numbered, and a peak still at the 1500 floor
+is not numbered either. Equal peaks (to a tenth of a point) share a rank. Without the
+gate 34 of the top 100 had under 50 rounds and a 7-round career sat at #89; the
+NPDL's own lists agree with the gated peak order far better. A season list is ordered
+by the conservative bound `rank_stat` (Glicko-2 less three deviations on that
+season's evidence), because a single season is short enough that its peak is mostly
+noise. There is no posterior and no drift correction in either ordering.
 
 **The peak is a corrected peak.** It used to be the running maximum of the
 instantaneous rating, and a running maximum never comes back down, so it kept every
@@ -627,10 +662,13 @@ was **72–87 rating points at every experience level** — flat in experience, 
 the signature of selection on noise rather than of anyone peaking and declining. So
 `peak_elo` sat about 80 points above what it claimed to measure, for everybody.
 `EloParams.peak_window` now averages the last eight rounds before a rating may set a
-peak, which brings the overshoot among the elite to +1.6.
+peak, which brings the overshoot among the elite to +1.6. The peak is never lifted to
+the final rating afterwards (it was, until September 2026, which handed a debater
+who stopped while hot their last round's noise back), so a debater still improving
+can sit above their own peak, and the site says so rather than hiding it.
 
-Because that moved the scale — and because the displayed rating is now the simplified
-engine — **the title cutoffs moved with it**, re-derived to preserve the original
+Because that moved the scale — and because the rating-linked K damping compressed the
+top of it — **the title cutoffs moved with it**, re-derived to preserve the original
 populations exactly (GM 318 holders, IM 217, FM 516, CM 955, ATGM 15). Nobody loses a
 title to a measurement fix. `tools/peak_window.py` recomputes them if the engine
 changes again.

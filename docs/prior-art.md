@@ -583,3 +583,46 @@ matched. The three that remain low — Winkel, Crepon-Wall, Pham — are not a
 round-count problem (Pham has 39). The league ranks NPDL member teams only, so a
 debater whose Tabroom results we rate but who is not registered with the league
 scores near zero there whatever their skill.
+
+### 9. Elo and Glicko-2: a hybrid, but by division of labour
+
+The two engines disagree about which is better, and which one wins depends
+entirely on the job. Elo predicts more accurately; Glicko orders people better.
+That looks like complementary information, so it was tested as such.
+
+**Blending their predictions gains nothing.** Mixed on the log-odds, with the
+weight fitted on the validation era and scored on the untouched test era:
+
+| format | Elo | Glicko | best w(Elo) | blend | gain |
+|---|---|---|---|---|---|
+| parli | 0.63423 | 0.65203 | 0.90 | 0.63408 | +0.00015 |
+| LD | 0.60390 | 0.66069 | **1.00** | 0.60390 | 0 |
+| PF | 0.61572 | 0.63542 | 0.90 | 0.61521 | +0.00051 |
+| policy | 0.58112 | 0.61770 | **1.00** | 0.58112 | 0 |
+
+For predicting the next round, Glicko is a noisier copy of what Elo already
+knows — not a second opinion.
+
+**Blending their orderings also gains nothing**, in the other direction. An
+earlier attempt subtracted Glicko's rd from an Elo rating, which mixes units;
+rescaling rd into Elo units first (×0.812 here, the ratio of the two spreads)
+makes the comparison fair, and every blend still loses monotonically in the Elo
+weight:
+
+| statistic | 2025-26 | 2023-24 |
+|---|---|---|
+| glicko2 − 3·rd | **0.6599** | **0.6751** |
+| rank-blend w_elo = 0.25 | 0.6597 | 0.6683 |
+| rank-blend w_elo = 0.50 | 0.6539 | 0.6544 |
+| peak_elo − 4·rd_rescaled | 0.6405 | 0.6307 |
+| shrunk(peak_elo) − 3·rd_rescaled | 0.6411 | 0.6297 |
+
+Applying Glicko's shrinkage to Elo's estimate does not recover the gap either,
+so the advantage is not the shrinkage alone — Glicko's whole update produces
+better-ordered estimates while predicting worse.
+
+So the hybrid exists, and it is the one already shipped: **Elo produces `elo`,
+`peak_elo` and every accuracy figure in this document; Glicko produces
+`rank_stat` and the ordering of every list.** Each is used where it wins, and
+neither is blended into the other's job, because measurement says blending is
+worth nothing in both directions.

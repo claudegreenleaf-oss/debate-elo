@@ -133,6 +133,22 @@ def test_a_departed_debater_stops_moving():
     assert state.get(1) <= state.peak[1] + 1e-9
 
 
+def test_peak_is_the_best_windowed_stretch_not_the_last_rating():
+    """A career peak is never lifted to the final rating, and never sits below
+    one of its own season peaks."""
+    params = EloParams(k_init=64, k_final=64, k_tau=1, peak_window=4)
+    # Debater 1 wins every round, so their instantaneous rating ends at its
+    # highest point. The windowed peak must lag it, not be lifted to it.
+    matches = [mk(i, [1, 2], [3, 4], 1.0, season=2023, date=f"2023-10-{i:02d}")
+               for i in range(1, 7)]
+    matches += [mk(10 + i, [1, 2], [3, 4], 1.0, season=2024, date=f"2024-10-{i:02d}")
+                for i in range(1, 4)]
+    state, _ = run_elo(matches, params)
+    assert state.peak[1] < state.display(1)
+    for (season, pid), sp in state.season_peak.items():
+        assert state.peak[pid] >= sp - 1e-9, (season, pid)
+
+
 def test_season_carry_of_one_preserves_ratings():
     params = EloParams(k_init=64, k_final=64, k_tau=1, season_carry=1.0)
     matches = [
@@ -636,6 +652,87 @@ def test_speak_split_is_silent_without_scores_for_both():
     assert speak_split((1, 2), {(7, 1): 1.0}, 7, 0.05) == [0.0, 0.0]
     assert speak_split((1, 2), {(7, 1): 1.0, (7, 2): 0.0}, 7, 0.0) == [0.0, 0.0]
     assert speak_split((1,), {}, 7, 0.05) == [0.0]
+
+
+def test_own_z_reads_one_debater_and_bounds_it():
+    """_own_z's contract, recorded rather than left accidental.
+
+    Its sibling speak_split refuses the whole pair if EITHER partner is
+    missing; _own_z acts on whoever it has. That is deliberate (skipping would
+    zero the update instead of degrading to current behaviour) and it is the
+    reason the two functions answer the same question differently.
+    """
+    from npdl_elo.ratings import _own_z
+    assert _own_z(None, 7, 1) == 0.0            # no speaks map at all
+    assert _own_z({}, 7, 1) == 0.0              # unrecorded round: multiplier 1
+    assert _own_z({(7, 1): 0.8}, 7, 1) == 0.8   # bare float passed through
+    # (z, weight) form, only produced when load_speaks gets judge_mult != 1.0.
+    # The weight is DROPPED, on purpose: a z from a first-time judge scales the
+    # update exactly like one from a 200-ballot judge.
+    assert _own_z({(7, 1): (0.8, 4.0)}, 7, 1) == 0.8
+    # Clamped both ways. The real distribution has a long left tail (min -16.97)
+    # and a short right one (max +4.36).
+    assert _own_z({(7, 1): 5.0}, 7, 1) == 2.0
+    assert _own_z({(7, 1): -17.0}, 7, 1) == -2.0
+
+
+def test_speak_credit_is_inert_at_zero_and_live_above_it():
+    """Both halves, as test_switched_off_mechanisms_are_exactly_inert does.
+
+    That loop cannot cover this one: it calls run_elo without a speaks map, and
+    without speaks _own_z returns 0.0 unconditionally, so speak_credit would
+    look inert at every value.
+    """
+    ms = _stream()
+    base = EloParams(k_init=32, k_final=32, k_tau=1)
+    z = {(m.match_id, pid): (1.5 if pid in (1, 3) else -0.5)
+         for m in ms for pid in m.gov + m.opp}
+    ref, ref_p = run_elo(ms, base, speaks=z)
+    off, off_p = run_elo(ms, dataclasses.replace(base, speak_credit=0.0),
+                         speaks=z)
+    assert off.rating == ref.rating, "speak_credit=0 is not inert"
+    assert [x.expected for x in off_p] == [x.expected for x in ref_p]
+    live, _ = run_elo(ms, dataclasses.replace(base, speak_credit=0.25),
+                      speaks=z)
+    assert live.rating != ref.rating, "speak_credit=0.25 does nothing"
+
+
+def test_speak_credit_amplifies_a_loss_for_the_better_speaker():
+    """The sign question, pinned so the 'credit' story cannot come back.
+
+    `delta` is signed by surprise, not by side, so the multiplier scales the
+    MAGNITUDE of the move in whichever direction the result pushes it. The
+    debater who spoke well and lost falls FURTHER than their partner. That is
+    a confidence weight on the round, not a reward, and if anyone reimplements
+    it as a reward this test is what should fail.
+    """
+    ms = [mk(1, (1, 2), (3, 4), 0.0)]          # gov loses
+    z = {(1, 1): 2.0, (1, 2): 0.0, (1, 3): 0.0, (1, 4): 0.0}
+    st, _ = run_elo(ms, EloParams(speak_credit=0.25), speaks=z)
+    assert st.rating[1] < st.rating[2]
+    won, _ = run_elo([mk(1, (1, 2), (3, 4), 1.0)],
+                     EloParams(speak_credit=0.25), speaks=z)
+    assert won.rating[1] > won.rating[2]       # and gains more on a win
+
+
+def test_speak_credit_cannot_invert_the_update():
+    """The floor at the call site, not the clamp on z, is what prevents this.
+
+    1 + c*z is negative for |c| > 0.5 at a clamped z, which would pay a debater
+    for losing. Nothing bounds speak_credit itself, so the guard has to hold at
+    a value outside the swept grid.
+    """
+    ms = _stream()
+    # Debater 1 speaks terribly every round; everyone else is average.
+    z = {(m.match_id, pid): (-3.0 if pid == 1 else 0.0)
+         for m in ms for pid in m.gov + m.opp}
+    plain, _ = run_elo(ms, EloParams())
+    wild, _ = run_elo(ms, EloParams(speak_credit=1.0), speaks=z)
+    # With the floor, debater 1's rounds are discarded, so they sit exactly at
+    # the base rating. Without it, 1 + 1.0*(-2) = -1 would move them the wrong
+    # way on every round.
+    assert wild.rating[1] == pytest.approx(BASE_RATING)
+    assert plain.rating[1] != pytest.approx(BASE_RATING)
 
 
 def test_partner_split_moves_partners_apart_without_moving_the_pair():

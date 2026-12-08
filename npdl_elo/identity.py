@@ -29,15 +29,42 @@ log = logging.getLogger(__name__)
 SPLIT_RE = re.compile(r"\s*(?:&|\+|/|,| and )\s*", re.I)
 SUFFIX_RE = re.compile(r"\b(jr|sr|ii|iii|iv)\.?$", re.I)
 
+# Typographic apostrophes and the acute accent people reach for on a phone. Left
+# alone, O'Connor and O´Connor are two surnames and therefore two people.
+_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u00b4": "'", "`": "'"})
+_GLUED_DIGITS_RE = re.compile(r"(?<=[A-Za-z])\d+")   # "Micah23" -> "Micah"
+_LEADING_JUNK_RE = re.compile(r"^[\s*#~^]+")          # "*Aditi Rao" at Salk
+
+
+def clean_name(raw: str | None) -> str | None:
+    """A registration-typed name with the tab room's residue removed.
+
+    Three shapes of residue survived into display names: a leading "*" a coach
+    used to mark novices (21 people, mostly Salk), a graduation year glued to a
+    first name at Cogito ("Micah23 Huang"), and a non-ASCII apostrophe that made
+    the same surname two strings. A name with no letters left ("185122 185122")
+    is not a name and returns None, so the caller falls back the way it would
+    for a missing label.
+    """
+    if not raw:
+        return None
+    s = _LEADING_JUNK_RE.sub("", str(raw).translate(_APOSTROPHES))
+    s = _GLUED_DIGITS_RE.sub("", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,.-")
+    if not re.search(r"[A-Za-z\u00c0-\u024f]", s):
+        return None
+    return s
+
 
 def _surnames(entry_name: str | None) -> list[str]:
     """Surnames present in an entry label, in label order."""
+    entry_name = clean_name(entry_name)
     if not entry_name:
         return []
     parts = [p.strip() for p in SPLIT_RE.split(entry_name) if p.strip()]
     out = []
     for part in parts:
-        part = SUFFIX_RE.sub("", part).strip()
+        part = SUFFIX_RE.sub("", clean_name(part) or "").strip()
         if not part:
             continue
         # "Vera Geshev" -> Geshev; "Adl-Tabatabai" -> Adl-Tabatabai
@@ -57,6 +84,7 @@ def _solo_label(entry_name: str | None) -> str | None:
     treatment; where the label is only a surname this returns that surname and
     nothing changes.
     """
+    entry_name = clean_name(entry_name)
     if not entry_name:
         return None
     parts = [p.strip() for p in SPLIT_RE.split(entry_name) if p.strip()]
@@ -147,8 +175,8 @@ def resolve_all(conn: sqlite3.Connection) -> int:
         ):
             if r["name"]:
                 roster_school[r["pid"]] = r["name"]
-            if r["first"]:
-                roster_first[r["pid"]] = r["first"]
+            if clean_name(r["first"]):
+                roster_first[r["pid"]] = clean_name(r["first"])
     except sqlite3.OperationalError:
         roster_school, roster_first = {}, {}
 
@@ -187,7 +215,7 @@ def resolve_all(conn: sqlite3.Connection) -> int:
     roster: dict[int, tuple[str | None, str | None]] = {}
     try:
         roster = {
-            r["person_id"]: (r["first"], r["last"])
+            r["person_id"]: (clean_name(r["first"]), clean_name(r["last"]))
             for r in conn.execute("SELECT person_id, first, last FROM students")
         }
     except sqlite3.OperationalError:
@@ -378,6 +406,41 @@ def _states_of(conn: sqlite3.Connection) -> dict[int, set[str]]:
 DEFAULT_MAX_GAP_DAYS = 400
 
 
+# The transfer rule ("same full name, never met, same state") fuses two records
+# that may be years apart, and the seven-year career cap is the only thing that
+# stops it. Seven years is the whole of a middle-plus-high-school career, so it
+# still let Kevin Li of Canyon Crest (2014) become Kevin Li of Evergreen (2017)
+# and then Kevin Li of Debate Go (2021): three students, one name, one state.
+# A genuine transfer keeps debating; the record that goes dark for years and
+# comes back at a new school is usually a different student with the same name.
+# Two seasons of silence is the line: it still covers "sat out a year".
+#
+# Usually, not always. Reviewing every pair the guard separated found the other
+# story too: a middle-schooler who surfaces again in high school three years
+# on - Ryan Jiang of Hillview at Menlo-Atherton, Zach Fleesler of Anderson at
+# Trinity, Ruddhra Gupta of Hillview at Gunn. What tells the two stories apart
+# is how many people could carry the name. "Kevin Li" is thirteen accounts at
+# five schools; "Fleesler" is one family. So the guard applies to common names
+# only: a name whose surname pairs with at most two forenames in the roster, or
+# whose forename pairs with at most two surnames, is rare enough that a gap
+# does not make it two people, and the seven-year career cap is the only limit.
+MAX_TRANSFER_GAP_DAYS = 730
+RARE_NAME_MAX_PARTNERS = 2
+
+
+def _gap_days(a, b) -> int:
+    """Days between two records' activity windows; 0 when they overlap."""
+    if not a or not b:
+        return 0
+    a0, a1 = _as_date(a["first_seen"]), _as_date(a["last_seen"])
+    b0, b1 = _as_date(b["first_seen"]), _as_date(b["last_seen"])
+    if not all((a0, a1, b0, b1)):
+        return 0
+    if a0 > b0:
+        a0, a1, b0, b1 = b0, b1, a0, a1
+    return max(0, (b0 - a1).days)
+
+
 # A duplicate made for one tournament is small by definition. Allowing more than
 # a few turns this from "registered twice" into "might be two people".
 MAX_DUPLICATE_TOURNAMENTS = 3
@@ -425,7 +488,8 @@ def merge_duplicate_accounts(
 
     # A real first name makes this far safer than surname alone - two Lees at
     # one school are only the same person if they are both, say, Rachel Lee.
-    fullname = {r["person_id"]: (f"{r['first']} {r['last']}").strip().lower()
+    fullname = {r["person_id"]: (f"{clean_name(r['first']) or ''}"
+                                 f" {clean_name(r['last']) or ''}").strip().lower()
                 for r in conn.execute(
                     "SELECT person_id, first, last FROM students"
                     " WHERE last IS NOT NULL")}
@@ -520,6 +584,20 @@ def merge_duplicate_accounts(
     # debaters who shared a tournament are never merged.
     states = _states_of(conn) if require_shared_state else {}
     blocked_by_state = 0
+    blocked_by_gap = 0
+    firsts_of_last: dict[str, set[str]] = defaultdict(set)
+    lasts_of_first: dict[str, set[str]] = defaultdict(set)
+    for r in conn.execute("SELECT first, last FROM students"
+                          " WHERE first IS NOT NULL AND last IS NOT NULL"):
+        f, l = clean_name(r["first"]), clean_name(r["last"])
+        if f and l:
+            firsts_of_last[l.lower()].add(f.lower())
+            lasts_of_first[f.lower()].add(l.lower())
+
+    def rare(who: str) -> bool:
+        first, _, last = who.rpartition(" ")
+        return (len(firsts_of_last.get(last, ())) <= RARE_NAME_MAX_PARTNERS
+                or len(lasts_of_first.get(first, ())) <= RARE_NAME_MAX_PARTNERS)
 
     for who, ids in by_name.items():
         if len(ids) < 2:
@@ -538,11 +616,20 @@ def merge_duplicate_accounts(
                     if sa and sb and not (sa & sb):
                         blocked_by_state += 1
                         continue  # different regions: far likelier two people
+                if (_gap_days(meta.get(a), meta.get(b)) > MAX_TRANSFER_GAP_DAYS
+                        and not rare(who)):
+                    blocked_by_gap += 1
+                    log.debug("  gap guard kept apart %s: %s (%s) and %s (%s)", who,
+                              a, meta[a]["school"], b, meta[b]["school"])
+                    continue  # a transfer does not vanish for years first
                 # No sequential requirement: a debater routinely appears under
                 # both their school and an "Independent" entry in the same
                 # season, so the two records overlap in time while still being
                 # one person. Never sharing a tournament is the real test.
                 merges.append((a, b))
+    if blocked_by_gap:
+        log.info("  transfer merges blocked by the %d-day gap guard: %d",
+                 MAX_TRANSFER_GAP_DAYS, blocked_by_gap)
 
     # Third: the duplicate account created for a single big tournament. A
     # registrar signing a school up for Harvard or the Glenbrooks makes a fresh
@@ -591,32 +678,33 @@ def merge_duplicate_accounts(
         entry_school.setdefault(pid, school)
 
     by_school_name: dict[tuple, list[int]] = defaultdict(list)
+    by_bare_name: dict[str, list[int]] = defaultdict(list)
     for pid, who in resolved_name.items():
         if pid in ambiguous or pid not in known:
             continue
+        by_bare_name[who].append(pid)
         row = meta.get(pid)
         school = (row["school"] if row else None) or entry_school.get(pid)
         if not school:
             continue
         by_school_name[(canon.get(school, config.school_key(school)), who)].append(pid)
 
-    for ids in by_school_name.values():
-        if len(ids) < 2:
-            continue
+    def nested_twins(ids: list[int]) -> list[tuple[int, int]]:
         # One long career plus however many one-weekend twins - NOT necessarily
         # exactly two. Requiring a pair made the branch miss its own cases: a
         # third Michael Tao account put the West group at three, the pair was
         # skipped, and the third id was then merged away by the transfer rule
         # anyway, leaving the twin behind. Take the largest account as the career
         # and test every other member against it individually.
+        out: list[tuple[int, int]] = []
         ids = sorted(ids, key=lambda p: len(tourns_of.get(p, set())), reverse=True)
         big = ids[0]
         tbig = tourns_of.get(big, set())
         if not tbig:
-            continue
+            return out
         rb = meta.get(big)
         if not (rb and rb["first_seen"] and rb["last_seen"]):
-            continue
+            return out
         for small in ids[1:]:
             tsmall = tourns_of.get(small, set())
             if not tsmall or len(tsmall) > MAX_DUPLICATE_TOURNAMENTS:
@@ -633,10 +721,51 @@ def merge_duplicate_accounts(
             if not (rb["first_seen"] <= rs["first_seen"]
                     and rs["last_seen"] <= rb["last_seen"]):
                 continue                          # the twin sits inside the career
-            merges.append((big, small))
-            nested_pairs += 1
+            out.append((big, small))
+        return out
+
+    for ids in by_school_name.values():
+        if len(ids) < 2:
+            continue
+        found = nested_twins(ids)
+        merges.extend(found)
+        nested_pairs += len(found)
     if nested_pairs:
         log.info("  single-tournament duplicate accounts: %d", nested_pairs)
+
+    # The same twin under a DIFFERENT school label, when the whole team went.
+    # A registrar entering a squad at one out-of-region tournament makes a fresh
+    # account for each of them under whatever school string that tab room uses,
+    # so Benjamin Small, Maxwell Shulman and Oliver Shulman of "HN" in
+    # Connecticut each gained a one-day twin at "Westfield Academy" in
+    # Pennsylvania. The state guard rightly refuses each pair alone; what makes
+    # them safe is that they travelled together: the twin's partner at that
+    # tournament is itself the twin of the career's partner. One person with a
+    # namesake is a coincidence; a whole partnership with namesakes is a team.
+    partner_of: dict[int, set[int]] = defaultdict(set)
+    for p1, p2 in teammates:
+        partner_of[p1].add(p2)
+        partner_of[p2].add(p1)
+    candidate: dict[int, int] = {}                # small -> big, any school
+    for ids in by_bare_name.values():
+        if len(ids) < 2:
+            continue
+        for big, small in nested_twins(ids):
+            candidate[small] = big
+    already = {small for _, small in merges}
+    team_pairs = 0
+    for small, big in candidate.items():
+        if small in already:
+            continue
+        corroborated = any(
+            candidate.get(mate) in partner_of.get(big, set())
+            for mate in partner_of.get(small, set()))
+        if corroborated:
+            merges.append((big, small))
+            team_pairs += 1
+    if team_pairs:
+        log.info("  duplicate accounts corroborated by a travelling partner: %d",
+                 team_pairs)
 
     # A debater can switch accounts twice, giving chains like A -> B -> C.
 
@@ -729,6 +858,20 @@ def merge_duplicate_accounts(
 
 MAX_CAREER_GAP_SEASONS = 4
 
+# Ids minted for the later run of a split career. They used to be MAX(person_id)
+# plus one, which renumbered every synthetic person on every build - 97 ids one
+# day, 136 the next, ten numbers in common and two of those now naming a
+# different person - so a link to one of them pointed at somebody else after a
+# rebuild. Derived from the ORIGINAL id and the run's first season instead, the
+# number is the same on every build in which that split exists. Tabroom ids are
+# under two million and grow by a few hundred thousand a year; a base of one
+# billion cannot meet them.
+SYNTHETIC_ID_BASE = 1_000_000_000
+
+
+def synthetic_id(source_pid: int, first_season: int) -> int:
+    return SYNTHETIC_ID_BASE + source_pid * 100 + (first_season % 100)
+
 
 def split_discontinuous_careers(conn: sqlite3.Connection,
                                 max_gap: int = MAX_CAREER_GAP_SEASONS) -> int:
@@ -764,9 +907,11 @@ def split_discontinuous_careers(conn: sqlite3.Connection,
     ):
         seasons[r["pid"]][r["season"]].append(r["eid"])
 
-    next_id = (conn.execute("SELECT MAX(person_id) FROM debaters").fetchone()[0] or 0)
     created = 0
     for pid, by_season in seasons.items():
+        if pid >= SYNTHETIC_ID_BASE:
+            continue                       # already a split; never split a split
+
         yrs = sorted(by_season)
         if len(yrs) < 2:
             continue
@@ -784,9 +929,8 @@ def split_discontinuous_careers(conn: sqlite3.Connection,
             "SELECT display_name, last_name, school FROM debaters WHERE person_id=?",
             (pid,)).fetchone()
         for run in runs[1:]:                      # the earliest run keeps the id
-            next_id += 1
+            next_id = synthetic_id(pid, run[0])
             created += 1
-            first = min(by_season[y][0] for y in run)   # noqa: F841 - clarity
             conn.execute(
                 "INSERT OR REPLACE INTO debaters (person_id, display_name,"
                 " last_name, school) VALUES (?,?,?,?)",
@@ -810,6 +954,9 @@ def split_discontinuous_careers(conn: sqlite3.Connection,
     return created
 
 
+_INITIALLED_RE = re.compile(r"^(?:[A-Z]\.\s*)+\S+$")
+
+
 def apply_roster_initials(conn: sqlite3.Connection) -> int:
     """Borrow first initials from the NPDL rankings workbooks.
 
@@ -817,30 +964,81 @@ def apply_roster_initials(conn: sqlite3.Connection) -> int:
     same school are indistinguishable in a leaderboard. The league's own
     rankings sheets print an initial exactly where they needed to tell people
     apart ("J. Deutch", "R. C. Lee"), so those are worth importing for display.
+
+    The initial is only borrowed from a workbook whose SEASON the debater was
+    active in (plus or minus one, since a season straddles two calendar years
+    and a debater's first tournament can sit either side of the line). The
+    first version keyed on school and surname alone, and so stamped one era's
+    initial on every later namesake: "R. C. Lee (Los Altos)" became five people
+    across 2015 to 2026, and the composite of them sat at #23 all-time. If two
+    same-surname debaters at one school were both active when the sheet printed
+    a single initial, neither gets it - the sheet cannot say which one it meant,
+    and a surname is honest where a wrong initial is not.
     """
     from . import rankings
     try:
-        index = rankings.surname_index()
+        teams = rankings.all_teams()
     except Exception as exc:  # network or sheet-format failure is not fatal
         log.warning("roster initials unavailable: %s", exc)
         return 0
-    updated = 0
-    for row in conn.execute(
+    # (school, bare surname) -> season -> initialled forms printed that season
+    index: dict[tuple[str, str], dict[int, set[str]]] = defaultdict(lambda: defaultdict(set))
+    for team in teams:
+        for key in ("partner_1", "partner_2"):
+            full = team[key]
+            if not full or "." not in full:
+                continue
+            bare = full.split()[-1].lower()
+            index[(team["school"].lower(), bare)][team["season"]].add(full)
+
+    active: dict[int, set[int]] = defaultdict(set)
+    for r in conn.execute(
+        "SELECT DISTINCT ed.person_id AS pid, t.season AS season"
+        "  FROM entry_debaters ed JOIN entries e USING (entry_id)"
+        "  JOIN tournaments t USING (tourn_id) WHERE t.season IS NOT NULL"
+    ):
+        active[r["pid"]].add(r["season"])
+
+    rows = conn.execute(
         "SELECT person_id, last_name, school, display_name FROM debaters"
         " WHERE last_name IS NOT NULL AND school IS NOT NULL"
-    ).fetchall():
-        forms = index.get((row["school"].lower(), row["last_name"].lower()))
-        if not forms:
-            continue
-        initialled = sorted((f for f in forms if "." in f), key=len)
-        if len(initialled) != 1:
-            continue      # ambiguous or no initial recorded; leave the surname alone
-        full = initialled[0]
-        if full.lower() == row["last_name"].lower():
-            continue
-        display = f"{full} ({row['school']})" if row["school"] else full
+    ).fetchall()
+    # Namesakes at one school, so a sheet season shared by two of them can be
+    # recognised as unresolvable.
+    namesakes: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for row in rows:
+        namesakes[(row["school"].lower(), row["last_name"].lower())].append(row["person_id"])
+
+    updated = 0
+    for row in rows:
         if "?" in (row["display_name"] or ""):
             continue      # never dress up a name we could not resolve
+        bare = re.sub(r"\s*\([^()]*\)\s*$", "", row["display_name"] or "").strip()
+        if bare.lower() != row["last_name"].lower() and not _INITIALLED_RE.match(bare):
+            continue      # already a full name; an initial would be a downgrade
+        key = (row["school"].lower(), row["last_name"].lower())
+        by_season = index.get(key)
+        if not by_season:
+            continue
+        seasons = active.get(row["person_id"], set())
+        window = {y + d for y in seasons for d in (-1, 0, 1)}
+        forms: set[str] = set()
+        for season, printed in by_season.items():
+            if season not in window:
+                continue
+            others = [p for p in namesakes[key] if p != row["person_id"]
+                      and season in {y + d for y in active.get(p, ()) for d in (-1, 0, 1)}]
+            if len(printed) == 1 and others:
+                continue  # one initial, two candidates: the sheet cannot say
+            forms |= printed
+        if len(forms) != 1:
+            continue      # ambiguous or no initial recorded; leave the surname alone
+        full = next(iter(forms))
+        if full.lower() == row["last_name"].lower():
+            continue
+        display = f"{full} ({row['school']})"
+        if display == row["display_name"]:
+            continue
         conn.execute("UPDATE debaters SET display_name=? WHERE person_id=?",
                      (display, row["person_id"]))
         updated += 1

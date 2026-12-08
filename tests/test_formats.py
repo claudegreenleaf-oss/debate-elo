@@ -80,6 +80,31 @@ def test_debate_adjacent_events_are_not_a_format(name, abbr):
     assert classify_format(name, abbr, "debate") is None
 
 
+@pytest.mark.parametrize("name,abbr", [
+    # The rejection list is matched against the name as Tabroom spells it, and
+    # Tabroom spells these out. "\bextemp\b" does not match "Extemporaneous" -
+    # the word boundary falls mid-word - and that single miss put 8,826
+    # Extemporaneous Debate matches into the parli database, the whole of NSDA
+    # Nationals among them, showing on the site as a tournament with 2,518
+    # debates and no debaters.
+    ("Extemporaneous Debate", "XDB"),
+    ("Congressional Debate", "CD"),
+    ("Interpretation", "INT"),
+    ("Oratorical Interpretation", "OI"),
+    ("Mock Trial", "MT"),
+])
+def test_the_longer_spelling_is_rejected_too(name, abbr):
+    from npdl_elo.config import NON_FORMAT_RE
+    assert NON_FORMAT_RE.search(name), f"{name} must be positively rejected"
+    assert classify_format(name, abbr, "debate") is None
+
+
+def test_rejection_does_not_swallow_a_real_parli_event():
+    """"spar" carries no \\w* precisely so it cannot eat Sparta."""
+    assert classify_format("Sparta Invitational Parli", "PAR", "debate") == "parli"
+    assert classify_format("Parliamentary Debate", "Parli", "debate") == "parli"
+
+
 def test_speech_events_are_never_classified():
     assert classify_format("Original Oratory", "OO", "speech") is None
     # Even a name that would otherwise match, if it is not typed as debate.
@@ -890,3 +915,30 @@ def test_the_floor_stays_low_because_the_statistic_does_the_work():
     """Hiding a thin record does not make it correct; the estimator places it."""
     from npdl_elo.report import SEASON_RANK_MIN
     assert SEASON_RANK_MIN == 10
+
+
+def test_world_schools_is_not_parli_and_wsdc_typed_parli_is():
+    from npdl_elo import config
+    assert config.classify_format("World Schools Debate", "WSD", "debate") is None
+    assert config.classify_format("Varsity World Schools", "WSD", "wsdc") is None
+    assert config.classify_format("Parliamentary", "PAR", "wsdc") == "parli"
+    assert config.classify_format("Novice Parliamentary", "NPAR", "wsdc") == "parli"
+
+
+def test_an_event_of_mostly_one_person_entries_is_not_parli():
+    from npdl_elo import discover
+    dump = {
+        "name": "Harvard Westlake Parli Debates",
+        "categories": [{"name": "Debate", "events": [
+            {"id": 5, "name": "HW Round Robin", "abbr": "RR", "type": "debate",
+             "rounds": [{"id": 1}]}]}],
+        "schools": [{"entries": [
+            {"event": 5, "students": [{"id": i}]} for i in range(8)
+        ] + [{"event": 5, "students": [{"id": 90}, {"id": 91}]}]}],
+    }
+    ok, events = discover._tournament_events(dump, "parli")
+    assert not ok and events == []
+    dump["schools"][0]["entries"] = [
+        {"event": 5, "students": [{"id": i}, {"id": i + 100}]} for i in range(8)]
+    ok, events = discover._tournament_events(dump, "parli")
+    assert ok and [e["event_id"] for e in events] == [5]

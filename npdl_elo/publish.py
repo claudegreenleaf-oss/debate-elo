@@ -21,6 +21,7 @@ import random
 import re
 import sqlite3
 import statistics
+from collections import Counter, defaultdict
 
 from . import config, report, speaks
 from .config import DATA, REPORTS
@@ -38,6 +39,59 @@ log = logging.getLogger(__name__)
 COLLEGE_CIRCUIT_SEED_RE = re.compile(
     r"jw patterson|\bndt\b|national debate tournament|west point|"
     r"gonzaga university|\bceda\b", re.I)
+
+# The college PARLI circuit (NPDA / NCFA) never announced itself by name at
+# all - "Golden Gate Season Opener", "Keeling Invitational", "Steve Hunt
+# Classic", "National Round Robin" - and its entries are community colleges and
+# state universities, so the policy seeds above never reached it. Twenty of
+# its tournaments were rated as high-school parli, and real alumni who kept
+# debating in college connect them to the pool, so no connectivity rule can
+# see them either. Two more seeds, both about WHO ENTERS rather than the name:
+#
+#   - a tournament webname from the circuit's own series, and
+#   - a field where a good share of the schools are colleges by name.
+#
+# Tabroom truncates schools to six letters at many tournaments ("SRJC",
+# "CSUEas", "NevRen"), which is why the share is a seed and not the rule: the
+# chapter overlap below then finds the siblings whose codes said nothing.
+COLLEGE_WEBNAME_SEED_RE = re.compile(
+    r"^(ncfa|stevehunt|shc$|nationalrr|parlinrr|keeling|ggo$|goldengate|"
+    r"gopherthaw|mnclassic|coyotehowl|bowman|pmds|fallatthebeach|copeland|"
+    r"loyolarambler|norcalforassoc)", re.I)
+# A school name that is a college. Guarded by the high-school vocabulary:
+# "Hunter College HS", "Bard HS Early College", "University HS Charter" and
+# "College Prep" are all high schools, and "Berkeley" is a high school too.
+COLLEGE_SCHOOL_RE = re.compile(
+    r"(\buniv(?:ersity)?\b|\bu\s+of\b|\bcollege\b|\bcc\b|\bjc\b|\bcsu\w*|"
+    r"\bcal\s*state\b|\w+\s+state\s+univ|"
+    r"\b(?:boise|san\s+jose|san\s+francisco|fresno|sacramento|sac|humboldt|"
+    r"colorado|oregon|washington|idaho|nevada|arizona|utah|portland)\s+state\b|"
+    r"\bucla\b|\bucsb\b|\bucsd\b|\bucb\b|\bucd\b|"
+    r"\buc\s+(?:berkeley|davis|irvine|santa\s+cruz|san\s+diego|riverside)\b|"
+    r"\bsdsu\b|\bsfsu\b|\bsjsu\b|\bsrjc\b|\bccsf\b|\bpdab\b|\bcal\s+poly\b|"
+    r"\btexas\s+tech\b|\bnevada\s+reno\b|\bchabot\b|\bohlone\b|"
+    r"\bdiablo\s+valley\b|\bdvc\b|\bsanta\s+rosa\s+junior\b|\bmodesto\s+junior\b|"
+    r"\bfresno\s+city\b|\bpoint\s+loma\b|\bwestern\s+washington\b|"
+    r"\bparliamentary\s+debate\s+at\s+berkeley\b|\bcarleton\b|\bst\.?\s+olaf\b|"
+    r"\bmacalester\b|\bgustavus\b|\bconcordia\s+univ)", re.I)
+HIGH_SCHOOL_WORD_RE = re.compile(
+    r"\b(hs|high|charter|prep\w*|academy|school|middle|ms|jr\.?|magnet|"
+    r"collegiate|early\s+college)\b", re.I)
+# Share of a field's distinct schools that must read as colleges before the
+# tournament seeds the circuit. 0.4 keeps every high-school tournament that
+# merely has a college-named entrant or two (OCSL's "University" is
+# University High, Bethel Park's "State college" is State College Area HS).
+COLLEGE_FIELD_SHARE = 0.4
+
+
+def college_field_share(schools) -> float:
+    """Fraction of distinct school names that name a college."""
+    names = {s.strip() for s in schools if s and s.strip()}
+    if len(names) < 4:
+        return 0.0
+    hits = sum(1 for s in names
+               if COLLEGE_SCHOOL_RE.search(s) and not HIGH_SCHOOL_WORD_RE.search(s))
+    return hits / len(names)
 
 # Placeholder COMPETITORS, as distinct from placeholder tournaments. A tab room
 # creates these to test a bracket or hold a slot - "Fake Name", "Hi Test", "TBD",
@@ -75,6 +129,72 @@ def _delete_tournaments(conn: sqlite3.Connection, ids) -> int:
     return len(ids)
 
 
+def _delete_events(conn: sqlite3.Connection, ids) -> int:
+    """Remove events and everything hanging off them, leaving the tournament.
+
+    The tournament-level twin of ``_delete_tournaments``. A tournament that ran
+    parli alongside something that is not parli keeps its parli rounds, so the
+    cut has to be at the event.
+    """
+    ids = list(ids)
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        marks = ",".join("?" * len(chunk))
+        conn.execute(
+            f"DELETE FROM speaker_points WHERE ballot_id IN (SELECT ballot_id"
+            f" FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
+            f" WHERE event_id IN ({marks})))", chunk)
+        conn.execute(
+            f"DELETE FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
+            f" WHERE event_id IN ({marks}))", chunk)
+        conn.execute(
+            f"DELETE FROM entry_debaters WHERE entry_id IN (SELECT entry_id"
+            f" FROM entries WHERE event_id IN ({marks}))", chunk)
+        for table in ("matches", "rounds", "entries", "events"):
+            conn.execute(f"DELETE FROM {table} WHERE event_id IN ({marks})", chunk)
+    return len(ids)
+
+
+def _drop_non_format_events(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Events that a later reading of the rules no longer admits as this format.
+
+    ``config.classify_format`` refuses congress, extemp, oratory, interp and the
+    rest through ``NON_FORMAT_RE`` - but a database ingested before a name was
+    added to that list keeps every row the older rules let in, and nothing else
+    in the pipeline ever revisits the decision. This one carried **8,826
+    Extemporaneous Debate matches**, 7.8% of the table and the entirety of NSDA
+    Nationals, filed as parliamentary debate. Extemp Debate is a one-on-one
+    speech event; its entries are individuals, so they never linked to a
+    partnership and the Tournaments screen showed a tournament with 2,518
+    debates and zero debaters, with Field Elo, Field top and Per debater all
+    rendered as em-dashes. The rounds were essentially unrated already - 16
+    person links across 3,765 entries - so this corrects the published counts
+    rather than the ratings.
+
+    Only names the rules POSITIVELY reject are dropped. An event called merely
+    "Varsity", "Novice" or "Round Robin" does not identify its own format and
+    was classified from tournament context at ingest; those are real parli
+    rounds and they stay. Returns (events, matches) removed.
+    """
+    doomed = []
+    for row in conn.execute("SELECT event_id, name, abbr FROM events"):
+        name = config._GRADE_PREFIX_RE.sub("", (row["name"] or "").strip())
+        if config.NON_FORMAT_RE.search(name) or config.COLLEGE_RE.search(name):
+            doomed.append(row["event_id"])
+    if not doomed:
+        return 0, 0
+    matches = 0
+    for i in range(0, len(doomed), 500):
+        chunk = doomed[i:i + 500]
+        matches += conn.execute(
+            f"SELECT COUNT(*) FROM matches WHERE event_id IN"
+            f" ({','.join('?' * len(chunk))})", chunk).fetchone()[0]
+    log.info("dropping %d events that are not this format (%d matches)",
+             len(doomed), matches)
+    _delete_events(conn, doomed)
+    return len(doomed), matches
+
+
 # Summer camp and institute tournaments. Real debates between real debaters, but
 # practice rounds under instruction: lab-assigned pairings, fields of beginners,
 # and no bearing on the circuit. They are excluded from the rated pool.
@@ -92,9 +212,12 @@ def _delete_tournaments(conn: sqlite3.Connection, ids) -> int:
 # "Campbell" and "Campolindo" all continue with a word character after "camp"
 # and so never match.
 CAMP_WORD_RE = re.compile(r"camps?\b", re.I)
+# "workshop" and "pro bowl" are in the summer-gated half for the same reason
+# as "institute": the SCU Summer Debate Workshop is a camp, the TCFL Fall
+# Workshop is not, and a July "Pro Bowl" is an exhibition of joke team names.
 CAMP_CONTEXT_RE = re.compile(
-    r"\b(?:institutes?|intensives?)\b"
-    r"|\b(?:vbi|nsd|sdi|ddi|endi|tdi|gdi|mndi|jdi|ndf|nsdi|cndi)\b"
+    r"\b(?:institutes?|intensives?|workshops?|pro\s*bowl)\b"
+    r"|\b(?:vbi|nsd|sdi|ddi|endi|tdi|gdi|mndi|jdi|ndf|nsdi|cndi|snfi)\b"
     r"|victory\s+briefs|national\s+symposium", re.I)
 # An organisation that runs a camp also runs real tournaments.
 NOT_CAMP_RE = re.compile(r"round\s*robin", re.I)
@@ -111,9 +234,42 @@ def is_camp_tournament(name: str | None, start: str | None) -> bool:
     return bool(CAMP_CONTEXT_RE.search(name)) and (start or "")[5:7] in CAMP_MONTHS
 
 
+def partner_locked(conn: sqlite3.Connection) -> dict[int, int]:
+    """Debaters whose rating cannot be told apart from their partner's.
+
+    In a two-person format you observe the PARTNERSHIP's result, and splitting it
+    between two people is only possible when they are seen apart. A debater who
+    competed with exactly one person for their whole career has no individual
+    rating the data can distinguish from that pair's - which is why 22.7% of
+    rated parliamentary debaters carry a peak identical to a partner's, and why
+    the lists are full of tied pairs that read as a bug.
+
+    They are marked rather than merged or hidden. The tie is real and the honest
+    thing is to say so, the same way an unresolvable partnership name carries its
+    "Browne/Leung? #985322" marker.
+
+    This is NOT a statement that attribution fails in general. Measured on the
+    held-out era, individual ratings beat partnership ones by 0.046 log loss on a
+    brand-new pairing, and the gap decays to 0.002 once a pairing has sixty
+    rounds of its own - the split earns its keep everywhere it is possible.
+    """
+    partners: dict[int, set] = {}
+    entry: dict[int, list] = {}
+    for eid, pid in conn.execute("SELECT entry_id, person_id FROM entry_debaters"):
+        entry.setdefault(eid, []).append(pid)
+    for members in entry.values():
+        if len(members) < 2:
+            continue
+        for a in members:
+            for b in members:
+                if a != b:
+                    partners.setdefault(a, set()).add(b)
+    return {p: (1 if len(v) == 1 else 0) for p, v in partners.items()}
+
+
 def core_anchor(conn: sqlite3.Connection, matches, ratings: dict,
-                core_size: int = 200) -> dict[int, int]:
-    """Rounds each debater has played against the strongest part of the field.
+                core_size: int = 200) -> tuple[dict, dict]:
+    """How far each debater has been tested against the strongest of the field.
 
     Elo compares two debaters only through the chain of rounds joining them, so
     a rating built entirely inside one cluster is internally consistent and only
@@ -124,17 +280,31 @@ def core_anchor(conn: sqlite3.Connection, matches, ratings: dict,
     Glicko's rd cannot express this. It counts how many rounds, not who against,
     so a debater with eighty rounds inside a closed pool looks precisely as well
     determined as one with eighty against the circuit.
+
+    Counted as DISTINCT core opponents rather than rounds: meeting one strong
+    debater ten times says far less about where you stand than meeting ten, and
+    counting rounds let a single repeated fixture look like a full test.
+
+    Returns (career, by_season); the season core is that season's own top of the
+    field, so a standing is judged against who was actually around.
     """
     core = {pid for pid, _ in sorted(ratings.items(), key=lambda kv: -kv[1])
             [:core_size]}
-    anchor: dict[int, int] = {}
+    career: dict[int, set] = {}
+    season_core: dict[int, set] = {}
+    for m in matches:
+        season_core.setdefault(m.season, set())
+    by_season: dict[tuple, set] = {}
     for m in matches:
         for side, other in ((m.gov, m.opp), (m.opp, m.gov)):
-            hits = sum(1 for q in other if q in core)
-            if hits:
-                for p in side:
-                    anchor[p] = anchor.get(p, 0) + hits
-    return anchor
+            met = [q for q in other if q in core]
+            if not met:
+                continue
+            for p in side:
+                career.setdefault(p, set()).update(met)
+                by_season.setdefault((m.season, p), set()).update(met)
+    return ({p: len(v) for p, v in career.items()},
+            {k: len(v) for k, v in by_season.items()})
 
 
 # How many rating deviations below the Glicko estimate the headline ordering
@@ -157,22 +327,27 @@ RANK_RD_MULT = 3.0
 # ranks NPDL members and so cannot tell "weak" from "not in the league", which
 # is precisely the population at issue.
 #
-#   width   2025-26  2023-24   unanchored left in the top 40
-#     0      0.6599   0.6751        4
-#    60      0.6695   0.6801        2
-#   120      0.6676   0.6719        0     <- chosen
-#   200      0.6453   0.6528        0
-#   350      0.6139   0.6270        0
+# Anchoring is counted in DISTINCT core opponents, so meeting one strong debater
+# ten times scores 1 rather than 10 - a repeated fixture is not a broad test.
 #
-# 120 is the smallest width that clears the top 40 of debaters who have never
-# met it, and it costs nothing to do so - better than no anchoring in one era
-# and a shade worse in the other. Going to the full prior width of 350 was the
-# first attempt and was simply too blunt: it also demotes debaters with modest
-# but real anchoring, and the agreement collapses.
+#   width  2025-26  2023-24   top 50 with <3 core opponents   with <8
+#     0     0.6599   0.6751              12                     16
+#   120     0.6685   0.6742               1                      5
+#   175     0.6539   0.6612               0                      2   <- chosen
+#   250     0.6341   0.6464               0                      0
+#   350     0.6157   0.6298               0                      0
 #
-# At 120 the added uncertainty is 120 at zero anchoring rounds, 26 at twenty,
-# 12 at a hundred - it disappears for anyone who meets the field at all.
-ANCHOR_PRIOR_RD = 120.0
+# 175 is the smallest width that clears the top fifty of anyone who has met
+# fewer than three of the field's best, and it costs about 0.014 agreement to do
+# it. 250 would clear the under-eights too, at more than twice the cost.
+#
+# The number is a judgement, not an optimum: 120 actually scores BEST against
+# the league, and the league is the wrong referee here - it ranks NPDL members,
+# so it cannot tell "weak" from "not in the league", which is the population
+# being discounted. A rating built against three opponents is not one we can
+# place, and saying so is worth a little agreement with a table that cannot see
+# the distinction.
+ANCHOR_PRIOR_RD = 175.0
 
 
 # A school literally named "School 4" or "Team B" is a tab room's synthetic
@@ -209,8 +384,12 @@ JUNK_DEBATER_RE = re.compile(
     r"|(?:staff|coach|judge|scout|demo|sample)\s*\d+"
     r")\s*$", re.I)
 
+# "test" is also matched with up to three letters glued on the front, which is
+# how tab staff actually name a scratch tournament ("zstest" sat in the rated
+# pool with 42 matches). The lookahead lists the real words that shape makes.
 JUNK_NAME_RE = re.compile(
-    r"\b(test|testing|practice|scrimmage|demo|sample|training|do not use|delete)\b",
+    r"\b(test|testing|practice|scrimmage|demo|sample|training|do not use|delete)\b"
+    r"|\b(?!contest|protest|attest|latest|fastest|hottest|cutest|detest)\w{0,3}test\w*\b",
     re.I,
 )
 
@@ -231,6 +410,15 @@ CREATE TABLE IF NOT EXISTS debater_ratings (
     last_season  INTEGER,
     seasons     INTEGER,
     divisions   TEXT,
+    pair_locked INTEGER,  -- 1 = only ever partnered one person, so this rating
+                          -- is that PARTNERSHIP's and cannot be separated
+    open_div    INTEGER,  -- 1 if they ever competed in the open division.
+                          -- A career spent entirely in novice or JV is not the
+                          -- same competition: 6,320 of 25,346 parli debaters,
+                          -- a quarter of the table, never entered open. None of
+                          -- them reach the top 200 on merit anyway - the
+                          -- highest sits 454th - so this is about not listing
+                          -- them rather than about fixing the top.
     name_certain INTEGER,
     sos         REAL,     -- mean opponent rating, at the rating they carried in
     prelim_w    REAL,     -- ballot share won in prelims; prelim_w + elim_w = wins
@@ -238,7 +426,8 @@ CREATE TABLE IF NOT EXISTS debater_ratings (
     elim_w      REAL,
     elim_l      REAL,
     best_break  TEXT,     -- deepest elimination round reached, e.g. 'quarters'
-    elo_se      REAL,     -- split-half standard error of `elo`, in rating points
+    elo_se      REAL,     -- standard error of measurement of `elo`, in rating
+                          -- points: sd_pop * sqrt(1 - elo_rel), falls with rounds
     elo_rel     REAL,     -- split-half reliability at this many rounds, 0..1
     elo_lcb     REAL,     -- elo - C/sqrt(rounds); a rating discounted for a thin record
     -- The RANK model (batch, time-dynamic Bradley-Terry). A different job from
@@ -363,6 +552,11 @@ LEFT JOIN entries ge ON ge.entry_id = m.gov_entry
 LEFT JOIN entries oe ON oe.entry_id = m.opp_entry;
 
 DROP VIEW IF EXISTS v_debater_rounds;
+-- Only rounds the engine rates: both sides must have an identified debater.
+-- Without that condition the view counted 2,564 rounds for 1,736 people that
+-- no rating, record or win count includes - rounds against an entry Tabroom
+-- never named anyone for - so a profile's round list disagreed with its own
+-- round count.
 CREATE VIEW v_debater_rounds AS
 SELECT ed.person_id, d.display_name AS name, d.school,
        v.match_id, v.tournament, v.season, v.date, v.division, v.round,
@@ -373,6 +567,7 @@ SELECT ed.person_id, d.display_name AS name, d.school,
 FROM v_matches v
 JOIN entry_debaters ed ON ed.entry_id = v.gov_entry
 JOIN debaters d USING (person_id)
+WHERE EXISTS (SELECT 1 FROM entry_debaters o WHERE o.entry_id = v.opp_entry)
 UNION ALL
 SELECT ed.person_id, d.display_name, d.school,
        v.match_id, v.tournament, v.season, v.date, v.division, v.round,
@@ -382,7 +577,8 @@ SELECT ed.person_id, d.display_name, d.school,
        v.gov_team
 FROM v_matches v
 JOIN entry_debaters ed ON ed.entry_id = v.opp_entry
-JOIN debaters d USING (person_id);
+JOIN debaters d USING (person_id)
+WHERE EXISTS (SELECT 1 FROM entry_debaters g WHERE g.entry_id = v.gov_entry);
 
 DROP VIEW IF EXISTS v_speaker_points;
 CREATE VIEW v_speaker_points AS
@@ -624,9 +820,20 @@ def fit_elo_se(
     # A quadratic in log rounds is used because it can bend either way; forcing
     # a/sqrt(n)+c through these shapes returns a near-constant and throws the
     # measurement away.
+    #
+    # WHICH curve ships as the error bar. It was the bucket's own split-half
+    # spread ("se"), and that reads backwards to anyone looking at the table:
+    # 67 points beside a two-round debater, 119 beside a thirty-round one,
+    # because a two-round rating sits pinned near 1500 by shrinkage and the two
+    # halves agree with each other about that. Its real error is the bias of
+    # sitting at 1500, which no split-half spread can see; split-half
+    # RELIABILITY there is 0.05. The classical standard error of measurement,
+    # sd_pop * sqrt(1 - rho), carries that reliability and runs the right way
+    # (153 points at two rounds down to 88 at 250), and it is what ``elo_se``
+    # now is. The bucket spread stays in ``points`` as "se" for the record.
     deg = 2 if len(points) >= 3 else 1
     xs = [math.log(p["rounds"]) for p in points]
-    ys = [p["se"] for p in points]
+    ys = [p["se_pop_scale"] for p in points]
     ws = [float(p["debaters"]) for p in points]
     coef = _wpolyfit(xs, ys, ws, deg)
     rel_coef = _wpolyfit(xs, [p["rho"] for p in points], ws, deg)
@@ -640,15 +847,15 @@ def fit_elo_se(
     num = den = 0.0
     for p in points:
         x = 1.0 / math.sqrt(2 * p["rounds"])
-        num += p["debaters"] * x * p["se"]
+        num += p["debaters"] * x * p["se_pop_scale"]
         den += p["debaters"] * x * x
     lcb_c = num / den if den else 0.0
     # How badly a single C fits: 1.0 would mean C/sqrt(n) explains the measured
     # curve exactly, 0 that it explains none of its variation.
-    mean_se = sum(p["debaters"] * p["se"] for p in points) / sum(ws)
-    ss_res = sum(p["debaters"] * (lcb_c / math.sqrt(2 * p["rounds"]) - p["se"]) ** 2
-                 for p in points)
-    ss_tot = sum(p["debaters"] * (p["se"] - mean_se) ** 2 for p in points)
+    mean_se = sum(p["debaters"] * p["se_pop_scale"] for p in points) / sum(ws)
+    ss_res = sum(p["debaters"] * (lcb_c / math.sqrt(2 * p["rounds"])
+                                  - p["se_pop_scale"]) ** 2 for p in points)
+    ss_tot = sum(p["debaters"] * (p["se_pop_scale"] - mean_se) ** 2 for p in points)
     return {
         "coef": [round(c, 4) for c in coef],
         "rel_coef": [round(c, 5) for c in rel_coef],
@@ -726,12 +933,13 @@ def se_formula(fit: dict | None) -> str:
 def elo_se_for(fit: dict | None, rounds: int) -> float | None:
     """The standard error of the published rating, in rating points.
 
-    How far this debater's number would actually move had the other half of
-    the results been the ones we saw. It RISES with experience, and that is
-    correct rather than inverted: an experienced debater's rating ranges over a
-    far wider band than a newcomer's, which sits pinned near the base rating.
-    ``elo_rel`` is the companion figure that answers "how much of this is
-    signal", and it rises with experience too.
+    The classical standard error of measurement at this many rounds: the
+    field's spread times sqrt(1 - reliability), where reliability is the
+    split-half figure ``elo_rel``. It FALLS with experience, from about 150
+    points for a debater with a couple of rounds to under 90 for a long
+    career, because a thin record's number is mostly the base rating it has
+    not yet moved away from. (See fit_elo_se for the curve this replaced and
+    why it read backwards.)
 
     The curve was measured on ratings built from HALF the record, so it is read
     at half this debater's rounds - that is how much evidence each of the two
@@ -842,12 +1050,18 @@ def _name_certain(display: str) -> int:
     other Gorelik - so it is not certain, and the page needs to know in order to
     render it as provisional rather than as a person.
     """
-    text = (display or "").strip()
+    text = _DECORATION_RE.sub("", display or "").strip()
     if not text or "?" in text:
         return 0
     # A resolved name has at least a forename and a surname. "Debater 12345" is
-    # the placeholder for a person with no name material at all.
+    # the placeholder for a person with no name material at all. The test is on
+    # the UNDECORATED name: "Lee (Los Altos)" has a space and was passing as
+    # certain, which is how surname-only rows reached the top 500. An initial
+    # borrowed from the NPDL sheet ("R. C. Lee") narrows the surname but does
+    # not name a person either.
     if " " not in text or text.startswith("Debater "):
+        return 0
+    if _INITIAL_ONLY_RE.match(text):
         return 0
     return 1
 
@@ -867,7 +1081,767 @@ def _undecorated(name: str) -> str:
 _school_key = config.school_key
 
 
-def _collapse_school_variants(conn: sqlite3.Connection) -> int:
+def _group_label(variants: list[str], counts: dict[str, int],
+                 index: dict | None) -> str:
+    """Which of these spellings of one school the site should print.
+
+    The default is the most common EXISTING spelling - the page should show a
+    name somebody actually typed - with ties going to the longer, which keeps
+    the punctuated "Harvard-Westlake" over "Harvard Westlake".
+
+    Most common is not always most readable, though. Whichever spelling happens
+    to lead can be an entry label that grew ("Palos Verdes HS Speech and Debate
+    Team" beat "Palos Verdes"), or a word too generic to identify the school
+    once several spellings pile up behind it ("Oregon" beat "OES"; "West"
+    covers a group whose canonical member is West High School in Torrance). The
+    NPDL's own SHORT name is the label the league prints for exactly this
+    purpose, so when the group resolves to a directory record, that wins - it is
+    still a name somebody typed, just typed by the league. That is what puts
+    "West (Torrance)" and "University (Fresno)" on the page instead of the "West"
+    and "University" that several different schools all answer to.
+
+    Except when the league's short name is a bare acronym. A third of the
+    directory shortens to initials - CCA, OES, GPA, VIP - and "CCA" is a worse
+    label than the "Canyon Crest" 70 debaters are actually registered under. An
+    acronym only wins if it is also what the tab rooms type, which the fallback
+    decides on the numbers.
+    """
+    if index:
+        from . import rankings
+        for s in sorted(variants, key=lambda s: (-counts[s], s)):
+            rec = _canonicalise(s, index)
+            short = rec and (rec["short"] or rec["name"])
+            if short and not (short.isupper() and " " not in short):
+                return short
+    return max(variants, key=lambda s: (counts[s], len(s)))
+
+
+def _canonicalise(school: str, index: dict | None) -> dict | None:
+    """rankings.canonicalise, with one refusal the directory cannot make."""
+    if not index or not school:
+        return None
+    from . import rankings
+    rec = rankings.canonicalise(school, index)
+    if rec and re.search(r"\bindep", school, re.I):
+        # "Manhattan Independent" is an independent entry from Manhattan, not
+        # an abbreviation of Manhattan Village Academy. Once "independent" is
+        # dropped as noise the remainder is a bare place name, and the
+        # abbreviation rule then completes it to the first directory school
+        # that starts that way - which is how Hunter's Scheherazade Schonfeld
+        # was filed under Manhattan Village. An independent label may only
+        # canonicalise to a school it names in full ("Granite Bay HS
+        # Independent" -> Granite Bay), never to a longer one.
+        if rankings._school_key(rec["name"]) != rankings._school_key(school):
+            return None
+    return rec
+
+
+def _canonical_name(school: str, index: dict | None) -> str | None:
+    """The NPDL directory's name for this school string, if it knows one."""
+    rec = _canonicalise(school, index)
+    return rec["name"] if rec else None
+
+
+_ENTRY_CODE_RE = re.compile(r"^[A-Za-z]{1,2}$")
+_NAME_CODE_RE = re.compile(r"\s*\([A-Za-z]{1,2}\)\s*$")
+# A whole name that is two to four capitals and nothing else. Deliberately
+# requires ALL of them to be capital and the whole string to match: "AJ Patel"
+# is a person, "AJ" alone is what a tab room types when it is naming an entry
+# rather than a competitor.
+_INITIALISM_RE = re.compile(r"^[A-Z]{2,4}$")
+
+
+def _drop_duplicate_tournaments(conn: sqlite3.Connection) -> list[tuple[int, int]]:
+    """A tournament entered twice on Tabroom rates every round twice.
+
+    Brown 2025 exists as id 33388 and again as 35170, named "NOOOOOOOO": same
+    webname, same start, the same 93 debaters, 71 identical pairings. Two
+    tournaments that start within a day of each other and share 80 percent of
+    their identified field are one tournament. The copy with fewer matches
+    goes, the lower id on a tie. Returns the (kept, dropped) pairs.
+    """
+    members: dict[int, set[int]] = {}
+    for tid, pid in conn.execute(
+            "SELECT e.tourn_id, ed.person_id FROM entries e"
+            " JOIN entry_debaters ed USING (entry_id)"):
+        members.setdefault(tid, set()).add(pid)
+    info = {r[0]: (r[1] or "", r[2] or 0) for r in conn.execute(
+        "SELECT tourn_id, substr(start, 1, 10),"
+        " (SELECT COUNT(*) FROM matches m WHERE m.tourn_id = t.tourn_id)"
+        " FROM tournaments t")}
+    by_day: dict[str, list[int]] = {}
+    for tid, (day, _) in info.items():
+        if day and tid in members:
+            by_day.setdefault(day, []).append(tid)
+    days = sorted(by_day)
+    pairs: list[tuple[int, int]] = []
+    dropped: set[int] = set()
+    for i, day in enumerate(days):
+        near = list(by_day[day])
+        for other in days[i + 1:i + 3]:
+            if abs((_date(other) - _date(day)).days) <= 1:
+                near += by_day[other]
+        for a in by_day[day]:
+            for b in near:
+                if b <= a or a in dropped or b in dropped:
+                    continue
+                fa, fb = members[a], members[b]
+                if min(len(fa), len(fb)) < 8:
+                    continue
+                overlap = len(fa & fb) / min(len(fa), len(fb))
+                if overlap < 0.8:
+                    continue
+                keep, drop = sorted((a, b), key=lambda t: (-info[t][1], t))
+                pairs.append((keep, drop))
+                dropped.add(drop)
+    for keep, drop in pairs:
+        log.info("  duplicate tournament: %s is a copy of %s (%d/%d shared)",
+                 drop, keep, len(members[keep] & members[drop]), len(members[drop]))
+    _delete_tournaments(conn, sorted(dropped))
+    return pairs
+
+
+def _date(day: str):
+    import datetime
+    return datetime.date.fromisoformat(day)
+
+
+def _norm_school(name: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).strip()
+
+
+def _drop_weakly_attached_tournaments(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Tournaments that touch the circuit through a single debater, or nobody.
+
+    _drop_disconnected_pockets cuts on full disconnection in the PERSON graph,
+    and explains why a two-meeting threshold there shatters the pool. One link
+    is all it takes to defeat it, though, and identity resolution can forge one:
+    the "Eastview Invitational / Letterian State" circuit is a fictional league
+    - invented debaters at invented schools in California cities that do not
+    exist - and it sat in its own island until it grew a "Joshua Vargas", who
+    was merged by name with a real 2022 debater. One forged edge put 279
+    invented people and 1,202 matches on the leaderboard.
+
+    The threshold that fails between people works between TOURNAMENTS, in two
+    steps. First the core: tournaments are linked when they share two or more
+    debaters, and the largest linked group is the circuit. Then attachment:
+    every other tournament joins the circuit if it shares two debaters with it
+    in total, or one debater plus two schools, and a tournament with no
+    identified debaters at all joins on two shared schools. Attachment repeats
+    until nothing more joins, since each join widens the circuit.
+
+    Schools are the second witness because a forged identity link comes alone:
+    the fictional league's one shared name arrived with no shared school,
+    while a real small tournament - a Utah league weekend, a Pennsylvania
+    district - shares one travelling debater AND the schools the rest of the
+    field came from. The first version of this rule had only the pairwise
+    step and dropped seven real Utah tournaments while thirteen of their
+    siblings stayed.
+
+    Debaters who also have rounds elsewhere keep those. Runs before the pocket
+    cut, which then removes the people this strands. Returns (tournaments,
+    matches).
+    """
+    members: dict[int, list[int]] = {}
+    for eid, pid in conn.execute("SELECT entry_id, person_id FROM entry_debaters"):
+        members.setdefault(eid, []).append(pid)
+    attended: dict[int, set[int]] = {}
+    schools: dict[int, set[str]] = {}
+    for tid, gov, opp in conn.execute(
+            "SELECT tourn_id, gov_entry, opp_entry FROM matches"):
+        field = attended.setdefault(tid, set())
+        field.update(members.get(gov, ()))
+        field.update(members.get(opp, ()))
+    for tid, school in conn.execute("SELECT tourn_id, school FROM entries"):
+        key = _norm_school(school)
+        if key:
+            schools.setdefault(tid, set()).add(key)
+    # A tournament whose dump names neither a debater nor a school - older
+    # league days and CHSSA State are like that, entries are bare codes - gives
+    # this rule nothing to judge. It moves no rating and ships flagged as
+    # roster-less, so it is left alone rather than dropped for lack of
+    # witnesses. One named school is not a witness either: CVFL days carry a
+    # single stray first name in the school column.
+    blind = {tid for tid, field in attended.items()
+             if not field and len(schools.get(tid, ())) < 2}
+    attended = {tid: field for tid, field in attended.items() if tid not in blind}
+    if len(attended) < 2:
+        return 0, 0
+    series: dict[int, str] = {}
+    for tid, name in conn.execute("SELECT tourn_id, name FROM tournaments"):
+        key = re.sub(r"\b(\d+(?:st|nd|rd|th)?|20\d\d)\b", " ", (name or "").lower())
+        key = re.sub(r"[^a-z]+", " ", key).strip()
+        if key:
+            series[tid] = key
+
+    # Core: pairwise links on two shared debaters.
+    by_person: dict[int, list[int]] = {}
+    for tid, field in attended.items():
+        for pid in field:
+            by_person.setdefault(pid, []).append(tid)
+    shared: dict[tuple[int, int], int] = {}
+    for tids in by_person.values():
+        tids.sort()
+        for i, a in enumerate(tids):
+            for b in tids[i + 1:]:
+                shared[(a, b)] = shared.get((a, b), 0) + 1
+    adj: dict[int, set[int]] = {tid: set() for tid in attended}
+    for (a, b), n in shared.items():
+        if n >= 2:
+            adj[a].add(b)
+            adj[b].add(a)
+    seen: set[int] = set()
+    comps: list[list[int]] = []
+    for start in adj:
+        if start in seen:
+            continue
+        stack, comp = [start], []
+        seen.add(start)
+        while stack:
+            node = stack.pop()
+            comp.append(node)
+            for nxt in adj[node]:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        comps.append(comp)
+    # Ties broken on the smallest id so two publishes of one database agree.
+    comps.sort(key=lambda c: (-len(c), min(c)))
+    circuit = set(comps[0])
+
+    # Attachment: widen the circuit until it stops growing.
+    circuit_people = set().union(*(attended[t] for t in circuit))
+    circuit_schools = set().union(*(schools.get(t, set()) for t in circuit))
+    circuit_series = {series[t] for t in circuit if t in series}
+    outside = sorted(set(attended) - circuit)
+    while True:
+        joined = []
+        for tid in outside:
+            people = len(attended[tid] & circuit_people)
+            named = schools.get(tid, set())
+            common = len(named & circuit_schools)
+            # Another edition of a tournament already in the circuit is the
+            # same event on a thinner year: one witness of either kind will do.
+            sibling = series.get(tid) in circuit_series
+            if people >= 2 or (people >= 1 and common >= 2) or \
+                    (sibling and (people >= 1 or common >= 1)) or \
+                    (not attended[tid] and named and common >= min(2, len(named))):
+                joined.append(tid)
+        if not joined:
+            break
+        for tid in joined:
+            circuit.add(tid)
+            circuit_people |= attended[tid]
+            circuit_schools |= schools.get(tid, set())
+            if tid in series:
+                circuit_series.add(series[tid])
+        outside = [t for t in outside if t not in circuit]
+
+    doomed = sorted(outside)
+    if not doomed:
+        return 0, 0
+    marks = ",".join("?" * len(doomed))
+    matches = conn.execute(
+        f"SELECT COUNT(*) FROM matches WHERE tourn_id IN ({marks})", doomed).fetchone()[0]
+    for tid, name in conn.execute(
+            f"SELECT tourn_id, name FROM tournaments WHERE tourn_id IN ({marks})", doomed):
+        log.info("  weakly attached: %s %s (%d debaters, %d schools in common)",
+                 tid, name, len(attended[tid] & circuit_people),
+                 len(schools.get(tid, set()) & circuit_schools))
+    field = sorted({pid for tid in doomed for pid in attended[tid]})
+    _delete_tournaments(conn, doomed)
+    # Anyone whose whole career was inside those tournaments now has no entry,
+    # so the pocket cut below cannot see them - its graph is built from
+    # entries. Remove them here or they ship as debaters with no rounds.
+    for i in range(0, len(field), 400):
+        chunk = field[i:i + 400]
+        pm = ",".join("?" * len(chunk))
+        conn.execute(
+            f"DELETE FROM debaters WHERE person_id IN ({pm}) AND person_id NOT IN"
+            f" (SELECT person_id FROM entry_debaters)", chunk)
+    log.info("dropped %d tournaments sharing fewer than two debaters with the"
+             " circuit (%d matches)", len(doomed), matches)
+    return len(doomed), matches
+
+
+def _drop_disconnected_pockets(conn: sqlite3.Connection) -> tuple[int, int, int]:
+    """Debaters who never met the circuit this table is a table of.
+
+    A rating is a summary of results against the field a debater actually
+    faced, so a group that plays only itself carries numbers on a scale nobody
+    else shares. Ranking them together implies a comparison the data never
+    made: put a self-contained league's best debater beside the circuit's and
+    the two numbers look like they mean the same thing, and they do not.
+
+    Take the who-played-whom graph and keep the component everything else hangs
+    off. As of writing that is 23,511 of 25,419 people; the other 1,908 sit in
+    49 islands, and every one of the large ones names itself:
+
+        521  Northeastern ProAms, UNC, Vassar - COLLEGE parliamentary debate
+        475  KC Parliamentary Debate League, entire seasons of it
+        239  Eastview Invitational / Letterian State, a 2025 circuit of its own
+        201  Thomas S Foley Memorial, self-contained since 2017
+         45  UDL Apr 6, and 41 more in a NYC Urban Debate League club
+         36  SNFI Week 4 - a summer institute
+
+    Some of those genuinely are parliamentary debate. That is not the point:
+    they are not THIS pool, and the rating cannot know how they would fare in
+    it.
+
+    "Nearly unconnected" was tested and deliberately not implemented. Requiring
+    two meetings on an edge before it counts shatters the main pool as well -
+    the giant component falls from 23,511 to 6,865, because most debaters never
+    face the same opponent twice - so the threshold cannot tell a weak link from
+    an ordinary one. Full disconnection is the only cut this graph supports.
+
+    Their matches go too. Every match of theirs has both sides inside the same
+    island, by definition of the component, so nothing in the retained pool
+    loses a round; leaving them would inflate tournament debate counts and
+    reproduce finding A - a tournament rendering "0 debaters · N debates".
+    The tournaments then empty out and step 4 drops them.
+
+    Returns (people, matches, components).
+    """
+    members: dict[int, list[int]] = {}
+    for eid, pid in conn.execute("SELECT entry_id, person_id FROM entry_debaters"):
+        members.setdefault(eid, []).append(pid)
+
+    adj: dict[int, set[int]] = {}
+    # Partners are connected too, and this is not a nicety. Debating WITH
+    # someone is as much a link to the pool as debating against them, and
+    # leaving it out let the boundary run straight through a partnership:
+    # three entries paired a debater in the main pool with one in an island, so
+    # deleting the island partner took the entry's matches - and the retained
+    # partner's rounds - with it. An edge on the shared entry keeps a
+    # partnership on one side of the cut, whichever side that is.
+    for people in members.values():
+        for i, a in enumerate(people):
+            for b in people[i + 1:]:
+                if a != b:
+                    adj.setdefault(a, set()).add(b)
+                    adj.setdefault(b, set()).add(a)
+    for gov, opp in conn.execute(
+            "SELECT gov_entry, opp_entry FROM matches"
+            " WHERE gov_entry IS NOT NULL AND opp_entry IS NOT NULL"):
+        for a in members.get(gov, ()):
+            for b in members.get(opp, ()):
+                if a != b:
+                    adj.setdefault(a, set()).add(b)
+                    adj.setdefault(b, set()).add(a)
+    if not adj:
+        return 0, 0, 0
+
+
+    seen: set[int] = set()
+    comps: list[list[int]] = []
+    for start in adj:
+        if start in seen:
+            continue
+        stack, comp = [start], []
+        seen.add(start)
+        while stack:
+            node = stack.pop()
+            comp.append(node)
+            for nxt in adj[node]:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        comps.append(comp)
+    if len(comps) < 2:
+        # One component is a connected pool, which is zero pockets. Reporting
+        # "1 pocket" beside "0 people removed" reads as a silent failure.
+        return 0, 0, 0
+
+    comps.sort(key=len, reverse=True)
+    doomed = [pid for comp in comps[1:] for pid in comp]
+    matches = 0
+    for i in range(0, len(doomed), 400):
+        chunk = doomed[i:i + 400]
+        marks = ",".join("?" * len(chunk))
+        entries = [r[0] for r in conn.execute(
+            f"SELECT DISTINCT entry_id FROM entry_debaters"
+            f" WHERE person_id IN ({marks})", chunk)]
+        for j in range(0, len(entries), 400):
+            ec = entries[j:j + 400]
+            em = ",".join("?" * len(ec))
+            mids = [r[0] for r in conn.execute(
+                f"SELECT match_id FROM matches WHERE gov_entry IN ({em})"
+                f" OR opp_entry IN ({em})", ec + ec)]
+            matches += len(mids)
+            for k in range(0, len(mids), 400):
+                mc = mids[k:k + 400]
+                mm = ",".join("?" * len(mc))
+                conn.execute(
+                    f"DELETE FROM speaker_points WHERE ballot_id IN"
+                    f" (SELECT ballot_id FROM ballots WHERE match_id IN ({mm}))", mc)
+                conn.execute(f"DELETE FROM ballots WHERE match_id IN ({mm})", mc)
+                conn.execute(f"DELETE FROM matches WHERE match_id IN ({mm})", mc)
+        # speaker_points is keyed on the PERSON as well as the ballot, so it
+        # has to be cleared here too - the placeholder rule at 3d already does
+        # this and these two did not, which left 841 rows behind whose debater
+        # no longer exists. They still counted toward the judges' speaker
+        # histograms, which do ship.
+        conn.execute(f"DELETE FROM speaker_points WHERE person_id IN ({marks})", chunk)
+        conn.execute(f"DELETE FROM entry_debaters WHERE person_id IN ({marks})", chunk)
+        conn.execute(f"DELETE FROM debaters WHERE person_id IN ({marks})", chunk)
+    log.info("dropped %d debaters in %d pockets disconnected from the main pool"
+             " (%d matches)", len(doomed), len(comps) - 1, matches)
+    return len(doomed), matches, len(comps) - 1
+
+
+def _sweep_orphan_speaks(conn: sqlite3.Connection) -> int:
+    """Speaker points whose debater no longer exists.
+
+    Every rule that removes a person is supposed to clear these, and for a while
+    two of them did not, which left 841 rows behind - still counted into the
+    judges' speaker histograms, which ship. Fixing those rules stops NEW orphans;
+    it cannot remove the ones already in a database, because the people they
+    point at are long gone and there is nothing left to match on.
+
+    So this sweeps by the condition itself rather than by any particular cause.
+    It is cheap, it is idempotent, and it means an orphan cannot outlive the bug
+    that made it.
+    """
+    n = conn.execute(
+        "DELETE FROM speaker_points WHERE person_id IS NOT NULL"
+        " AND person_id NOT IN (SELECT person_id FROM debaters)").rowcount
+    if n:
+        log.info("swept %d speaker-point rows whose debater is gone", n)
+    return n
+
+
+def _quarantine_initialism_people(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Entries whose CODE was parsed as a competitor.
+
+    The sibling of ``_quarantine_school_codes``, on the other side of the same
+    fault. A tab room names an entry after its members' initials - Tabroom holds
+    ``"Harvard DH"``, ``"Q300 Farraj & Liang & Wang"`` - and the ingest split
+    that into a school and a person, so the archive grew a debater called "DH"
+    who sat at Harvard on a rating of 1767, and one called "FWM" whose letters
+    are three surnames. The single entry "Harvard DH" produced TWO of them,
+    "DH" and "DH (Harvard)".
+
+    **150 of these were rated and 92 reached the site.** They are not people, so
+    they are unlinked rather than corrected: there is nothing to correct them
+    to, and a phantom partner does real harm beyond its own row - partner credit
+    is split with it, so the debater who actually competed is paid half.
+
+    114 of the 150 share their entry with a properly named debater, and those
+    rounds stay rated with the real person now holding sole credit. The other 41
+    entries are codes end to end; those sides end up with nobody linked, which
+    is what "Tabroom never published who debated" should look like, and matches
+    the rule ratings already applies - a round needs a person on both sides.
+
+    The test is the whole undecorated name being two to four capitals. It is
+    deliberately not "looks like initials": "AJ Patel" keeps its row, and so
+    does any name carrying a single lower-case letter. Returns (people, links).
+    """
+    doomed = []
+    for pid, display in conn.execute(
+            "SELECT person_id, display_name FROM debaters"
+            " WHERE display_name IS NOT NULL"):
+        bare = _NAME_CODE_RE.sub("", display)
+        bare = re.sub(r"\s*\([^()]*\)\s*$", "", bare).strip()
+        if _INITIALISM_RE.match(bare):
+            doomed.append(pid)
+    if not doomed:
+        return 0, 0
+    links = 0
+    for i in range(0, len(doomed), 500):
+        chunk = doomed[i:i + 500]
+        marks = ",".join("?" * len(chunk))
+        links += conn.execute(
+            f"SELECT COUNT(*) FROM entry_debaters WHERE person_id IN ({marks})",
+            chunk).fetchone()[0]
+        conn.execute(
+            f"DELETE FROM speaker_points WHERE person_id IN ({marks})", chunk)
+        conn.execute(
+            f"DELETE FROM entry_debaters WHERE person_id IN ({marks})", chunk)
+        conn.execute(
+            f"DELETE FROM debaters WHERE person_id IN ({marks})", chunk)
+    log.info("quarantined %d entry codes parsed as debaters (%d entry links)",
+             len(doomed), links)
+    return len(doomed), links
+
+
+# Labels a coach typed into the school field as a joke or a club name, that hide
+# a real programme. Each one was found with real debaters under it: the
+# Stuyvesant pair the NPDL ranked #3 in New York were filed under "Rodda's
+# Disciples". Nulled here, then _rehome_debaters fills the school back in from
+# the person's other entries. A label is only listed once it has been checked
+# against the entries that carry it; a real school that merely sounds odd
+# ("Academy of Darn" is fictional, "Rowlings" is real) does not belong here.
+JOKE_SCHOOLS = {"rodda's", "papaya valley", "hogwarts", "tropicality", "cornpacobilly"}
+PLACEHOLDER_SCHOOLS = {"null", "none", "n/a", "tbd", "independent debater"}
+
+# A six-letter camel-cased code is a tab room's own abbreviation of a school -
+# "SalHil" for Salem Hills, "HorMan" for Horace Mann - and reached the page as a
+# school in its own right. 76 of them covered 378 debaters.
+_TRUNCATED_CODE_RE = re.compile(r"^[A-Z][a-z]{2}[A-Z][a-z]{2}$")
+
+
+def _null_forename_schools(conn: sqlite3.Connection) -> int:
+    """Entries whose "school" is the debater's own first name.
+
+    The code parser reads the trailing token of an entry code as team initials
+    and the rest as the school, so a code of "Aisha Khan" files Khan under a
+    school called Aisha. identity.resolve_all already declines to give a PERSON
+    that school; this clears it from the ENTRY too, where it fed the school
+    tables and the per-tournament field counts. The test is exact: the school
+    string must equal the first name of someone linked to that very entry.
+    """
+    firsts: dict[int, set[str]] = {}
+    try:
+        for r in conn.execute("SELECT person_id, first FROM students WHERE first IS NOT NULL"):
+            firsts.setdefault(r["person_id"], set()).add(r["first"].strip().lower())
+    except sqlite3.OperationalError:
+        pass
+    doomed = []
+    for r in conn.execute(
+            "SELECT e.entry_id, e.school, e.name, ed.person_id FROM entries e"
+            " JOIN entry_debaters ed USING (entry_id)"
+            " WHERE e.school IS NOT NULL AND e.school NOT LIKE '% %'"):
+        school = r["school"].strip().lower()
+        own = set(firsts.get(r["person_id"], ()))
+        label = (r["name"] or "").strip()
+        if label and " " in label and not re.search(r"[&+/,]| and ", label, re.I):
+            own.add(label.split()[0].lower())       # a one-person full-name label
+        if school in own:
+            doomed.append(r["entry_id"])
+    doomed = sorted(set(doomed))
+    for i in range(0, len(doomed), 400):
+        chunk = doomed[i:i + 400]
+        conn.execute(
+            f"UPDATE entries SET school=NULL WHERE entry_id IN ({','.join('?' * len(chunk))})",
+            chunk)
+    if doomed:
+        log.info("cleared a forename used as the school on %d entries", len(doomed))
+    return len(doomed)
+
+
+def _without_joke(label: str) -> str | None:
+    """The label with its joke removed: "Brooklyn Tech/Rodda's Disciples" keeps
+    Brooklyn Tech, "Rodda's Discipl" keeps nothing."""
+    low = label.strip().lower()
+    if low in PLACEHOLDER_SCHOOLS:
+        return None
+    if not any(j in low for j in JOKE_SCHOOLS):
+        return label
+    parts = [p.strip() for p in label.split("/")]
+    kept = [p for p in parts if p and not any(j in p.lower() for j in JOKE_SCHOOLS)]
+    return "/".join(kept) or None
+
+
+def _null_joke_schools(conn: sqlite3.Connection) -> int:
+    n = 0
+    for table in ("entries", "debaters"):
+        for r in conn.execute(f"SELECT DISTINCT school FROM {table} WHERE school IS NOT NULL").fetchall():
+            fixed = _without_joke(r["school"])
+            if fixed == r["school"]:
+                continue
+            n += conn.execute(f"UPDATE {table} SET school=? WHERE school=?",
+                              (fixed, r["school"])).rowcount
+            if table == "debaters":
+                # The label rides in the display name too; _rehome_debaters
+                # only re-decorates a name whose school it changes, and it
+                # reads a still-decorated name as a deliberate choice.
+                conn.execute(
+                    "UPDATE debaters SET display_name=TRIM(REPLACE(display_name, ?, ?))"
+                    " WHERE display_name LIKE ?",
+                    (f"({r['school']})", f"({fixed})" if fixed else "", f"%({r['school']})"))
+    if n:
+        log.info("nulled or trimmed %d joke or placeholder school labels", n)
+    return n
+
+
+def _split_schools_by_state(conn: sqlite3.Connection) -> int:
+    """"Cleveland" is two schools, and the tournament's state says which.
+
+    Cleveland High School in Portland and Cleveland in Los Angeles both register
+    as "Cleveland", so one label mixed 77 California entries with 23 Oregon ones
+    while a separate "Cleveland (OR)" already carried 140 debaters. Westview and
+    Summit have the same shape. Where a state-suffixed sibling exists, an entry
+    with the bare label at a tournament in that state is moved to the sibling.
+    Only the bare label at a tournament IN the sibling's state moves; everything
+    else stays, because the bare label is also a real school somewhere.
+    """
+    labels = {r["school"] for r in conn.execute(
+        "SELECT DISTINCT school FROM entries WHERE school IS NOT NULL")}
+    siblings: dict[str, dict[str, str]] = {}
+    for label in labels:
+        m = re.match(r"^(.*\S)\s*\(([A-Z]{2})\)$", label)
+        if m and m.group(1) in labels:
+            siblings.setdefault(m.group(1), {})[m.group(2)] = label
+    moved = 0
+    for bare, by_state in siblings.items():
+        for state, full in by_state.items():
+            moved += conn.execute(
+                "UPDATE entries SET school=? WHERE school=? AND tourn_id IN"
+                " (SELECT tourn_id FROM tournaments WHERE UPPER(TRIM(state))=?)",
+                (full, bare, state)).rowcount
+    if moved:
+        log.info("moved %d entries from a bare school label to its state-suffixed"
+                 " sibling (%s)", moved, ", ".join(sorted(siblings)[:6]))
+    return moved
+
+
+def _expand_truncated_codes(conn: sqlite3.Connection) -> int:
+    """"SalHil" -> "Salem Hills", where exactly one school in the data fits."""
+    names = [r["school"] for r in conn.execute(
+        "SELECT DISTINCT school FROM entries WHERE school IS NOT NULL")]
+    fulls = [n for n in names if " " in n and not _TRUNCATED_CODE_RE.match(n)]
+    expanded = 0
+    for code in [n for n in names if _TRUNCATED_CODE_RE.match(n)]:
+        a, b = code[:3].lower(), code[3:].lower()
+        if b in ("deb", "spe", "tea", "for"):
+            continue   # "ParDeb", "WesDeb": the second word is not the school
+        hits = {n for n in fulls
+                if len(n.split()) >= 2
+                and n.split()[0].lower().startswith(a)
+                and any(w.lower().startswith(b) for w in n.split()[1:])}
+        if len(hits) != 1:
+            continue
+        full = next(iter(hits))
+        for table in ("entries", "debaters"):
+            expanded += conn.execute(f"UPDATE {table} SET school=? WHERE school=?",
+                                     (full, code)).rowcount
+        conn.execute("UPDATE debaters SET display_name=REPLACE(display_name, ?, ?)"
+                     " WHERE display_name LIKE ?", (f"({code})", f"({full})", f"%({code})"))
+    if expanded:
+        log.info("expanded truncated school codes on %d rows", expanded)
+    return expanded
+
+
+_INITIAL_ONLY_RE = re.compile(r"^(?:[A-Z]\.\s*)+[^\s]+$")
+
+
+def _rehome_debaters(conn: sqlite3.Connection) -> dict[str, int]:
+    """Give every debater the school of the entries that survived cleaning.
+
+    debaters.school is set at build time from ALL of a person's entries, so a
+    real 2022 debater whose name was merged with a fictional 2026 one carried
+    the fictional school ("Humbolton") after the fictional tournaments had
+    been removed. Re-derived here, at the end, from what is left: a debater
+    whose school no longer appears on any surviving entry of theirs takes the
+    commonest school over those entries (ties to the most recent), and one with
+    no school takes it when the entries agree on one. A school that IS on a
+    surviving entry stays, since the directory-based fixes above have already
+    had their say on it. The display name's "(School)" decoration is rewritten
+    to match, and the literal string "null" never ships.
+
+    Whether the name identifies a person is debater_ratings.name_certain,
+    computed by _name_certain when the ratings are written.
+    """
+    votes: dict[int, Counter] = defaultdict(Counter)
+    latest: dict[tuple[int, str], str] = {}
+    for r in conn.execute(
+            "SELECT ed.person_id AS pid, e.school AS school, t.start AS start"
+            " FROM entry_debaters ed JOIN entries e USING (entry_id)"
+            " JOIN tournaments t USING (tourn_id)"
+            " WHERE e.school IS NOT NULL AND TRIM(e.school) <> ''"
+            " AND LOWER(TRIM(e.school)) <> 'null'"):
+        votes[r["pid"]][r["school"]] += 1
+        key = (r["pid"], r["school"])
+        if (r["start"] or "") > latest.get(key, ""):
+            latest[key] = r["start"] or ""
+    rehomed = 0
+    for r in conn.execute(
+            "SELECT person_id, display_name, school FROM debaters").fetchall():
+        pid = r["person_id"]
+        counts = votes.get(pid) or {}
+        current = r["school"]
+        if current is not None and str(current).strip().lower() == "null":
+            current = None
+        display = r["display_name"] or ""
+        bare = _DECORATION_RE.sub("", display).strip()
+        deco = display.strip()[len(bare):].strip().lower()
+        decorated = bool(deco) and deco not in ("(null)", "(none)", "(unknown)")
+        if current in counts or (current is None and decorated) or not counts:
+            school = current
+        else:
+            school = max(counts, key=lambda s: (counts[s], latest.get((pid, s), "")))
+        if school == r["school"]:
+            continue                       # nothing moved; leave the name alone
+        if "?" in bare:
+            new_display = f"{bare} ({school or 'unknown'})"
+        elif bare:
+            new_display = f"{bare} ({school})" if school else bare
+        else:
+            new_display = display
+        rehomed += 1
+        conn.execute(
+            "UPDATE debaters SET school=?, display_name=? WHERE person_id=?",
+            (school, new_display, pid))
+    log.info("rehomed %d debaters to the school of their surviving entries", rehomed)
+    return {"debaters_rehomed": rehomed}
+
+
+def _quarantine_school_codes(conn: sqlite3.Connection) -> int:
+    """Drop schools that are really Tabroom's anonymised entry codes.
+
+    Some tab rooms hide school identity: every entry at the CHSSA state
+    championship, the GGSA and CFL series and the Yale Invitational is coded
+    rather than named, and the code lands in the school field. The result is a
+    school called "AN" (96 debaters), "AG" (88), "AB" (86) - 135 of them, 2,210
+    debaters, running AA..AZ, BA..BZ and the bare single letters, which is the
+    generated sequence rather than anything a coach typed. Confirmed at the
+    source: those entries' codes read "AD Lindemuth & Twomey", so the school is
+    the code's leading token.
+
+    They are quarantined rather than canonicalised because there is nothing to
+    canonicalise to - the code is anonymous by design, and two tournaments'
+    "AD" are two different schools. The page shows "-", which is the honest
+    answer; "AN" is not.
+
+    Leaving them was worse than cosmetic. ``rankings.canonicalise`` matched a
+    code against any canonical name beginning with those letters, so AG became
+    Aveson Global Leadership Academy and AB became Abraham Lincoln - complete
+    with that school's region - in ``school_c``, in the schools table, and in
+    ``identity``'s same-school test for merging duplicate accounts.
+
+    The length cut is safe here: the NPDL directory's shortest short name is
+    three characters (BOW, CCA, GPA, OES), so no real school in it can be
+    mistaken for a code.
+    """
+    codes = sorted({row[0] for table in ("entries", "debaters")
+                    for row in conn.execute(
+                        f"SELECT DISTINCT school FROM {table}"
+                        f" WHERE school IS NOT NULL")
+                    if _ENTRY_CODE_RE.match(row[0])})
+    for code in codes:
+        for table in ("entries", "debaters"):
+            conn.execute(f"UPDATE {table} SET school=NULL WHERE school=?", (code,))
+
+    # The school rides along in the display name too - "Neel Chatterjee (AF)" -
+    # and that is where it was actually visible, because the page prints the
+    # name far more often than the school column. Cleared separately, and driven
+    # off the NAME rather than off the school column, so that a second run still
+    # finds these: the first run nulls the school, after which there is nothing
+    # left to derive the code from. 2,442 names carried one.
+    #
+    # Only a trailing one- or two-letter parenthetical goes. That is the shape
+    # `_undecorated` treats as the school decoration, no real school is spelled
+    # that way, and an identity marker like "Liu/Chen? #1234" does not match it.
+    named = 0
+    for pid, display in conn.execute(
+            "SELECT person_id, display_name FROM debaters"
+            " WHERE display_name IS NOT NULL").fetchall():
+        m = _NAME_CODE_RE.search(display)
+        if not m:
+            continue
+        conn.execute("UPDATE debaters SET display_name=? WHERE person_id=?",
+                     (display[:m.start()].strip(), pid))
+        named += 1
+    if named:
+        log.info("cleared an entry code from %d display names", named)
+    if codes:
+        log.info("quarantined %d entry codes used as school names: %s",
+                 len(codes), ", ".join(codes[:12]))
+    return len(codes)
+
+
+def _collapse_school_variants(conn: sqlite3.Connection,
+                              index: dict | None = None) -> int:
     """Fold "MenloAtherton" and "Menlo Atherton" back into "Menlo-Atherton".
 
     One school reaches us spelled several ways - "H.H. Dow", "HHDow", "H.HDow",
@@ -877,10 +1851,25 @@ def _collapse_school_variants(conn: sqlite3.Connection) -> int:
     duplicate-account and transfer rules compare schools for equality, so two
     records of the same debater that disagree on punctuation never merge.
 
+    Punctuation is only the easy half. ``config.school_key`` folds spelling and
+    spacing, so it catches "HHDow" but not "Evergreen" against "Evergreen
+    Valley", "Cupert" against "Cupertino", or "Ashland HS Speech and Debate"
+    against "Ashland" - different words, same school. Those need the NPDL's own
+    directory, which is what ``index`` is, and which already decides ``school_c``
+    on the site. Two spellings that resolve to one directory record ARE one
+    school, so they are grouped as one here too; without the directory (offline)
+    the pass degrades to the punctuation-only behaviour it had before.
+
+    Grouping is transitive - a union of the two rules rather than a choice
+    between them - so "Cupert" reaching Cupertino by the directory and
+    "cupertino" reaching it by punctuation land in the same group rather than
+    two overlapping ones.
+
     The winner is the most common EXISTING spelling, not a canonical form of our
-    own invention - the page should show a name somebody actually typed. Ties go
-    to the longer spelling, which keeps the punctuated "Harvard-Westlake" over
-    "Harvard Westlake".
+    own invention - the page should show a name somebody actually typed, and the
+    directory's own form is often not one ("Henry M. Gunn Senior High School"
+    against the 228 entries that say "Gunn"). Ties go to the longer spelling,
+    which keeps the punctuated "Harvard-Westlake" over "Harvard Westlake".
 
     This does not conflate two genuinely different schools that happen to share
     a name: schools are keyed by name throughout, so a second "St Mary's" was
@@ -892,16 +1881,43 @@ def _collapse_school_variants(conn: sqlite3.Connection) -> int:
                 f"SELECT school, COUNT(*) FROM {table}"
                 f" WHERE school IS NOT NULL GROUP BY school"):
             counts[school] = counts.get(school, 0) + n
-    groups: dict[str, list] = {}
+
+    parent: dict[str, str] = {s: s for s in counts}
+
+    def find(s: str) -> str:
+        while parent[s] != s:
+            parent[s] = parent[parent[s]]
+            s = parent[s]
+        return s
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    first: dict[str, str] = {}
     for school in counts:
         key = _school_key(school)
-        if len(key) >= 2:
-            groups.setdefault(key, []).append(school)
+        if len(key) < 2:
+            continue
+        for tag in (("k", key),
+                    ("c", _canonical_name(school, index))):
+            if tag[1] is None:
+                continue
+            if tag in first:
+                union(school, first[tag])
+            else:
+                first[tag] = school
+
+    groups: dict[str, list] = {}
+    for school in counts:
+        if len(_school_key(school)) >= 2:
+            groups.setdefault(find(school), []).append(school)
     changed = 0
     for variants in groups.values():
         if len(variants) < 2:
             continue
-        best = max(variants, key=lambda s: (counts[s], len(s)))
+        best = _group_label(variants, counts, index)
         for other in variants:
             if other == best:
                 continue
@@ -989,7 +2005,7 @@ def _recover_school_labels(conn: sqlite3.Connection, rankings, index: dict,
     has_name = table == "debaters"
     surnames = _surnames_for_labels(conn, table)
     for raw in suspects:
-        rec = rankings.canonicalise(raw, index)
+        rec = _canonicalise(raw, index)
         if rec is None:
             # canonicalise's fuzzy branch ignores directory keys shorter than four
             # characters, so a genuinely short school name ("BOW") is only found by
@@ -997,7 +2013,7 @@ def _recover_school_labels(conn: sqlite3.Connection, rankings, index: dict,
             # the prefixes gives it that chance before giving up and nulling.
             toks = raw.split()
             for k in range(len(toks) - 1, 0, -1):
-                rec = rankings.canonicalise(" ".join(toks[:k]), index)
+                rec = _canonicalise(" ".join(toks[:k]), index)
                 if rec is not None:
                     break
         good = (rec["short"] or rec["name"]) if rec else None
@@ -1068,20 +2084,7 @@ def clean(conn: sqlite3.Connection) -> dict:
         r["tourn_id"] for r in conn.execute("SELECT tourn_id, name FROM tournaments")
         if JUNK_NAME_RE.search(r["name"] or "")
     ]
-    if junk:
-        marks = ",".join("?" * len(junk))
-        conn.execute(
-            f"DELETE FROM speaker_points WHERE ballot_id IN (SELECT ballot_id"
-            f" FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
-            f" WHERE tourn_id IN ({marks})))", junk)
-        conn.execute(
-            f"DELETE FROM ballots WHERE match_id IN (SELECT match_id FROM matches"
-            f" WHERE tourn_id IN ({marks}))", junk)
-        for table in ("matches", "rounds", "entry_debaters", "entries", "events"):
-            col = "entry_id IN (SELECT entry_id FROM entries WHERE tourn_id IN" \
-                  f" ({marks}))" if table == "entry_debaters" else f"tourn_id IN ({marks})"
-            conn.execute(f"DELETE FROM {table} WHERE {col}", junk)
-        conn.execute(f"DELETE FROM tournaments WHERE tourn_id IN ({marks})", junk)
+    _delete_tournaments(conn, junk)
     stats["junk_tournaments_removed"] = len(junk)
     _t = _phase("1 junk tournaments", _t0)
 
@@ -1166,6 +2169,18 @@ def clean(conn: sqlite3.Connection) -> dict:
     stats["camp_tournaments_removed"] = len(camps)
     _t = _phase("1c camp tournaments", _t)
 
+    # 1c2. The same tournament entered twice.
+    dupes = _drop_duplicate_tournaments(conn)
+    stats["duplicate_tournaments_removed"] = len(dupes)
+    _t = _phase("1c2 duplicate tournaments", _t)
+
+    # 1d. Events this format's own rules reject. Re-applied on every clean,
+    #     because a database ingested under older rules keeps what they let in.
+    ev, ev_matches = _drop_non_format_events(conn)
+    stats["non_format_events_removed"] = ev
+    stats["non_format_matches_removed"] = ev_matches
+    _t = _phase("1d non-format events", _t)
+
     # 2. Tidy school names: stray whitespace and duplicated spacing make the
     #    same school look like three different ones.
     for row in conn.execute(
@@ -1177,6 +2192,13 @@ def clean(conn: sqlite3.Connection) -> dict:
             conn.execute("UPDATE entries SET school=? WHERE school=?", (tidy, raw))
     conn.execute("UPDATE entries SET school=NULL WHERE TRIM(COALESCE(school,''))=''")
     _t = _phase("2 tidy school names", _t)
+
+    # 2a. Entry codes that are not schools. Runs before recovery and collapsing,
+    #     because both of those ask the directory what a string means and the
+    #     directory has an answer for every one of these.
+    stats["school_entry_codes_quarantined"] = _quarantine_school_codes(conn)
+    _t = _phase("2a quarantine entry codes", _t)
+
 
     # 2b. Some registrations put the whole ENTRY LABEL in the school field, so the
     #     school comes through as "Yorba Linda Jonathan Chi & Brian" - a school
@@ -1211,17 +2233,37 @@ def clean(conn: sqlite3.Connection) -> dict:
     # Cruz and Brito - so there is no boundary to cut at. A wrong school on the
     # page is worse than none, and no real school in any of the four formats has
     # a spaced ampersand (checked: 22 such rows, all of them labels).
+    #
+    # The TRAILING ampersand is the same fault one character short, and it was
+    # slipping through: ingest stores the entry code with its final surname
+    # chopped off, so code "AK Hoang & Chen" arrives as school "AK Hoang &" -
+    # nothing follows the ampersand, so "% & %" never matched it. 83 of these
+    # reached the schools table as programmes, 98 open-division careers filed
+    # under names like "Oaks Christian Baird &", "SD Liu &" and "Kefer &". They
+    # are the residue of the entry codes handled in step 2a; the recovery branch
+    # above still gets first refusal, so a label whose leading tokens are a real
+    # school ("Oaks Christian Baird &") is recovered rather than nulled.
     for table in ("entries", "debaters"):
         nulled += conn.execute(
-            f"UPDATE {table} SET school=NULL WHERE school LIKE '% & %'").rowcount
+            f"UPDATE {table} SET school=NULL"
+            f" WHERE school LIKE '% & %' OR TRIM(school) LIKE '%&'").rowcount
     stats["entry_labels_in_school_fixed"] = fixed
     stats["entry_labels_in_school_nulled"] = nulled
     _t = _phase("2b recover school labels", _t)
 
     # 2c. One school, several spellings. Runs after recovery so the schools that
     #     recovery just pulled out of entry labels are folded in too.
-    stats["school_variants_collapsed"] = _collapse_school_variants(conn)
+    stats["school_variants_collapsed"] = _collapse_school_variants(conn, index)
     _t = _phase("2c collapse school variants", _t)
+
+    # 2d. Labels that are not the school at all: a debater's own forename, a
+    #     coach's joke, a six-letter tab-room code; and one label that is two
+    #     schools in two states.
+    stats["forename_schools_nulled"] = _null_forename_schools(conn)
+    stats["joke_schools_nulled"] = _null_joke_schools(conn)
+    stats["schools_split_by_state"] = _split_schools_by_state(conn)
+    stats["truncated_codes_expanded"] = _expand_truncated_codes(conn)
+    _t = _phase("2d school label hygiene", _t)
 
     # 3. Speaker points that no scale can explain are not worth keeping.
     bad = conn.execute(
@@ -1285,8 +2327,16 @@ def clean(conn: sqlite3.Connection) -> dict:
     #     have caught.
     college_removed = 0
     if config.FORMAT not in config.COLLEGE_FORMATS:
-        seeds = [r[0] for r in conn.execute("SELECT tourn_id, name FROM tournaments")
-                 if COLLEGE_CIRCUIT_SEED_RE.search(r[1] or "")]
+        seeds = [r[0] for r in conn.execute(
+                     "SELECT tourn_id, name, webname FROM tournaments")
+                 if COLLEGE_CIRCUIT_SEED_RE.search(r[1] or "")
+                 or COLLEGE_WEBNAME_SEED_RE.search(r[2] or "")]
+        schools_by_tourn: dict[int, list] = {}
+        for tid, school in conn.execute("SELECT tourn_id, school FROM entries"):
+            schools_by_tourn.setdefault(tid, []).append(school)
+        seeds += [tid for tid, schools in schools_by_tourn.items()
+                  if college_field_share(schools) >= COLLEGE_FIELD_SHARE]
+        seeds = sorted(set(seeds))
         if seeds:
             # One pass over entries, grouped in memory. Asking per tournament
             # was 4,965 separate queries and took 57s.
@@ -1301,8 +2351,13 @@ def clean(conn: sqlite3.Connection) -> dict:
             college_chapters = set()
             for tid in seed_set:
                 college_chapters |= by_tourn.get(tid, set())
-            drop = [tid for tid, cs in by_tourn.items()
-                    if len(cs) >= 4 and len(cs & college_chapters) / len(cs) > 0.6]
+            drop = sorted({tid for tid, cs in by_tourn.items()
+                           if len(cs) >= 4 and len(cs & college_chapters) / len(cs) > 0.6}
+                          | seed_set)
+            for tid, name in conn.execute(
+                    f"SELECT tourn_id, name FROM tournaments WHERE tourn_id IN"
+                    f" ({','.join('?' * len(drop))})", drop):
+                log.info("  college circuit: %s %s", tid, name)
             for i in range(0, len(drop), 500):
                 chunk = drop[i:i + 500]
                 marks = ",".join("?" * len(chunk))
@@ -1352,6 +2407,31 @@ def clean(conn: sqlite3.Connection) -> dict:
     stats["placeholder_competitors_removed"] = len(junk_people)
     _t = _phase("3d placeholder competitors", _t)
 
+    # 3e. Entry codes parsed as competitors - the person-side twin of the school
+    #     code quarantine in 2a. Deliberately AFTER the placeholder screen: "TBD"
+    #     is two to four capitals and would satisfy this rule too, and it belongs
+    #     to the screen that knows it by name and counts it under its own
+    #     heading. Still before anything is rated, which is what matters - a
+    #     phantom partner splits credit with the debater who actually competed.
+    people, links = _quarantine_initialism_people(conn)
+    stats["initialism_people_quarantined"] = people
+    stats["initialism_entry_links_removed"] = links
+    _t = _phase("3e initialism competitors", _t)
+
+    # 3f. Pockets that never met the circuit. Runs after every other removal,
+    #     so the graph it reads is the one that will actually be rated, and
+    #     before the empty-tournament sweep, which then clears the tournaments
+    #     these people were the whole field of.
+    weak_tourns, weak_matches = _drop_weakly_attached_tournaments(conn)
+    stats["weakly_attached_tournaments_removed"] = weak_tourns
+    stats["weakly_attached_matches_removed"] = weak_matches
+    people, pocket_matches, pockets = _drop_disconnected_pockets(conn)
+    stats["disconnected_people_removed"] = people
+    stats["disconnected_matches_removed"] = pocket_matches
+    stats["disconnected_pockets"] = pockets
+    stats["orphan_speaks_swept"] = _sweep_orphan_speaks(conn)
+    _t = _phase("3f disconnected pockets", _t)
+
     # 4. Tournaments that survived ingest but produced no contested match carry
     #    no information; drop them so counts mean what they say.
     empty = conn.execute(
@@ -1384,7 +2464,12 @@ def clean(conn: sqlite3.Connection) -> dict:
         " (SELECT DISTINCT person_id FROM entry_debaters)"
     ).rowcount
     stats["orphan_debaters_removed"] = max(0, orphans)
-    _phase("5 orphan debaters", _t)
+    _t = _phase("5 orphan debaters", _t)
+
+    # 6. Now that every removal has run, the school a debater is shown under
+    #    must come from the entries that are still here.
+    stats.update(_rehome_debaters(conn))
+    _phase("6 rehome debaters", _t)
 
     conn.commit()
     return stats
@@ -1402,6 +2487,7 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     _awards = speaks.collect(conn)
     conn.executescript(CLEAN_SCHEMA)
     _ensure_columns(conn, "debater_ratings", {
+        "open_div": "INTEGER", "pair_locked": "INTEGER",
         "sos": "REAL", "prelim_w": "REAL", "prelim_l": "REAL", "elim_w": "REAL",
         "elim_l": "REAL", "best_break": "TEXT", "elo_se": "REAL",
         "elo_rel": "REAL", "elo_lcb": "REAL",
@@ -1448,7 +2534,8 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     glicko = {pid: glicko_rating(g) for pid, g in players.items()}
 
     sos = strength_of_schedule(state)
-    anchor = core_anchor(conn, matches, state.peak)
+    anchor, anchor_season = core_anchor(conn, matches, state.peak)
+    locked = partner_locked(conn)
     records = split_records(matches)
     # The error bar is expressed on the scale of the published ratings, so the
     # spread of those ratings is what it is measured against.
@@ -1518,12 +2605,13 @@ def publish(conn: sqlite3.Connection, params: EloParams,
         conn.execute(
             "INSERT OR REPLACE INTO debater_ratings (person_id, name, last_name,"
             " school, elo, peak_elo, glicko2, glicko2_rd, rounds, wins, win_pct,"
-            " first_season, last_season, seasons, divisions, name_certain, sos,"
+            " first_season, last_season, seasons, divisions, open_div,"
+            " pair_locked, name_certain, sos,"
             " prelim_w, prelim_l, elim_w, elim_l, best_break, elo_se, elo_rel,"
             " elo_lcb, peak_posterior, peak_sd, peak_date, peak_lcb, rank_stat,"
             " drift_band)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
-            "?,?,?,?,?,?)",
+            "?,?,?,?,?,?,?,?)",
             (pid, display, person["last_name"] if person else None,
              (person["school"] if person else None) or entry_school.get(pid),
              round(rating, 1), round(state.peak.get(pid, rating), 1),
@@ -1533,6 +2621,8 @@ def publish(conn: sqlite3.Connection, params: EloParams,
              min(seasons.get(pid, {0})), max(seasons.get(pid, {0})),
              len(seasons.get(pid, ())),
              ",".join(sorted(divisions.get(pid, ()))),
+             1 if "open" in divisions.get(pid, ()) else 0,
+             locked.get(pid, 0),
              _name_certain(display),
              round(sos[pid], 1) if pid in sos else None,
              round(pw, 2), round(pl, 2), round(ew, 2), round(el, 2),
@@ -1558,7 +2648,7 @@ def publish(conn: sqlite3.Connection, params: EloParams,
         for row in report.season_leaderboard(
             conn, matches, params, season=season, min_games=1, limit=10**9,
             state=state, people=_people, divisions_by_season=_season_div,
-            glicko_season=glicko_season,
+            glicko_season=glicko_season, anchor_season=anchor_season,
         ):
             _season_rows.append(
                 (season, row["person_id"], row["name"], row["school"], row["elo"],

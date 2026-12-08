@@ -1,0 +1,225 @@
+NPDL League Rules, Articles XXI (Rankings) and XXII (Qualification to the NPDL TOC).
+Source: the Google Doc linked from https://www.parliamentarydebate.org/league-rules (document id 1xv6klxK9PQPPyAaeJ9Gh9-CGL-nvikRjRAsDTiRYZtw), exported as text on 2026-09-17.
+
+ARTICLE XXI: RANKINGS
+
+
+XXI.1: Points Eligibility
+A. Only results from open (a.k.a. “varsity”) divisions of parliamentary debate (see I.6) shall count for points.
+B. A tournament shall only count for points if it is an invitational (see C) or if it is explicitly mentioned in this article (see 4).
+C. An invitational is a tournament that:
+- is open to all schools (see I.9), and
+- is open to any high school student a school wishes to enter.
+An invitational may, however, restrict the number of entries per school and/or cap the total number of entries (see I.10.1).
+D. An invitational shall count for points only if its open division of parliamentary debate (see I.6) has:
+- at least 5 schools (see I.9) and
+- at least 10 teams
+- for at least 3 preliminary rounds.
+E. Online tournaments shall count for points, but only if sanctioned by the Board (see 11).
+F. Only tournaments that publicly announce their date and location prior to October 1 of the season in which they occur or at least 30 days prior to the start of the tournament shall count for points.
+G. Only two-person teams are eligible for points.
+H. Tournaments held in June, July, August, or between December 24 and January 2 shall not count for points.
+I. Tournaments shall only count for points if their logistics and finances are run by:
+- a debate program and/or booster club affiliated with a high school (see I.9), or
+- a debate program affiliated with an accredited college or university (as listed in the Database of Accredited Postsecondary Institutions and Programs), or
+- a debate league in which at least 5 high schools (see I.9) are voting members, or
+- an urban debate league recognized by the National Association for Urban Debate Leagues.
+
+
+XXI.2: Elimination Rounds at Invitationals
+A. Adjusted field size (AFS) shall be calculated using the following formula:
+(Open Field Size) +
+(Novice/JV Field Size)
+Teams that forfeited two or more prelims shall not count toward field size.
+B. A breaking team shall receive points based on the column for the highest level it reached in elims, as per the Elim Points Table below:
+  
+
+All adjustments to the Elim Points Table can be found in this article (see 2.C, 2.D, 2.E, 2.F, 3.B, and 5.C).
+C. A team that had a losing/even record in prelims shall not receive points, unless it reached an elim in which no more than one third of the open field debated or advanced without debating.
+D. A standard invitational breaks at least 27% of its open field to open elims. The following penalties are applied (to breaking teams only) if this percentage is lower:
+0.0%  ≤  break < 4.8%                6-point penalty
+        4.8%  ≤  break < 6.7%                5-point penalty
+        6.7%  ≤  break < 9.5%                4-point penalty
+        9.5%  ≤  break < 13.5%        3-point penalty
+        13.5% ≤ break < 19.0%        2-point penalty
+        19.0% ≤ break < 26.9%        1-point penalty
+E. A standard  invitational has 5 prelims. The following adjustments are applied (to breaking teams only) if the number of prelims is different:
+7 or more prelims: 3-point bonus
+6 prelims: 1-point bonus
+4 prelims: 3-point penalty
+3 prelims: 6-point penalty
+F. No team shall lose points from attending a tournament.
+
+
+XXI.3: Preliminary Rounds at Invitationals
+A. Teams that do not break shall receive points based on their prelim record as follows:
+2-1 = 4 points
+3-0 = 8 points
+3-1 = 7 points
+4-0 = 11 points
+3-2 = 4 points
+4-1 = 10 points
+5-0 = 14 points
+4-2 = 6 points
+5-1 = 12 points
+6-0 = 16 points
+B. Points Floor
+A breaking team that had a winning record in prelims shall receive the higher of the two:
+1) the points it would receive based on the other sections of this article;
+2) the points that the lowest-seeded breaking team that had a winning record in prelims would have received based on its prelim record (see A) had it not broken.
+
+
+XXI.4: Other Tournaments Eligible for Points
+A. Points for competing at the NPDL Tournament of Champions shall be as follows:
+prelim ballot won = 2 points
+break = 2 bonus points
+elim win = 4 points
+championship = 2 bonus points.
+Break percentage penalties shall be the same as for invitationals (see 2.D).
+B. The first three regular-season parli tournaments organized by a CHSSA member league (CFL, GGSA, YFL, SVFL Kern, SVFL Redwood, CVFL, SCDL, TCFL, WBFL, CBSR, OCSL, or SDIVSL) shall count for points.
+All rounds shall count as prelims. Only the first four rounds shall count for points.
+Only the following records shall count for points:
+2-1 = 2 points
+3-0 = 5 points
+3-1 = 4 points
+4-0 = 9 points
+C. CHSSA state qualifying tournaments and OSAA district tournaments shall count for points as follows:
+alternate: 4 points (but only if the tournament has 20 or more entries)
+qualifier: 8 points (but only if the tournament has 10 or more entries)
+The points awarded under this subsection shall not count toward NPDL-TOC qualification (see XXII) and shall not be added to the rankings until March 2 or later.
+
+
+XXI.5: Walkovers and Closeouts
+A. A walkover occurs when one team advances over another team in elims based on the decision of their school(s) rather than of the judge(s).
+B. A closeout occurs when more than one team is declared tournament champion.
+C. The following adjustments are applied if both teams are from the same school:
+being walked over: 2-point bonus
+walking over another team: 2-point penalty
+finals closeout: 3-point penalty
+D. A closeout by three (or more) teams from the same school shall count as a walkover (or a series of walkovers) followed by a finals closeout.
+E. A walkover in which the two teams are from different schools shall count as a forfeit by the team that is being walked over.
+F. A closeout by two or more teams that are from different schools shall count as a forfeit by all the teams involved.
+G. If at least one partner in a team is from the same school as at least one partner in another team, those two teams shall count as being from the same school.
+
+
+XXI.6: Unusual Circumstances
+A. If an invitational has no regular elims, its hidden elims shall count as prelims.
+If an invitational does have regular elims, its hidden elims shall count as regular elims.
+B. If a team does not break due to a tab error, and the tournament director confirms the improper break, that team shall receive points for breaking to the first elimination round.
+C. If an invitational has more than one open division, each of its open divisions shall count as a separate tournament. Its novice/JV division(s) should then not be counted when calculating the adjusted field size (see 2.A).
+D. A tournament held on non-consecutive days shall be treated as separate tournaments for purposes of points.
+E. The Reporting Director may determine that, as a result of an irregular tournament format, a teams’ performance at a tournament is not covered by the language of this article. That team shall then not receive points, unless the Board, by a two-thirds vote, awards that team a reasonable number of points on an ad hoc basis.
+
+
+XXI.7: Team Rankings
+A. The total point value for each team shall be calculated using the diminishing marginal returns formula, as follows:
+(points from best tournament performance) (1) +
+        (points from second best tournament performance) (0.9) +
+        (points from third best tournament performance) (0.6) +
+        (points from fourth best tournament performance) (0.3) +
+        (points from fifth best tournament performance) (0.1)
+B. A team’s rank equals the number of teams that rank higher than it plus 1.
+C. Each team shall be listed on the rankings under the name of the school the debaters on that team attend (including non-member schools). Hybrid teams shall list both schools. If this information is not available, the debaters shall be listed as ‘Independent.’ This may cause some debaters to appear multiple times in the rankings under both “Independent” and their school. Such debaters are encouraged to email npdl.board+reporting@gmail.com with correct school information to rectify this.
+XXI.8: Individual Rankings
+A. A debater's individual rank equals the hypothetical team rank that debater would have obtained had they attended all tournaments with the same partner.
+B. NPDL may publish the individual rank of debaters.
+
+
+XXI.9: School Rankings
+A. Only NPDL member schools are eligible to be listed on school rankings.
+B. Each member school shall be ranked based on the sum of all unweighted points of all its teams (including non-unique).
+C. The points for hybrid teams shall count at half-value for both schools.
+
+
+XXI.10: Reporting Results
+A. NPDL will calculate rankings based on the results made publicly available on Tabroom.com by the tournaments. NPDL does not commit to independently verifying whether these results are accurate.
+B. If results from a tournament are not publicly available on Tabroom.com or if the publicly available results are inaccurate or incomplete, tournaments and members of the public are encouraged to report the correct tournament results to npdl.board+reporting@gmail.com. If NPDL determines that the information provided in these reports is correct, it shall revise the rankings accordingly.
+C. NPDL shall provide a window of 30 days from the date of the end of a tournament to report results. Results received after 30 days will be ruled ineligible for inclusion in the national rankings.
+D. The Reporting Director shall ensure that rankings are updated within 31 days of the end of the tournament (see XXVII.11).
+
+
+XXI.11: Online Tournaments in 2024-25
+A. An online invitational (see 1.C) shall be auto-approved to count for points if:
+1) it was approved by NPDL for the 2023-24 season, and
+2) its 2024-25 varsity/open parliamentary debate entry fee is:
+- no higher than $57 per team (if it is a 1-day tournament), or
+- no  higher than $92 per team (if it is a multi-day tournament).
+B. Online tournaments listed in Section 4 shall be auto-approved to count for points.
+C. Online tournaments run by NYPDL shall be auto-approved to count for points.
+D. Online tournaments sanctioned by OHSSL-CA shall be auto-approved to count for points.
+E. Online tournaments may be granted points eligibility on a case-by-case basis. This shall be done by a majority vote of the Board members who cast their vote within 7 days after the tournament application was submitted, not counting abstaining votes. Voting on tournament approval shall be delayed until the next Board meeting at the request of any Board member.
+F. When determining whether to grant points eligibility (see E), Board members will consider:
+- whether the tournament has affordable entry fees;
+- whether the tournament invitation states that fee waivers are available based on need;
+- whether the tournament uses NPDL round rules;
+- whether the tournament is run by an NPDL member school;
+- alternative tournaments the same weekend; and
+- whether the tournament was run in previous years.
+G. Approval may be withdrawn if the tournament provides inaccurate information.
+H. This section does not grant points eligibility to any tournament that does not meet the general points eligibility criteria (see 1).
+I. This section shall be updated in the Board Code in July 2025.
+
+
+
+
+ARTICLE XXII: QUALIFICATION TO THE NPDL TOURNAMENT OF CHAMPIONS
+
+
+XXII.1: Autoqualification
+A. An individual who has at least 40 points (see XXI.8.A) on March 1 shall autoqualify to the TOC.
+B. Every summer, the Secretary shall update the threshold in subsection A to accord with the Legislative Code (see XI.2.B).
+C. Only tournament results reported to NPDL on or before March 1 shall count for NPDL-TOC qualification purposes.
+D. Notwithstanding XXI.10.D, the Reporting Director shall ensure that all tournaments that count toward qualification for NPDL-TOC are added to the rankings by March 2 (see XVI.3.A, XXI.10.D).
+E. A team of two individuals, both of whom autoqualify under subsection A, shall be eligible to accept an autoqualification bid to TOC.
+F. In order to accept an autoqualification bid, a team must register for NPDL-TOC on Tabroom.com by March 3. A team that autoqualifies, but does not accept the bid on or before March 3, will be placed on the waitlist, ahead of all teams that did not autoqualify, but behind any other autoqualified teams that are already on the waitlist.
+
+
+XXII.2: At-Large Qualification
+A. To be eligible for an at-large bid, both partners must have competed at one or more tournaments (see I.10) in parliamentary debate during the same season as the TOC at which they wish to compete.
+B. Regional at-large bids shall be awarded, according to tournament points, to:
+- the top 5 eligible teams from each region (except in California, or in any region with at least 7 member schools);
+- the top 7 eligible teams from each region with at least 7 member schools;
+- the top 5 eligible teams from each region in California (see I.11.B);
+- the top 2 eligible teams from each non-region state (see D).
+C. Both members of a team must be from the same region (or the same non-region state) to be considered for a regional at-large bid, and they must register on Tabroom.com on or before March 3. The TOC Director may, however, set the regional at-large deadline earlier for a particular region. Only tournament results reported to NPDL on or before that earlier deadline shall count for determining regional bids for that particular region.
+D. A non-region state is any US state that has fewer than 3 member schools, as of the at-large application deadline (see G).
+E. After autoqualification and regional at-large bids have been allocated, the TOC Director shall allocate remaining slots as wildcard at-large bids based on at-large application score (see 3).
+F. Ties for regional and wildcard at-large bids shall be broken based on which team registered on Tabroom.com earlier.
+G. The wildcard at-large application deadline is March 3.
+H. In order to be considered for a wildcard at-large bid, a team must complete the at-large application.
+I. Any team that receives an at-large bid (whether initially, or after being waitlisted) must accept the bid by registering for NPDL-TOC on Tabroom.com within 24 hours after notice, if they have not already done so. 
+J. If an admitted team drops from NPDL-TOC, the TOC Director shall admit an additional team based on their waitlist position. If a team that received a regional bid drops, the TOC Director shall admit the top ranked waitlisted team from the same region, unless there is no such waitlist, in which case the Director will admit the top ranked team from the general waitlist. The TOC Director may set a date after which no further teams would be admitted off the waitlist.
+
+
+XXII.3: Wildcard At-Large Qualification Formula
+All wildcard at-large applications shall be scored  according to the following formula. Scores are calculated individually for each partner, and then averaged.
+1) Tournament Points
+2) Underrepresented Region State
+5 points: Any region or non-region state with no autoqualified teams for the upcoming NPDL-TOC.
+3) Underrepresented School
+Point Allocations  (15 possible)
+5 points: No debater from the applicant’s school competed in the past three editions of the NPDL-TOC.
+10 points: No autoqualified team competing at the NPDL-TOC this year will have a debater from the applicant’s school.
+No more than one team from a given school (and no more than three teams total consisting of one or more homeschooled students) shall receive Underrepresented School points for their at-large application, and they shall be selected according to the following priorities: (1) a team with two members from a given Underrepresented School shall be preferred over a team with one member from that school; (2) a team with a higher at-large score shall be preferred over a team with a lower at-large score. 
+4) Underrepresented Minority in Debate 
+Point Allocations
+8 points: Underrepresented racial minority (Black, Latinx, Native American, Pacific Islander)
+2 points: Female or nonbinary
+5) Underresourced
+10 points: The applicant’s school is listed as a Title I school. (Not available if two or more teams from the applicants’ school have already qualified for the same NPDL-TOC. Title I status is determined based on the most recent publicly available data.)
+10 points: The student is eligible for free or reduced-price lunch.
+(15 points maximum in this category)
+
+
+XXII.4: Additional Requirements for NPDL-TOC Entry
+A. All students who wish to compete at NPDL-TOC must submit fully completed school and parent release forms. 
+B. Judges must be registered on Tabroom.com, or a hired judge requested.
+C. All registration, judge hire, and other mandatory fees must be paid.
+D. All deadlines under this section will be stated on the NPDL website (with a link in the Tabroom.com invitation) no later than February 1.
+E. In the event one that a team has not completed all of the steps listed in this section by the deadlines, the TOC Director will notify the team’s coach or designated adult (or the student in question if no adult contact information has been provided), and provide a new deadline that is at least 24 hours after the notification. If the problems are not corrected by the new deadline, the TOC Director may drop the affected team from the tournament. At such time as the team has fully met all entry requirements, it will be placed on the top of the waitlist for entry. If more than one team is on the waitlist because of this provision, they will be ranked in order of tournament points.
+F. A team may be dropped from the NPDL-TOC either before or after it has begun for non-payment of fines. Prior to dropping a team, however, the TOC Director shall notify the team(s) in question and their coach or chaperon, and provide a reasonable opportunity for payment. No team shall be dropped on this basis after the first preliminary round has begun, and before the last preliminary round has begun.
+G. The TOC Director may drop all entries from a school that possesses the rotating NPDL-TOC Champion trophy if that school does not return the trophy to the NPDL, or reimburse the NPDL for the full cost of a replacement trophy, at least two weeks before the start of the NPDL-TOC. The school is responsible for delivery to either the NPDL or to the host school, as determined by the TOC Director. 
+
+
+
+

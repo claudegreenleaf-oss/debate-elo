@@ -163,8 +163,12 @@ FORMAT_NAME_RES: tuple[tuple[str, "re.Pattern[str]"], ...] = (
     # Mercer into the high-school pool. Order is what keeps them apart.
     ("apda", re.compile(r"\bapda\b", re.I)),
     ("npda", re.compile(r"\b(npda|npte)\b", re.I)),
+    # World Schools is NOT parli: three to five speakers a side, its own
+    # circuit, and nothing the NPDL counts. It used to be listed here and put a
+    # SoCal district WSD tournament and a Dallas middle-school league into the
+    # parli pool; NON_FORMAT_RE now rejects it outright.
     ("parli", re.compile(
-        r"\b(parli|parly|parliamentary|npdl|british\s+parl|worlds?\s+school)", re.I)),
+        r"\b(parli|parly|parliamentary|npdl|british\s+parl)", re.I)),
     ("ld", re.compile(r"\b(lincoln|lincoln[-\s]*douglas|l\.?d\.?)\b", re.I)),
     ("pf", re.compile(r"\b(public\s*forum|pu\s*fo|pufo|po\s*fo|p\.?f\.?)\b", re.I)),
     ("policy", re.compile(r"\b(policy|cross[-\s]*ex(?:amination)?|c\.?x\.?)\b", re.I)),
@@ -177,7 +181,7 @@ FORMAT_NAME_RES: tuple[tuple[str, "re.Pattern[str]"], ...] = (
 FORMAT_ABBR_CORES: tuple[tuple[str, "re.Pattern[str]"], ...] = (
     ("apda", re.compile(r"^apda\b", re.I)),
     ("npda", re.compile(r"^(npda|npte)\b", re.I)),
-    ("parli", re.compile(r"^(parli|parly|par|npdl|pda|bp|wsd)\b", re.I)),
+    ("parli", re.compile(r"^(parli|parly|par|npdl|pda|bp)\b", re.I)),
     ("ld", re.compile(r"^(ld|lnd|linc)\b", re.I)),
     ("pf", re.compile(r"^(pf|pufo|puf|pofo)\b", re.I)),
     ("policy", re.compile(r"^(cx|policy|poli|pol)\b", re.I)),
@@ -246,10 +250,17 @@ ALLOWED_COUNTRIES = {"US", "", None}
 
 # Debate-adjacent events that are none of the four formats and must never be
 # swept in by a tournament-context fallback.
+# Anchored with a trailing \w* rather than \b on the words that have longer
+# forms. "\bextemp\b" does not match "Extemporaneous Debate" - the boundary
+# falls inside the word - and that one silent miss let 8,826 Extemporaneous
+# Debate matches into the parli database, NSDA Nationals among them. "congress"
+# missed "Congressional Debate" and "interp" missed "Interpretation" the same
+# way. Only words with a genuine longer form get the \w*; "spar" does not,
+# because it would swallow Sparta.
 NON_FORMAT_RE = re.compile(
-    r"\b(congress|student\s+congress|senate|house|presiding\s+officer|extemp|"
-    r"oratory|interp|speech|declamation|impromptu|spar|big\s*questions?|"
-    r"world\s+schools\s+debate\s+academy)\b",
+    r"\b(congress\w*|student\s+congress\w*|senate|house|presiding\s+officer|"
+    r"extemp\w*|orator\w*|interp\w*|speech|declamation|impromptu|spar|"
+    r"big\s*questions?|mock\s*trial|worlds?\s+schools?\w*|\bwsdc?\b)\b",
     re.I,
 )
 
@@ -276,10 +287,18 @@ def classify_format(name: str | None, abbr: str | None, etype: str | None) -> st
     speech and congress at most tournaments; ``NON_FORMAT_RE`` catches the ones
     Tabroom mislabels.
     """
-    if (etype or "").lower() != "debate":
-        return None
+    etype = (etype or "").lower()
     name = _GRADE_PREFIX_RE.sub("", (name or "").strip())
     abbr = _GRADE_PREFIX_RE.sub("", (abbr or "").strip())
+    if etype == "wsdc":
+        # Tabroom's World Schools event type is also what the CVFL sets on its
+        # parli events, ballots and all. The name decides: "Parliamentary"
+        # typed wsdc is parli, and a wsdc event that does not say so is World
+        # Schools and is not rated.
+        if not FORMAT_NAME_RES[2][1].search(name):
+            return None
+    elif etype != "debate":
+        return None
     if NON_FORMAT_RE.search(name) or COLLEGE_RE.search(name):
         return None
     for fmt, pat in FORMAT_NAME_RES:

@@ -30,18 +30,27 @@ def q1(conn, sql, args=()):
 def board(conn, season, limit, min_rounds):
     if season is None:
         return conn.execute(
-            "SELECT name, elo, peak_elo AS peak,"
+            "SELECT name, elo, peak_elo AS peak, pair_locked,"
             "       COALESCE(rank_stat, peak_elo) AS rating,"
             "       rounds, wins, win_pct, first_season, last_season, sos"
             "  FROM debater_ratings WHERE rounds >= ?"
+            "   AND COALESCE(open_div, 1) = 1"
             " ORDER BY rating DESC LIMIT ?", (min_rounds, limit)).fetchall()
     return conn.execute(
-        "SELECT name, elo, peak AS peak,"
+        "SELECT name, elo, peak AS peak, NULL AS pair_locked,"
         "       COALESCE(rank_stat, peak) AS rating,"
         "       rounds, wins, win_pct,"
         "       season AS first_season, season AS last_season, sos"
         "  FROM season_ratings WHERE season = ? AND rounds >= ?"
         " ORDER BY rating DESC LIMIT ?", (season, min_rounds, limit)).fetchall()
+
+
+def _get(row, key):
+    """sqlite3.Row has no .get, and the season query has no such column."""
+    try:
+        return row[key]
+    except (IndexError, KeyError):
+        return None
 
 
 def render(rows, title):
@@ -56,7 +65,8 @@ def render(rows, title):
         sos = f"{r['sos']:7.0f}" if r["sos"] is not None else "      -"
         print(f"  {i:>3} {r['rating'] or 0:7.1f} {r['peak'] or 0:7.1f}"
               f" {r['rounds'] or 0:>4} {rec:>9} {pct:>6} {sos}"
-              f"  {(r['name'] or '?')[:42]}")
+              f"  {(r['name'] or '?')[:42]}"
+              f"{LOCKED_MARK if _get(r, 'pair_locked') else ''}")
 
 
 def distribution(conn):

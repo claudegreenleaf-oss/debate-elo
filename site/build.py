@@ -10,7 +10,10 @@ site:
      `window.__resources` override, so the page has no third-party origin;
   2. points the data scripts at `data/`, which `build_data.js` regenerates from
      `data/bundle.json`;
-  3. gives the page a real <title> and description, which the mock had no need of.
+  3. gives the page a real <title> and description, which the mock had no need of;
+  4. loads `search.js`, the matcher the design's find() delegates to;
+  5. paints a skeleton before the data arrives, and loads the data async from
+     <head> rather than as parser-blocking scripts in the helmet (see BOOT_HTML).
 
     python site/build.py                 # rebuild dist/ (data included)
     python site/build.py --shell-only    # leave dist/data alone
@@ -32,8 +35,17 @@ REPO = HERE.parent
 BUNDLE = REPO / "data" / "bundle.json"
 
 TITLE = "NPDL Parli — Debate Elo"
-DESC = ("Elo ratings for every NPDL parliamentary debater: 12,388 debaters, "
-        "399 tournaments, 52,651 rated rounds.")
+# Derived from the bundle rather than written down. The literal it replaces said
+# "12,388 debaters, 399 tournaments, 52,651 rated rounds" - the scoped vintage
+# the design was drawn against - and was never re-derived, so the sentence a
+# search result or a link preview showed described an archive the site had not
+# served for months.
+def describe(bundle: dict) -> str:
+    n = len(bundle["debaters"]["rows"])
+    t = len(bundle["tournaments"]["rows"])
+    m = (bundle.get("counts") or {}).get("matches") or 0
+    return (f"Elo ratings for every NPDL parliamentary debater: {n:,} debaters, "
+            f"{t:,} tournaments, {m:,} rated rounds.")
 
 # The two CDN URLs support.js pins, mapped to the vendored copies. Both files
 # are verified against the runtime's own SRI hashes by `vendor_react`, so the
@@ -49,6 +61,86 @@ REACT = {
 
 DATA_FILES = ["bundle-core.js", "bundle-history.js", "bundle-agg.js",
               "bundle-riv.js", "bundle-circ.js"]
+# Built alongside the rest but NOT wired into index.html: the tournament panel
+# fetches it on first open. It only has to exist in dist/data.
+LAZY_DATA_FILES = ["bundle-results.js"]
+
+# What paints before any data arrives. The design's own not-ready state is a
+# line reading "reading the bundle", but the design cannot render until React,
+# the runtime and the template have all parsed, and the data used to be parser
+# blocking scripts ahead of all of that: a phone on slow 4G looked at a white
+# page for twenty seconds. This is plain HTML and CSS at the top of <body>, so it
+# is the first paint. The app removes it through window.__boot once it is ready
+# (see componentDidMount in index.dc.html); a data file that fails to load turns
+# it into the error state, with the one recovery a static site can offer.
+# Colours are the design's own tokens, resolved by the theme the inline script
+# picks, so the skeleton does not flash the wrong theme before the app boots.
+BOOT_HTML = """<div id="boot" role="status" aria-live="polite">
+<style>
+#boot{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;
+  background:#000;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",system-ui,sans-serif;
+  transition:opacity .28s ease}
+html[data-boot-theme="light"] #boot{background:#f5f5f7;color:#1d1d1f}
+#boot[data-gone]{opacity:0;pointer-events:none}
+#boot .b-card{width:min(320px,80vw);text-align:center}
+#boot .b-mark{font:600 24px/1.15 -apple-system,BlinkMacSystemFont,"SF Pro Display","Inter",system-ui,sans-serif;letter-spacing:-.02em}
+#boot .b-mark b{color:#2997ff;font-weight:600}
+html[data-boot-theme="light"] #boot .b-mark b{color:#0066cc}
+#boot .b-bar{display:flex;gap:4px;margin:22px auto 12px;height:4px;width:200px}
+#boot .b-bar i{flex:1;border-radius:2px;background:rgba(127,127,127,.25);position:relative;overflow:hidden}
+#boot .b-bar i::after{content:"";position:absolute;inset:0;background:#2997ff;transform:translateX(-100%);
+  animation:boot-sweep 1.4s ease-in-out infinite}
+html[data-boot-theme="light"] #boot .b-bar i::after{background:#0066cc}
+#boot .b-bar i[data-done]::after{transform:none;animation:none}
+#boot .b-bar i[data-done]~i::after{animation-delay:.2s}
+@keyframes boot-sweep{0%{transform:translateX(-100%)}60%{transform:translateX(100%)}100%{transform:translateX(100%)}}
+#boot .b-msg{margin:0;font-size:13px;color:#86868b}
+#boot .b-err{margin-top:10px}
+#boot .b-err button{margin-top:10px;font:500 14px/1 inherit;padding:11px 18px;border-radius:9999px;border:1px solid #2997ff;
+  background:#2997ff;color:#fff;cursor:pointer}
+@media (prefers-reduced-motion:reduce){#boot .b-bar i::after{animation:none;transform:translateX(-100%)}}
+</style>
+<div class="b-card">
+  <div class="b-mark">NPDL <b>Parli</b></div>
+  <div class="b-bar" aria-hidden="true"><i data-f="core"></i><i data-f="history"></i><i data-f="agg"></i></div>
+  <p class="b-msg" id="boot-msg">Loading the ratings</p>
+  <div class="b-err" id="boot-err" hidden><p class="b-msg" id="boot-err-msg">The ratings did not load.</p>
+    <button type="button" onclick="location.reload()">Retry</button></div>
+</div>
+</div>
+"""
+
+# The boot script runs before the overlay paints. It picks the theme the app will
+# start in (the visitor's saved choice, else the system's), so the skeleton and
+# the first React frame agree, and it owns the overlay's state machine. It is
+# inline and dependency free on purpose: it has to work when nothing else did.
+BOOT_JS = """<script>
+(function(){
+  var t=null;
+  try{t=localStorage.getItem('npdl-theme');}catch(e){}
+  if(t!=='light'&&t!=='dark')t=(window.matchMedia&&matchMedia('(prefers-color-scheme:light)').matches)?'light':'dark';
+  document.documentElement.setAttribute('data-boot-theme',t);
+  window.__bootTheme=t;
+  var got={},failed=null,readyAt=0;
+  function el(id){return document.getElementById(id);}
+  var later={};
+  var B=window.__boot={
+    done:function(f){got[f]=1;var i=document.querySelector('#boot .b-bar i[data-f="'+f+'"]');if(i)i.setAttribute('data-done','1');
+      var q=later[f];if(q){delete later[f];q.forEach(function(x){B.load(x[0],x[1]);});}},
+    load:function(f,src){var s=document.createElement('script');s.src=src;s.async=true;
+      s.onload=function(){B.done(f);};s.onerror=function(){B.fail(f);};document.head.appendChild(s);},
+    after:function(dep,f,src){if(got[dep])B.load(f,src);else (later[dep]=later[dep]||[]).push([f,src]);},
+    fail:function(f){failed=f;var e=el('boot-err'),m=el('boot-msg'),b=el('boot');
+      if(!b||b.hasAttribute('data-gone'))return;
+      if(m)m.hidden=true;if(e){e.hidden=false;el('boot-err-msg').textContent='The ratings did not load ('+f+'). Check the connection and try again.';}
+      var bar=document.querySelector('#boot .b-bar');if(bar)bar.hidden=true;},
+    ready:function(){var b=el('boot');if(!b)return;readyAt=1;b.setAttribute('data-gone','1');
+      setTimeout(function(){if(b.parentNode)b.parentNode.removeChild(b);},320);},
+    failed:function(){return failed;}};
+  setTimeout(function(){var m=el('boot-msg');if(m&&!readyAt&&!failed)m.textContent='Still loading. The ratings are a few megabytes the first time, and cached after that.';},9000);
+})();
+</script>
+"""
 
 
 def vendor_react() -> None:
@@ -75,6 +167,8 @@ def vendor_react() -> None:
 def shell() -> None:
     """Write dist/index.html — the design document, repointed and titled."""
     html = (SRC / "index.dc.html").read_text()
+    import json as _json
+    desc = describe(_json.loads(BUNDLE.read_text()))
 
     # The data scripts move into data/ so the generated files and the design
     # sources never sit in the same directory.
@@ -95,11 +189,47 @@ def shell() -> None:
     # The page is download-bound on data it genuinely needs, not on scheduling.
     # See README for the part that would actually move: 31% of the transfer is
     # not needed to paint, and freeing it needs an app-side guard.
+    # A data file build_data.js declined to write (because it was built for a
+    # different dataset) has its <script> dropped rather than left pointing at a
+    # 404. The app reads those globals defensively, so the section renders empty.
+    #
+    # The data scripts leave the <helmet> and go into <head>, for two reasons.
+    # The runtime's helmet manager re-appends every helmet <script> to the head
+    # when the document mounts, so each data file used to be parsed and run
+    # TWICE: measured by appending a counter to bundle-agg.js, which reported 2.
+    # That was fourteen megabytes of JavaScript evaluated a second time on every
+    # visit, and a good part of the 225 MB heap at boot. And in the head they
+    # can carry `async`, which is what lets the skeleton above paint at once and
+    # the design mount and show its own header while the data is still on the
+    # wire; the app polls for the globals (componentDidMount), so arrival order
+    # does not matter. onload/onerror report to the boot overlay.
+    # bundle-history.js is not requested until bundle-core.js has landed. Fetched
+    # side by side they share the pipe, and the table (which needs only core and
+    # agg) appeared no sooner than before; one after the other, the first screen
+    # is up while history is still downloading. Nothing on the first screen
+    # reads it (componentDidMount explains the guard).
+    data_tags = []
     for name in DATA_FILES:
         before = f'<script src="./{name}"></script>'
         if before not in html:
             sys.exit(f"build: index.dc.html no longer loads {name}")
-        html = html.replace(before, f'<script src="./data/{name}"></script>')
+        if (DIST / "data" / name).exists():
+            key = name[len("bundle-"):-len(".js")]
+            if key == "history":
+                data_tags.append(f'<script>__boot.after("core","{key}","./data/{name}")</script>')
+            else:
+                data_tags.append(
+                    f'<script src="./data/{name}" async'
+                    f' onload="__boot.done(\'{key}\')" onerror="__boot.fail(\'{key}\')"></script>')
+            after = f'<!-- {name} loads from <head> -->'
+        else:
+            after = f'<!-- {name} not built for this dataset -->'
+        html = html.replace(before, after)
+
+    html = html.replace("<html>", '<html lang="en">', 1)
+    if "<body>" not in html:
+        sys.exit("build: index.dc.html has no <body>")
+    html = html.replace("<body>", "<body>\n" + BOOT_HTML, 1)
 
     # React is vendored by loading it *before* support.js, so `loadReactUmd`
     # finds window.React already set and never reaches unpkg.
@@ -116,17 +246,32 @@ def shell() -> None:
     # does not survive it. Re-parsing the raw response text restores the
     # author's markup. Suppress it and every table on the site renders its rows
     # with empty cells — the page still boots, so it fails looking fine.
-    tags = "\n".join(f'<script src="{rel}"></script>' for rel, _ in REACT.values())
+    # search.js rides in beside React, and for the same reason: the design's
+    # find() delegates to window.NPDLSearch, so the object has to exist before
+    # the first render calls it. It is loaded, not inlined, so a 404 leaves
+    # find() falling back to its original body rather than emptying the palette.
+    # It lives outside src/ because src/ is the design export — build.py copies
+    # only index.dc.html and support.js out of it, and a re-export must not be
+    # able to clobber the matcher.
+    # React, the matcher and the runtime are `defer`: evaluated in this order,
+    # before DOMContentLoaded (which is what support.js boots on), but no longer
+    # parser blocking, so the skeleton in <body> paints while they download. The
+    # data scripts stay async; the boot script has to be inline and first.
+    tags = "\n".join(f'<script defer src="{rel}"></script>' for rel, _ in REACT.values())
     head = (f'<title>{TITLE}</title>\n'
-            f'<meta name="description" content="{DESC}">\n'
+            f'<meta name="description" content="{desc}">\n'
+            f'{BOOT_JS}'
             f'{tags}\n'
-            f'<script src="./support.js"></script>')
+            f'<script defer src="./search.js"></script>\n'
+            f'<script defer src="./support.js"></script>\n'
+            + "\n".join(data_tags))
     if '<script src="./support.js"></script>' not in html:
         sys.exit("build: index.dc.html no longer loads support.js")
     html = html.replace('<script src="./support.js"></script>', head, 1)
 
     (DIST / "index.html").write_text(html, encoding="utf-8")
     shutil.copy2(SRC / "support.js", DIST / "support.js")
+    shutil.copy2(HERE / "search.js", DIST / "search.js")
 
 
 def data(force: bool) -> None:
@@ -149,9 +294,10 @@ def main() -> None:
 
     DIST.mkdir(parents=True, exist_ok=True)
     vendor_react()
-    shell()
+    # Data first: the shell only references the files that actually got written.
     if not args.shell_only:
         data(args.force)
+    shell()
 
     total = sum(f.stat().st_size for f in DIST.rglob("*") if f.is_file())
     print(f"wrote {DIST} ({total / 1e6:.1f} MB)")

@@ -15,12 +15,13 @@ needs a server or a rebuild to stay current.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import sqlite3
 from collections import defaultdict
 
 from . import config, enrich, search
-from .ratings import EloParams
+from .ratings import BASE_RATING, EloParams
 
 BUNDLE_NAME = "bundle.json"
 
@@ -66,6 +67,36 @@ def _check_replay_contract(replay: dict) -> None:
             " been reverted, restore it rather than re-deriving the pairing"
             " here, or the shipped histories will stop matching the published"
             " ratings.")
+
+
+def _check_school_contract(debaters: dict, schools_rows: list, i_debaters: int,
+                           i_school: int, i_row_school: int) -> None:
+    """A school panel's header count and its own roster must be one number.
+
+    The page draws the header from the schools row and the list beneath it by
+    filtering the debaters rows on ``d.school === o.school``, so the two agree
+    only while both are keyed on the same string. They were not: the schools
+    table was aggregated on the NPDL directory's canonical name and the debaters
+    rows shipped the rating table's own school, which left 171 of 1,156 panels
+    claiming a headcount their roster contradicted - and 13 of them, CCA among
+    them, printing a non-zero count above an empty list.
+
+    Checked here rather than in a test because it is a property of the shipped
+    artefact: any future change to either key breaks it silently otherwise.
+    """
+    roster: dict[str, int] = {}
+    for row in debaters["rows"]:
+        s = row[i_school]
+        if s:
+            roster[s] = roster.get(s, 0) + 1
+    bad = [(r[i_row_school], r[i_debaters], roster.get(r[i_row_school], 0))
+           for r in schools_rows
+           if r[i_debaters] != roster.get(r[i_row_school], 0)]
+    if bad:
+        raise RuntimeError(
+            f"{len(bad)} school rows carry a headcount their own roster does not"
+            f" support, e.g. {bad[:5]}. The schools table and the debaters rows"
+            " must be keyed on the same school string - see school_key.")
 
 
 def _se_fit(conn: sqlite3.Connection) -> dict:
@@ -152,6 +183,58 @@ def _stats(conn: sqlite3.Connection) -> dict:
     return {"judges": list(judges.values())}
 
 
+# Career rounds below which an all-time rank is not printed. The season lists
+# already draw the same line at SEASON_RANK_MIN; a career is judged over more.
+ALLTIME_RANK_MIN = 30
+
+
+def _results(conn: sqlite3.Connection) -> dict[str, list]:
+    """Per-tournament results, one row per entry, best finish first.
+
+    The site's tournament panel had nothing but field statistics and a note
+    saying results "cannot be reconstructed" from the bundle. They can be read
+    straight from matches: a record per entry and the deepest elimination
+    round it reached. This is shipped as its own file and loaded when a
+    tournament panel first opens, so the boot payload does not grow.
+
+    Row: [label, school, [person_id, ...], wins, losses, elim, division].
+    `elim` is the label of the deepest elimination round the entry debated in,
+    or "" if it did not break. Byes are not matches, so an entry that advanced
+    on a bye shows the round after it.
+    """
+    people: dict[int, list[int]] = defaultdict(list)
+    for eid, pid in conn.execute(
+            "SELECT entry_id, person_id FROM entry_debaters ORDER BY person_id"):
+        people[eid].append(pid)
+    meta = {r[0]: (r[1], r[2], r[3], r[4]) for r in conn.execute(
+        "SELECT e.entry_id, e.tourn_id, COALESCE(NULLIF(e.name, ''), e.code, ''),"
+        "       COALESCE(e.school, ''), COALESCE(ev.division, ev.name, '')"
+        " FROM entries e LEFT JOIN events ev USING (event_id)")}
+    rec: dict[int, list] = {}      # entry -> [wins, losses, elim_seq, elim_label]
+    for gov, opp, score, is_elim, seq, label in conn.execute(
+            "SELECT m.gov_entry, m.opp_entry, m.gov_score, r.is_elim, r.seq, r.label"
+            " FROM matches m JOIN rounds r USING (round_id)"
+            " WHERE m.gov_entry IS NOT NULL AND m.opp_entry IS NOT NULL"):
+        for eid, won in ((gov, score), (opp, 1.0 - (score or 0.0))):
+            if eid not in meta:
+                continue
+            row = rec.setdefault(eid, [0.0, 0.0, -1, ""])
+            row[0] += won or 0.0
+            row[1] += 1.0 - (won or 0.0)
+            if is_elim and (seq or 0) > row[2]:
+                row[2], row[3] = seq or 0, label or ""
+    out: dict[int, list] = defaultdict(list)
+    for eid, (wins, losses, eseq, elabel) in rec.items():
+        tid, label, school, division = meta[eid]
+        out[tid].append([label, school, people.get(eid, []),
+                         round(wins, 1), round(losses, 1), elabel, division, eseq])
+    results: dict[str, list] = {}
+    for tid, rows in out.items():
+        rows.sort(key=lambda r: (-r[7], -r[3], r[4], r[0]))
+        results[str(tid)] = [r[:7] for r in rows]
+    return results
+
+
 def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> dict:
     debaters = _table(conn, f"""
         SELECT r.person_id, r.name, r.school, r.elo, r.peak_elo, r.glicko2,
@@ -159,41 +242,90 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
                r.last_season, r.seasons, r.divisions, r.name_certain,
                s.z_adj_mean, s.avg, s.ballots,
                r.sos, r.elo_se, r.elo_rel, r.prelim_w, r.prelim_l,
-               r.elim_w, r.elim_l, r.best_break, s.avg_n, s.z_n
+               r.elim_w, r.elim_l, r.best_break, s.avg_n, s.z_n,
+               r.rank_stat, r.pair_locked
         -- `elo_lcb` is NOT shipped. It is elo - C/sqrt(rounds), and the C/sqrt(n)
         -- shape does not describe the measured error at all: R^2 against the
         -- split-half curve is -5.1 on the current engine (-27 on the previous
         -- one), i.e. worse than a horizontal line. It stays in the database as a
         -- record of the attempt. Use `elo - elo_se` for anything
         -- uncertainty-shaped; that bound follows the measurement.
-        -- The batch RANK model's fields (peak_posterior, peak_lcb, rank_stat,
-        -- drift_band) are deliberately NOT shipped. They were built, measured and
-        -- rejected on inspection: rankings and displays run on the simplified Elo,
-        -- and shipping a second ordering nothing displays would only invite the
-        -- page to use it. The experiment survives in reports/ and in
-        -- npdl_elo/rankmodel.py; the columns still exist in the database.
+        -- peak_posterior, peak_lcb and drift_band remain unshipped: the batch
+        -- RANK model was built, measured and rejected on inspection.
+        --
+        -- rank_stat is still shipped, but it no longer decides anything: see the
+        -- ORDER BY below. It stays because the Elo column carries its own error
+        -- and a conservative floor is worth having available.
         FROM debater_ratings r
         LEFT JOIN debater_speaks s USING (person_id)
         WHERE r.rounds >= {int(min_rounds)}
-        -- rank_stat is glicko2 - 3*rd, a conservative bound that places a thin
-        -- record by how little evidence stands behind it rather than by a round
-        -- floor. peak is still SHOWN - it is the interpretable number - but the
-        -- ordering is the one that validates against the NPDL table.
-        ORDER BY COALESCE(r.rank_stat, r.peak_elo) DESC""")
+          -- A career spent entirely in novice or JV is a different competition,
+          -- so it is not listed. COALESCE keeps a database written before the
+          -- column existed working rather than silently emptying the table.
+          AND COALESCE(r.open_div, 1) = 1
+        -- ORDERED ON PEAK, which is what every other surface in this project
+        -- orders on - report.leaderboard says so in as many words, and its
+        -- reason is Steven Herman, who peaked at 2255 and now sits at 1832: a
+        -- current rating decays with inactivity, so ordering by it ranks a
+        -- graduated debater below their own record.
+        --
+        -- This used to order on rank_stat (glicko2 - 3*rd), and the two are not
+        -- close. Only 2 of the top 10 were the same people, 37 of the top 100,
+        -- and the site called Sharon Yuan the best all-time while every report
+        -- called it Herman - whose rank_stat is 1366 because he stopped
+        -- competing and his Glicko RD grew. A site whose #1 disagrees with the
+        -- project's own reports is not a ranking, it is a second opinion nobody
+        -- asked for.
+        --
+        -- The rank a reader sees now descends with a column they can read.
+        -- Tie-broken, because peak has enormous ties - 16,762 debaters share
+        -- an exact peak with someone and the largest group is 6,024, most of
+        -- them sitting on the base rating. Without a tiebreaker their order is
+        -- whatever the query plan happened to produce, so a rank could move by
+        -- thousands between two publishes of identical data. More rounds ranks
+        -- higher among equals, and person_id settles the rest so the output is
+        -- reproducible.
+        ORDER BY r.peak_elo DESC, r.rounds DESC, r.person_id""")
 
     # Ranks and percentiles are computed once here rather than in the client,
     # so every surface agrees on them.
-    # Everybody gets a rank. A thin record still has a rating, and hiding the
-    # rank just makes the table look broken; the round count is right there to
-    # say how much it is worth.
-    ranked = list(range(len(debaters["rows"])))
-    total = len(ranked)
-    debaters["fields"] += ["rank", "percentile"]
-    rank_of = {idx: n for n, idx in enumerate(ranked, 1)}
-    for i, row in enumerate(debaters["rows"]):
-        r = rank_of.get(i)
-        row += [r, round(100 * (1 - (r - 1) / total), 1) if r and total else None]
-
+    #
+    # Not everybody gets a number. A thin record still has a rating and is
+    # still listed, but a peak over 12 rounds is a different measurement from
+    # a peak over 200, and numbering them on one ladder put a 7-round career
+    # at #89 all-time and 34 careers under 50 rounds in the top 100. The NPDL's
+    # own lists agree with peak order for 32 of the top 100 and with the site's
+    # conservative statistic for 51; the gap is those short hot streaks. Below
+    # ALLTIME_RANK_MIN rounds a row is provisional: shown, sorted after the
+    # numbered rows, rank null. A peak still at the base rating is unnumbered
+    # too - 5,936 of them tied there, and ordering them by round count was a
+    # ranking of attendance.
+    #
+    # Ties share a rank (1, 2, 2, 4), on the peak as displayed to one decimal,
+    # and carry tie=1 so the table can say so instead of inventing an order.
+    i_rounds_r, i_peak_r = (debaters["fields"].index("rounds"),
+                            debaters["fields"].index("peak_elo"))
+    def _numbered(row) -> bool:
+        return ((row[i_rounds_r] or 0) >= ALLTIME_RANK_MIN
+                and (row[i_peak_r] or BASE_RATING) > BASE_RATING + 1e-9)
+    numbered = [row for row in debaters["rows"] if _numbered(row)]
+    provisional = [row for row in debaters["rows"] if not _numbered(row)]
+    debaters["rows"] = numbered + provisional
+    total = len(numbered)
+    debaters["fields"] += ["rank", "percentile", "provisional", "tie"]
+    tie_groups: dict[float, int] = {}
+    for row in numbered:
+        key = round(row[i_peak_r], 1)
+        tie_groups[key] = tie_groups.get(key, 0) + 1
+    rank = 0
+    for n, row in enumerate(numbered, 1):
+        key = round(row[i_peak_r], 1)
+        if n == 1 or key != round(numbered[n - 2][i_peak_r], 1):
+            rank = n
+        row += [rank, round(100 * (1 - (rank - 1) / total), 1), 0,
+                1 if tie_groups[key] > 1 else 0]
+    for row in provisional:
+        row += [None, None, 1, 0]
 
     replay = enrich.replay(conn, params)
     _check_replay_contract(replay)
@@ -209,6 +341,29 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
         rec = canon.get(raw)
         school_of[pid] = rec["short"] if rec else raw
         region_of[pid] = rec["region"] if rec else ""
+
+    # The school a debater is FILED UNDER, which has to be the same string the
+    # schools table is keyed on or the two halves of a school panel contradict
+    # each other. The panel's header count comes from the schools row; the
+    # roster below it is the debaters rows whose `school` equals that row's key.
+    # This module used to key the schools table on `school_of` - the NPDL
+    # directory's canonicalisation - while shipping `debater_ratings.school` as
+    # `school`, so the two agreed only where the directory happened to be the
+    # identity. 171 of 1,156 school panels printed a header that disagreed with
+    # the list directly beneath it, and 13 printed a non-zero count over an
+    # entirely empty body: every one of CCA's 70 people carries "Canyon Crest",
+    # so nobody matched the row keyed "CCA".
+    #
+    # `debater_ratings.school` is the right side of that to keep. It is what
+    # publish._collapse_school_variants now produces - the league's short name,
+    # falling back to the most common spelling where that is a bare acronym -
+    # so it is already canonical, and it is what the page prints in the table.
+    # The directory survives as `school_c` and as the region.
+    rated_school = {r["person_id"]: (r["school"] or "").strip()
+                    for r in conn.execute(
+                        "SELECT person_id, school FROM debater_ratings")}
+    school_key = {pid: (rated_school.get(pid) or school_of.get(pid) or "")
+                  for pid in set(rated_school) | set(school_of)}
 
     byname_elo = {row[debaters["fields"].index("person_id")]:
                   row[debaters["fields"].index("elo")] for row in debaters["rows"]}
@@ -244,11 +399,25 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
         for r in rows:                      # chronological, so the first row at
             if pid not in field[r[0]]:      # a tournament is their arrival
                 field[r[0]][pid] = r[REPLAY_BEFORE]
-    tourns["fields"] += ["field_elo", "field_top"]
+    tourns["fields"] += ["field_elo", "field_top", "no_roster", "partial"]
+    # Two honesty flags for the tournament table. `no_roster`: Tabroom's dump
+    # names no student for any entry (older league days, every CHSSA State),
+    # so the results are real but nobody is rated from them, and a row
+    # reading "0 debaters" without saying why looked like the tournament had
+    # none. `partial`: fewer matches than three quarters of the entry count
+    # means the ballots were mostly never published at source - Stanford 2016
+    # has 2 matches from 175 entries - so the field figures are not the field.
+    n_entries = dict(conn.execute(
+        "SELECT tourn_id, COUNT(*) FROM entries GROUP BY tourn_id"))
+    i_matches_t = tourns["fields"].index("matches")
+    i_debaters_t = tourns["fields"].index("debaters")
     for row in tourns["rows"]:
         v = sorted(field.get(row[0], {}).values(), reverse=True)
+        ents = n_entries.get(row[0], 0)
         row += [round(sum(v) / len(v)) if v else None,
-                round(sum(v[:16]) / min(len(v), 16)) if v else None]
+                round(sum(v[:16]) / min(len(v), 16)) if v else None,
+                1 if (row[i_debaters_t] or 0) == 0 else 0,
+                1 if ents and (row[i_matches_t] or 0) < 0.75 * ents else 0]
 
     # Round-by-round history, compact: tournament index rather than id, and
     # ratings rounded, because this is the largest single thing we ship.
@@ -314,7 +483,7 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
     i_name = debaters["fields"].index("name")
     i_peak = debaters["fields"].index("peak_elo")
     for row in debaters["rows"]:
-        name = school_of.get(row[i_pid])
+        name = school_key.get(row[i_pid])
         if not name:
             continue
         e = sch[name]
@@ -343,13 +512,18 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
             e["best"][0] if e["best"] else None,
             e["best"][2] if e["best"] else None,
         ])
+    # Row layout above: [school, region, debaters, ...]; the debaters table's
+    # own `school` is what the page filters the roster on.
+    _check_school_contract(debaters, schools_rows,
+                           i_debaters=2, i_row_school=0,
+                           i_school=debaters["fields"].index("school"))
 
     # School trajectory: how many debaters and how strong, season by season.
     sseries = defaultdict(lambda: defaultdict(lambda: [0, 0.0]))
     for r in conn.execute(
         "SELECT sr.season, sr.person_id, sr.elo FROM season_ratings sr"
         " WHERE sr.rounds >= 3"):
-        name = school_of.get(r["person_id"])
+        name = school_key.get(r["person_id"])
         if name:
             e = sseries[name][r["season"]]
             e[0] += 1
@@ -400,7 +574,14 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
             "seasons": conn.execute(
                 "SELECT COUNT(DISTINCT season) FROM tournaments").fetchone()[0],
             "ranked": total,
+            # When the data ends, and when this file was made. The site had no
+            # "last updated" anywhere, so a reader could not tell a fresh build
+            # from last spring's.
+            "updated": (conn.execute("SELECT MAX(start) FROM tournaments")
+                        .fetchone()[0] or "")[:10],
+            "built": _dt.date.today().isoformat(),
         },
+        "results": _results(conn),
         "seasons": [r[0] for r in conn.execute(
             "SELECT DISTINCT season FROM tournaments ORDER BY season DESC")],
         # Precomputed search inputs. The page keeps its own matcher - a bigram

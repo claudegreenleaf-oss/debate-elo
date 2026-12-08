@@ -90,17 +90,51 @@ MILESTONES = [(300, "V"), (200, "IV"), (100, "III"), (50, "II"), (25, "I")]
 # hover, because a number nobody can interpret is worse than no number.
 RATING_NOTES = {
     "elo": "Current rating. Every round moves it by how surprising the result was, "
-           "scaled by how much is already known about each debater.",
-    # No notes for peak_posterior / peak_lcb / rank_stat / drift_band: the batch
-    # ranking model that produced them is built but not shipped, so a tooltip for
-    # them would describe a column the bundle does not carry.
+           "scaled by how much is already known about each debater. It is one "
+           "noisy estimate, so a debater still improving can sit above their own "
+           "peak, which is an average.",
+    # The two the reader is most likely to question, because a rank that does not
+    # descend with the number beside it is the single most common way this table
+    # has looked broken.
+    "rank": "All-time position on peak rating: the best this debater ever was, not "
+            "what they are now. A rating decays with inactivity, so ordering by "
+            "the current one puts a graduated debater below their own record. "
+            "Only careers of 30 or more rounds are numbered; shorter ones are "
+            "listed as provisional. Equal peaks share a rank.",
+    "provisional": "Fewer than 30 career rounds, so the peak is a short stretch "
+                   "and is not numbered against full careers. The rating itself "
+                   "is real and keeps moving.",
+    "tie": "Shares its rank with at least one other debater whose peak is the "
+           "same to a tenth of a point.",
+    "rank_stat": "A conservative floor: the Glicko-2 rating less three of its "
+                 "uncertainty, so a thin or stale record is placed by how little "
+                 "evidence stands behind it. Season lists are ordered by this "
+                 "number. The all-time list is ordered by peak instead.",
+    "rank_range": "Where this debater could sit if their rating were off by its "
+                  "standard error in either direction: the rank of rating plus "
+                  "error to the rank of rating minus error.",
+    # No notes for peak_posterior / peak_lcb / drift_band: the batch ranking
+    # model that produced them is built but not shipped, so a tooltip for them
+    # would describe a column the bundle does not carry.
     "peak_elo": "The highest this debater's rating ever reached, measured over a "
                 "trailing eight-round average so that one lucky round cannot set "
-                "it.",
+                "it. A debater still climbing can be above it.",
+    "elo_se": "The plus or minus on the current rating: the standard error of "
+              "measurement, from how well two halves of the same record agree. "
+              "It shrinks as rounds accumulate, from about 150 points for a "
+              "handful of rounds to under 90 for a long career.",
+    "elo_rel": "Reliability, 0 to 1: the share of this rating that is signal "
+               "rather than noise, from split-half agreement.",
     "glicko2": "An alternative rating that tracks its own uncertainty. It is less "
                "accurate here than Elo, and is shown mainly for its confidence band.",
-    "glicko2_rd": "Glicko-2's uncertainty. A large band means the rating rests on "
-                  "few or long-ago rounds and should be trusted less.",
+    "glicko2_rd": "Glicko-2's uncertainty (rating deviation). A large value means "
+                  "the rating rests on few or long-ago rounds. It is not the "
+                  "source of the Elo plus or minus, which is elo_se.",
+    "floor": "The lowest rating this debater's evidence supports: Glicko-2 less "
+             "three deviations, the same number the season lists are ordered by.",
+    "synergy": "How much better a partnership rated together than its members' "
+               "own ratings predict, in rating points. Positive means the pair "
+               "outperform their individual records.",
     "form": "Rating change over this debater's last ten rounds. Positive means "
             "they are currently improving.",
     "sos": "Strength of schedule: the mean rating of every opponent faced. High "
@@ -108,9 +142,23 @@ RATING_NOTES = {
     "perf": "Performance rating: the rating a debater's results would imply if "
             "they were exactly as good as their results, ignoring prior form.",
     "z_adj_mean": "Speaker points, standardised against each tournament's own "
-                  "scale and corrected for how generous the judge is.",
-    "percentile": "Share of rated debaters this debater is above.",
+                  "scale and corrected for how generous the judge is. A z score "
+                  "of 1 is one standard deviation above that tournament's "
+                  "average speaker.",
+    "z_score": "Standard deviations above or below the average, on the scale of "
+               "the tournament or judge in question. 0 is average, 1 is clearly "
+               "above, minus 1 clearly below.",
+    "ballots": "Fractional ballots: a 2-1 panel decision counts as two thirds of "
+               "a win and one third of a loss, so a record like 3.3 to 1.7 is "
+               "five rounds with split panels.",
+    "percentile": "Share of numbered debaters this debater is above.",
     "win_pct": "Share of rounds won, counting a 2-1 as two thirds of a win.",
+    "no_roster": "Results are recorded, but the tournament published no entrant "
+                 "names on Tabroom, so nobody could be identified or rated from "
+                 "it.",
+    "partial": "Fewer matches than three quarters of the entries: most of this "
+               "tournament's ballots were never published, so its figures cover "
+               "only part of the field.",
 }
 
 

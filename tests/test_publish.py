@@ -93,6 +93,32 @@ def test_junk_tournament_matches_are_removed_too(conn):
         "SELECT COUNT(*) FROM matches WHERE tourn_id=2").fetchone()[0] == 0
 
 
+def test_a_league_joined_by_one_shared_debater_is_dropped(conn):
+    """A forged identity link must not carry a self-contained league in."""
+    populated(conn)
+    add_tournament(conn, 2, "Stanford Invitational")
+    add_match(conn, 2, 300, [1, 2], [5, 6])             # shares two with tournament 1
+    add_tournament(conn, 3, "Eastview Invitational")
+    add_tournament(conn, 4, "2nd Eastview Invitational")
+    for tid, mid in ((3, 400), (4, 401)):
+        add_match(conn, tid, mid, [1, 20], [21, 22])    # only debater 1 is shared
+    conn.commit()
+    stats = publish.clean(conn)
+    assert stats["weakly_attached_tournaments_removed"] == 2
+    names = {r[0] for r in conn.execute("SELECT name FROM tournaments")}
+    assert names == {"Cal Parli Invitational", "Stanford Invitational"}
+    people = {r[0] for r in conn.execute("SELECT person_id FROM debaters")}
+    assert 1 in people and not people & {20, 21, 22}
+
+
+def test_tournaments_with_no_identified_debaters_are_not_weakly_attached(conn):
+    populated(conn)
+    add_tournament(conn, 2, "CFL Super Debate 1")
+    add_match(conn, 2, 300, [], [])
+    conn.commit()
+    assert publish.clean(conn)["weakly_attached_tournaments_removed"] == 0
+
+
 def test_empty_tournaments_are_dropped(conn):
     populated(conn)
     add_tournament(conn, 3, "Cancelled Invitational")
@@ -102,12 +128,206 @@ def test_empty_tournaments_are_dropped(conn):
 
 
 def test_school_whitespace_is_normalised(conn):
+    # The mangled spelling must not survive as a school of its own. It used to
+    # be enough to assert the tidied "Nueva School"; the variant collapse now
+    # also folds that onto the directory's own label for the school, so the
+    # contract is that every entry ends up under ONE name with no stray spacing.
     populated(conn)
     conn.execute("UPDATE entries SET school='  Nueva   School  ' WHERE entry_id=2")
     conn.commit()
     publish.clean(conn)
-    schools = {r[0] for r in conn.execute("SELECT DISTINCT school FROM entries")}
-    assert "Nueva School" in schools
+    schools = {r[0] for r in conn.execute(
+        "SELECT DISTINCT school FROM entries WHERE school IS NOT NULL")}
+    assert len(schools) == 1, schools
+    only = schools.pop()
+    assert only == only.strip() and "  " not in only
+
+
+def test_entry_codes_are_not_schools(conn):
+    # Tournaments that anonymise their field put the entry code in the school
+    # field, so the page showed schools called "AN", "AG", "AB" - 135 of them
+    # across 2,210 debaters, and canonicalise then matched each to whichever
+    # real school started with those letters.
+    populated(conn)
+    conn.execute("UPDATE entries SET school='AB' WHERE entry_id=2")
+    conn.execute("UPDATE debaters SET school='AB' WHERE person_id=1")
+    conn.execute("UPDATE debaters SET school='B' WHERE person_id=2")
+    conn.commit()
+    conn.execute("UPDATE debaters SET display_name='Neel Chatterjee (AF)'"
+                 " WHERE person_id=3")
+    conn.execute("UPDATE debaters SET display_name='Anusha Chatterjee (Aragon)'"
+                 " WHERE person_id=4")
+    conn.commit()
+    stats = publish.clean(conn)
+    assert stats["school_entry_codes_quarantined"] >= 2
+    for table in ("entries", "debaters"):
+        assert conn.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE school IN ('AB','B')"
+        ).fetchone()[0] == 0
+    # The code is also in the NAME, which is what the page prints. Clearing the
+    # school column alone left "Neel Chatterjee (AF)" on 2,442 profiles.
+    # The code goes; the school of the surviving entries takes its place.
+    assert conn.execute(
+        "SELECT display_name FROM debaters WHERE person_id=3").fetchone()[0] \
+        == "Neel Chatterjee (Nueva)"
+    # A real school decoration is not a code and must survive.
+    assert conn.execute(
+        "SELECT display_name FROM debaters WHERE person_id=4").fetchone()[0] \
+        == "Anusha Chatterjee (Aragon)"
+
+
+def test_a_pocket_that_never_met_the_circuit_is_dropped(conn):
+    """A league that plays only itself is not on this league's scale.
+
+    23,511 of 25,419 debaters hang off one component; the other 1,908 sit in 49
+    islands - college parli at Northeastern and Vassar, the KC Parliamentary
+    Debate League, a NYC urban league, a summer institute. Some of them really
+    are parliamentary debate; none of them are THIS pool.
+    """
+    populated(conn)                       # tournament 1: people 1-4, all connected
+    # The island shares the tournament, so the tournament-level cut cannot
+    # see it; only the person graph can.
+    for mid in (600, 601, 602):
+        add_match(conn, 1, mid, [90, 91], [92, 93])
+    conn.commit()
+    stats = publish.clean(conn)
+    assert stats["disconnected_people_removed"] == 4, stats
+    assert stats["disconnected_pockets"] == 1
+    left = {r[0] for r in conn.execute("SELECT person_id FROM debaters")}
+    assert left == {1, 2, 3, 4}, left
+    # Their matches go with them, or the tournament renders "0 debaters, N debates".
+    assert conn.execute(
+        "SELECT COUNT(*) FROM matches WHERE match_id >= 600").fetchone()[0] == 0
+    # And the main pool is untouched.
+    assert conn.execute(
+        "SELECT COUNT(*) FROM matches WHERE tourn_id=1").fetchone()[0] == 11
+
+
+def test_a_whole_island_tournament_is_dropped(conn):
+    """A league that plays only itself, as its own tournament."""
+    populated(conn)
+    add_tournament(conn, 2, "Island League", season=2024, start="2024-11-01")
+    for mid in (600, 601, 602):
+        add_match(conn, 2, mid, [90, 91], [92, 93], school="Island")
+    conn.commit()
+    stats = publish.clean(conn)
+    assert stats["weakly_attached_tournaments_removed"] == 1, stats
+    left = {r[0] for r in conn.execute("SELECT person_id FROM debaters")}
+    assert left == {1, 2, 3, 4}, left
+    assert conn.execute(
+        "SELECT COUNT(*) FROM matches WHERE tourn_id=2").fetchone()[0] == 0
+
+
+def test_a_connected_pool_is_left_alone(conn):
+    """One person crossing over is enough to make it one pool."""
+    populated(conn)
+    add_tournament(conn, 2, "Crossover", season=2024, start="2024-11-01")
+    add_match(conn, 2, 700, [1, 90], [91, 92], school="Island")
+    conn.commit()
+    stats = publish.clean(conn)
+    assert stats["disconnected_people_removed"] == 0, stats
+
+
+def test_a_partnership_is_never_split_by_the_cut(conn):
+    """Partnering with someone is a link to the pool, the same as facing them.
+
+    Without an edge on the shared entry the boundary can run through a
+    partnership: the island partner is removed, their entry's matches go with
+    them, and the debater who stayed silently loses rounds they really debated.
+    Three entries in the live archive were in exactly that position.
+    """
+    populated(conn)                        # people 1-4 are the main pool
+    add_match(conn, 1, 12, [1, 2], [3, 4], school="Menlo")
+    add_tournament(conn, 2, "Island League", season=2024, start="2024-11-01")
+    # Person 1 (main pool) partners person 90, who otherwise only plays here.
+    # The league's schools are the pool's own, so the tournament-level cut
+    # keeps it; what is under test is the person-level cut that follows.
+    add_match(conn, 2, 800, [1, 90], [91, 92], school="Nueva")
+    add_match(conn, 2, 801, [90, 93], [91, 92], school="Menlo")
+    conn.commit()
+    before = conn.execute(
+        "SELECT COUNT(*) FROM entry_debaters WHERE person_id=1").fetchone()[0]
+    publish.clean(conn)
+    kept = {r[0] for r in conn.execute("SELECT person_id FROM debaters")}
+    assert 1 in kept, "the main-pool debater must survive"
+    assert 90 in kept, "their partner is attached to the pool through them"
+    assert conn.execute(
+        "SELECT COUNT(*) FROM entry_debaters WHERE person_id=1"
+    ).fetchone()[0] == before, "the retained debater kept every entry"
+
+
+def test_an_entry_code_is_not_a_debater(conn):
+    """"Harvard DH" is an entry, not a person called DH.
+
+    150 of these were rated and 92 reached the site - "DH" at Harvard on 1767,
+    "FWM" whose letters are the surnames Farraj, Wang and one more. They cost
+    more than their own row: partner credit is split with them, so the debater
+    who actually competed is paid half.
+    """
+    populated(conn)
+    conn.execute("UPDATE debaters SET display_name='DH' WHERE person_id=1")
+    conn.execute("UPDATE debaters SET display_name='FWM (Q300)' WHERE person_id=2")
+    # A real name that merely starts with capitals, and initials WITH a surname,
+    # both stay. The rule is the whole name being capitals, not looking initial-ish.
+    conn.execute("UPDATE debaters SET display_name='AJ Patel' WHERE person_id=3")
+    conn.execute("UPDATE debaters SET display_name='Bo Li' WHERE person_id=4")
+    conn.commit()
+    publish.clean(conn)
+    left = {r[0] for r in conn.execute(
+        "SELECT display_name FROM debaters WHERE display_name IS NOT NULL")}
+    assert "DH" not in left and "FWM (Q300)" not in left, left
+    assert {n.split(" (")[0] for n in left} >= {"AJ Patel", "Bo Li"}, left
+    # Unlinked from their entries too, or they would still be rated.
+    assert conn.execute(
+        "SELECT COUNT(*) FROM entry_debaters WHERE person_id IN (1,2)"
+    ).fetchone()[0] == 0
+
+
+def test_a_truncated_entry_code_is_not_a_school(conn):
+    """Ingest stores the entry code with its last surname chopped off.
+
+    Code "AK Hoang & Chen" arrives as school "AK Hoang &". The existing
+    catch-all only matched a spaced ampersand with something after it, so these
+    went straight through onto the page: 83 of them became programmes in the
+    schools table with 98 open-division careers filed under "Oaks Christian
+    Baird &", "SD Liu &", "Kefer &" and the like.
+    """
+    populated(conn)
+    conn.execute("UPDATE entries SET school='AK Hoang &' WHERE entry_id=1")
+    conn.execute("UPDATE debaters SET school='Oaks Christian Baird &'"
+                 " WHERE person_id=1")
+    conn.execute("UPDATE debaters SET school='Kefer &' WHERE person_id=2")
+    # The trailing ampersand is the tell, and it is the only thing this rule
+    # adds. An ampersand inside a real name survives - note it has to be an
+    # unspaced one, because a SPACED ampersand is an entry label under the rule
+    # this sits next to, which predates it.
+    conn.execute("UPDATE debaters SET school='A&M Consolidated'"
+                 " WHERE person_id=3")
+    conn.execute("UPDATE entries SET school='A&M Consolidated'"
+                 " WHERE entry_id % 2 = 1")
+    conn.commit()
+    publish.clean(conn)
+    for table in ("entries", "debaters"):
+        left = [r[0] for r in conn.execute(
+            f"SELECT DISTINCT school FROM {table} WHERE school IS NOT NULL")
+            if r[0].rstrip().endswith("&")]
+        assert left == [], f"{table} still files people under {left}"
+    assert conn.execute(
+        "SELECT school FROM debaters WHERE person_id=3").fetchone()[0] \
+        == "A&M Consolidated"
+
+
+def test_school_variants_collapse_onto_one_name(conn):
+    # "Evergreen" and "Evergreen Valley" are one school, and no amount of
+    # punctuation folding gets there - it takes the NPDL directory.
+    populated(conn)
+    conn.execute("UPDATE entries SET school='Evergreen' WHERE entry_id=2")
+    conn.execute("UPDATE entries SET school='Evergreen Valley' WHERE entry_id=3")
+    conn.commit()
+    publish.clean(conn)
+    schools = {r[0] for r in conn.execute(
+        "SELECT DISTINCT school FROM entries WHERE school LIKE 'Evergreen%'")}
+    assert len(schools) == 1, schools
 
 
 def test_blank_schools_become_null(conn):
@@ -471,10 +691,11 @@ def test_elo_se_is_measured_by_split_half():
     # The fit has to track whatever was measured. Judged on the weighted
     # residual rather than point by point: a bucket of fifteen debaters carries
     # its own noise, and a smooth curve is not obliged to chase it.
-    resid = sum(p["debaters"] * (publish.elo_se_for(fit, 2 * p["rounds"]) - p["se"]) ** 2
-                for p in fit["points"])
+    # The published curve is the population-scale error (see fit_elo_se).
+    resid = sum(p["debaters"] * (publish.elo_se_for(fit, 2 * p["rounds"])
+                                 - p["se_pop_scale"]) ** 2 for p in fit["points"])
     weight = sum(p["debaters"] for p in fit["points"])
-    mean_se = sum(p["debaters"] * p["se"] for p in fit["points"]) / weight
+    mean_se = sum(p["debaters"] * p["se_pop_scale"] for p in fit["points"]) / weight
     assert (resid / weight) ** 0.5 < 0.25 * mean_se
     # No systematic gap between the two halves: that would be a bug in the
     # split rather than an uncertainty in the rating.
@@ -504,15 +725,13 @@ def test_se_and_reliability_are_one_measurement_in_two_units():
             fit["sd_pop"] * (1 - p["rho"]) ** 0.5, abs=0.06)
 
 
-def test_elo_se_is_not_required_to_fall_with_experience():
-    """The error in RATING POINTS grows with experience, and that is correct.
-
-    An experienced debater's rating ranges over a far wider band than a
-    newcomer's, which is pinned near the base rating - so their number moves
-    more between two halves of the record even though more of it is signal.
-    Asserting a falling error bar here would force the measurement to lie;
-    reliability is the figure that has to improve, and the test below covers it.
-    """
+def test_elo_se_falls_with_experience():
+    """The published error bar is the standard error of measurement, which
+    falls as reliability rises. The bucket's own split-half spread (kept in
+    the points as "se") grows with experience instead, because experienced
+    debaters occupy a wider band; shipping that one put a smaller bar beside
+    a two-round debater than a forty-round one, which read as the opposite
+    of what it meant."""
     fit = publish.fit_elo_se(_synthetic_matches(), EloParams(),
                              schools={}, leagues={}, speaks=None,
                              seeds=2, min_bucket=5)
@@ -520,6 +739,7 @@ def test_elo_se_is_not_required_to_fall_with_experience():
     assert thin["rounds"] < thick["rounds"]
     assert thick["rho"] > thin["rho"], "reliability must improve with evidence"
     assert publish.elo_rel_for(fit, 200) > publish.elo_rel_for(fit, 4)
+    assert publish.elo_se_for(fit, 200) < publish.elo_se_for(fit, 4)
 
 
 def test_elo_se_is_bounded_by_the_spread_of_the_ratings_themselves():
@@ -654,3 +874,150 @@ def test_counts_separate_rated_matches_from_all_matches(conn):
     facts = publish.publish(conn, EloParams())
     assert facts["matches"] == 12
     assert facts["matches_rated"] == 11
+
+
+# --- school labels and the debater's home --------------------------------------
+
+def test_a_forename_used_as_the_school_is_cleared(conn):
+    populated(conn)
+    conn.execute("UPDATE entries SET school='Aisha', name='Aisha Khan' WHERE entry_id=2")
+    conn.execute("INSERT OR REPLACE INTO students VALUES (1,'Aisha','Khan',1)")
+    conn.commit()
+    stats = publish.clean(conn)
+    assert stats["forename_schools_nulled"] == 1
+    assert conn.execute("SELECT school FROM entries WHERE entry_id=2").fetchone()[0] is None
+
+
+def test_a_joke_school_is_replaced_by_the_debaters_real_one(conn):
+    populated(conn)
+    conn.execute("UPDATE entries SET school=\"Rodda's Disciples\" WHERE entry_id=2")
+    conn.execute("UPDATE debaters SET school=\"Rodda's Disciples\","
+                 " display_name=\"Ivan Kowalski (Rodda's Disciples)\" WHERE person_id=1")
+    conn.commit()
+    publish.clean(conn)
+    row = conn.execute("SELECT school, display_name FROM debaters WHERE person_id=1").fetchone()
+    assert row["school"] == "Nueva"
+    assert row["display_name"] == "Ivan Kowalski (Nueva)"
+
+
+def test_a_bare_label_moves_to_its_state_suffixed_sibling(conn):
+    populated(conn)
+    add_tournament(conn, 2, "Oregon Open")
+    conn.execute("UPDATE tournaments SET state='OR' WHERE tourn_id=2")
+    add_match(conn, 2, 300, [1, 2], [3, 4], school="Cleveland")
+    add_match(conn, 1, 12, [5, 6], [7, 8], school="Cleveland (OR)")
+    conn.execute("UPDATE entries SET school='Cleveland' WHERE entry_id=2")   # CA stays bare
+    conn.commit()
+    stats = publish.clean(conn)
+    assert stats["schools_split_by_state"] == 2
+    assert conn.execute("SELECT school FROM entries WHERE entry_id=600").fetchone()[0] == "Cleveland (OR)"
+    assert conn.execute("SELECT school FROM entries WHERE entry_id=2").fetchone()[0] == "Cleveland"
+
+
+def test_a_truncated_code_expands_when_one_school_fits(conn):
+    populated(conn)
+    add_match(conn, 1, 12, [5, 6], [7, 8], school="Salem Hills")
+    conn.execute("UPDATE entries SET school='SalHil' WHERE entry_id=2")
+    conn.execute("UPDATE debaters SET school='SalHil', display_name='A B (SalHil)' WHERE person_id=1")
+    conn.commit()
+    publish.clean(conn)
+    assert conn.execute("SELECT school FROM entries WHERE entry_id=2").fetchone()[0] == "Salem Hills"
+    assert conn.execute("SELECT display_name FROM debaters WHERE person_id=1").fetchone()[0] == "A B (Salem Hills)"
+
+
+def test_a_debater_is_rehomed_when_their_school_left_with_a_removed_tournament(conn):
+    """Joshua Vargas kept the fictional "Humbolton" after that league was cut."""
+    populated(conn)
+    add_tournament(conn, 2, "Practice Scrimmage")
+    add_match(conn, 2, 500, [1, 20], [21, 22], school="Humbolton")
+    conn.execute("UPDATE debaters SET school='Humbolton',"
+                 " display_name='Joshua Vargas (Humbolton)' WHERE person_id=1")
+    conn.commit()
+    stats = publish.clean(conn)
+    assert stats["debaters_rehomed"] >= 1
+    row = conn.execute("SELECT school, display_name FROM debaters WHERE person_id=1").fetchone()
+    assert row["school"] == "Nueva" and row["display_name"] == "Joshua Vargas (Nueva)"
+
+
+def test_the_literal_string_null_never_ships_as_a_school(conn):
+    populated(conn)
+    conn.execute("UPDATE debaters SET school='null', display_name='A B (null)' WHERE person_id=1")
+    conn.commit()
+    publish.clean(conn)
+    row = conn.execute("SELECT school, display_name FROM debaters WHERE person_id=1").fetchone()
+    assert row["school"] == "Nueva" and row["display_name"] == "A B (Nueva)"
+
+
+def test_name_certain_sees_through_the_school_decoration():
+    assert publish._name_certain("Lee (Los Altos)") == 0
+    assert publish._name_certain("R. C. Lee (Los Altos)") == 0
+    assert publish._name_certain("Liu/Chen? #12 (Nueva)") == 0
+    assert publish._name_certain("Rachel Lee (Los Altos)") == 1
+
+
+def test_an_independent_label_is_not_completed_to_a_longer_school_name():
+    index = {"manhattanvillage": {"name": "Manhattan Village Academy",
+                                  "short": "Manhattan Village", "region": "NY"},
+             "granitebay": {"name": "Granite Bay", "short": "Granite Bay", "region": "CA"}}
+    assert publish._canonical_name("Manhattan Independent", index) is None
+    assert publish._canonical_name("Granite Bay HS Independent", index) == "Granite Bay"
+
+
+def test_a_hybrid_label_keeps_its_real_half():
+    assert publish._without_joke("Brooklyn Tech/Rodda's Disciples") == "Brooklyn Tech"
+    assert publish._without_joke("Rodda's Discipl") is None
+    assert publish._without_joke("null") is None
+    assert publish._without_joke("Stuyvesant") == "Stuyvesant"
+
+
+def test_a_tournament_entered_twice_is_rated_once(conn):
+    """Brown 2025 was on Tabroom as 33388 and again as 35170 "NOOOOOOOO"."""
+    populated(conn)
+    add_tournament(conn, 2, "Brown University Parliamentary", start="2025-02-08")
+    add_tournament(conn, 3, "NOOOOOOOO", start="2025-02-08")
+    people = [(10, 11), (12, 13), (14, 15), (16, 17), (18, 19)]
+    for k, (gov, opp) in enumerate(zip(people, people[1:] + people[:1])):
+        add_match(conn, 2, 900 + k, list(gov), list(opp))
+        add_match(conn, 2, 950 + k, list(opp), list(gov))
+        add_match(conn, 3, 970 + k, list(gov), list(opp))
+    add_match(conn, 2, 999, [1, 2], [10, 11])          # attach both to the pool
+    add_match(conn, 3, 998, [3, 4], [10, 11])
+    conn.commit()
+    stats = publish.clean(conn)
+    assert stats["duplicate_tournaments_removed"] == 1, stats
+    names = {r[0] for r in conn.execute("SELECT name FROM tournaments")}
+    assert "NOOOOOOOO" not in names and "Brown University Parliamentary" in names
+
+
+def test_college_field_share_ignores_high_schools_named_after_colleges():
+    hs = ["Hunter College HS", "Bard HS Early College", "University HS Charter",
+          "College Prep", "Berkeley", "Nueva"]
+    assert publish.college_field_share(hs) == 0.0
+    college = ["CSU Chico", "Chabot", "City College of San Francisco",
+               "Santa Rosa Junior College", "Nueva", "Menlo"]
+    assert publish.college_field_share(college) == pytest.approx(4 / 6)
+
+
+def test_a_college_field_seeds_the_college_circuit(conn):
+    populated(conn)
+    add_tournament(conn, 2, "Golden Gate Season Opener", start="2024-09-20")
+    for k, school in enumerate(["CSU Chico", "Chabot", "San Jose State University",
+                                "City College of San Francisco", "Nueva"]):
+        add_match(conn, 2, 700 + k, [1, 2], [3, 4], school=school)
+    conn.commit()
+    stats = publish.clean(conn)
+    assert stats["college_tournaments_removed"] == 1, stats
+    assert conn.execute("SELECT COUNT(*) FROM matches WHERE tourn_id=2").fetchone()[0] == 0
+
+
+def test_junk_names_catch_glued_test_but_not_contest():
+    assert publish.JUNK_NAME_RE.search("zstest")
+    assert publish.JUNK_NAME_RE.search("Test Tournament")
+    assert not publish.JUNK_NAME_RE.search("Speech Contest")
+    assert not publish.JUNK_NAME_RE.search("The Latest Invitational")
+
+
+def test_summer_workshops_are_camps_and_fall_ones_are_not():
+    assert publish.is_camp_tournament("Santa Clara Debate Online Summer Workshop", "2020-07-29")
+    assert publish.is_camp_tournament("SNFI Parli 5th Week", "2015-08-14")
+    assert not publish.is_camp_tournament("TCFL Fall Open Speech Debate Workshop", "2025-10-11")

@@ -117,21 +117,22 @@ class EloParams:
     panel_exp: float = 0.0      # K scales with n_ballots ** panel_exp
     season_carry: float = 0.80  # fraction of rating-above-mean kept across seasons
     elim_weight: float = 1.0    # K multiplier for elimination rounds
-    partner_alpha: float = 0.5  # Weight on the STRONGER partner. SHIPPED AT 0.5,
-                                # i.e. a flat mean - the carrying effect it
-                                # models did not survive measurement. Swept by
+    partner_alpha: float = 0.5  # Weight on the STRONGER partner. 0.5 is a flat
+                                # mean; the parli fit in data/elo_params.json
+                                # ships 0.8, so the stronger partner carries
+                                # most of the team rating there. Swept by
                                 # cs_partner.py, cs_bandfit.py and cs_tune.py;
                                 # free at runtime while it sits at 0.5.
     mismatch_damp: float = 0.0  # Damps the update for a debater carrying a much
-                                # weaker partner. SHIPPED AT 0.0 (off): K decay
-                                # already puts the learning where the
-                                # uncertainty is. Swept by cs_ablate.py,
+                                # weaker partner. Default off; the parli fit
+                                # ships 2.0. Swept by cs_ablate.py,
                                 # cs_partner.py, cs_bandfit.py and cs_tune.py.
                                 # At 0 the hot loop skips credit_weights
                                 # entirely rather than multiplying by ones.
     motion_shrink: float = 0.0  # Pseudo-rounds of shrinkage for the per-motion
-                                # side bias. SHIPPED AT 0.0 (off), which also
-                                # skips the per-round pre-pass over every match.
+                                # side bias. Default off, which also skips the
+                                # per-round pre-pass over every match; the
+                                # parli fit ships 25.
                                 # Swept by cs_ablate.py, cs_bandfit.py and
                                 # cs_tune.py.
     elim_depth_exp: float = 0.0  # SHIPPED AT 0.0 (off); elim_weight alone sets
@@ -169,10 +170,11 @@ class EloParams:
     time_cap: float = 3.0       # ceiling on that multiplier, so a debater
                                 # returning after two years is uncertain, not
                                 # unbounded
-    prior_kappa: float = 0.0    # OFF in the shipped fit (0.0), kept because
+    prior_kappa: float = 0.0    # Default off; the parli fit in
+                                # data/elo_params.json ships 20, so a debut is
+                                # rated as their programme for its first rounds.
                                 # tools/cs_calib.py and tools/cs_bandfit.py
-                                # sweep it and the sweep is the evidence that
-                                # it should stay off.
+                                # sweep it.
                                 # Hierarchical shrinkage toward a debater's
                                 # school mean, in pseudo-rounds. A debater with
                                 # n rounds is predicted at
@@ -255,6 +257,101 @@ class EloParams:
                                 # and one regression is currently applied to
                                 # everybody.
     season_carry_tau: float = 12.0
+    # Scales each partner's OWN share of the result by their own speaker score,
+    # independently of the other's. Unlike partner_split it is not zero-sum:
+    # neither partner has to lose for the other to gain.
+    #
+    # d_i = k * w * max(0, 1 + speak_credit * z_i) * cw_i * delta
+    #
+    # READ THE FORMULA, NOT A STORY ABOUT CREDIT. `delta` is signed by SURPRISE,
+    # not by side, so the multiplier scales the MAGNITUDE of whatever move the
+    # result implies, in whichever direction it points. A debater who speaks
+    # well and loses is therefore moved DOWN harder, not spared. This is a
+    # confidence weight on the round ("this result is more informative about
+    # this debater"), not a reward. An earlier version of this comment claimed
+    # the directional reading - that a pair winning while out-spoken gains less
+    # - and that is a DIFFERENT term which is not implemented here and has not
+    # been measured. The grid in tools/speak_credit_sweep.py runs negative as
+    # well as positive so the data, not the story, picks the sign.
+    #
+    # Three things the old comment got wrong, all measured on the live DB
+    # (see reports/speak_credit.json):
+    #  - "the multiplier averages to 1 across the field" is FALSE where it
+    #    matters. z is centred over scored ballots, not over the moves it
+    #    multiplies: mean clamped own-z is +0.418 on the side that WON and
+    #    -0.407 on the side that LOST. Gains are inflated and losses damped by
+    #    nearly the same fraction, so the pool gains rating every round. Log
+    #    loss cannot see this - every metric reads rating DIFFERENCES - but
+    #    title cutoffs (data/titles.json) are absolute, which is why the sweep
+    #    reports career peak and holder counts next to the losses.
+    #  - the clamp inside _own_z bounds z, not the multiplier. 1 + c*z goes
+    #    negative for |c| > 0.5, which would invert the update. The call sites
+    #    floor the multiplier at 0 so a freak score can at worst discard the
+    #    round for that debater; it can never pay them for losing.
+    #  - z is standardised within (event, judge), NOT within the round, so
+    #    about a third of its variance (per-round mean sd 0.58 against total sd
+    #    0.99) is a round-level "this judge scored this room high" effect shared
+    #    by all four debaters. That part is an undeclared round-quality weight
+    #    sitting on top of panel_exp/field_exp, not per-debater credit.
+    #
+    # 82.4% of debater-rounds carry a z; the rest get multiplier 1.0, i.e. they
+    # degrade to current behaviour. Coverage is structural, not random: 93% in
+    # 2015-2017 falling to 74.9% in 2023, so the term's effective dose differs
+    # between the era it is fitted on and the history it is applied to.
+    #
+    # MEASURED, ON BOTH ENGINES, AND IT STAYS OFF (0.0). Tuned on validation,
+    # reported once on the untouched test era; epsilon 0.62362 stated in advance
+    # by tools/baseline.py on the same split (val 2023-10-07 / test 2025-02-15).
+    #   simple  (reports/speak_credit.json)          val opt 0.40
+    #   predict (reports/speak_credit_predict.json)  val opt 0.30
+    # Both show a large, clean Elo-surface gain (-0.0046 z -5.3 simple,
+    # -0.0040 z -4.0 predict) that almost entirely fails to reach the surface
+    # that actually ships: on the hybrid it is -0.00049 (z -2.3) and -0.00046
+    # (z -1.9), the latter missing the pre-stated z <= -2 bar outright. The
+    # gradient booster already reads speaker points as features, so the rating
+    # channel is re-deriving something the predict stack has.
+    #
+    # What it is really doing is inflating the SCALE, exactly as the corrected
+    # note above predicts from the +0.418/-0.407 winner/loser z asymmetry:
+    #   simple  c=0.40  mean career peak +57.6, p99 +101, GM holders 166 -> 804
+    #   predict c=0.30  mean career peak +43.1, p99 +132, GM holders 201 -> 683
+    # Title cutoffs in data/titles.json are ABSOLUTE, so tripling to quintupling
+    # the GM population is not a rescaling artefact to be normalised away - it is
+    # the term handing out titles. Widening the rating spread is also why log
+    # loss improves: the Elo surface was underconfident, and a temperature
+    # increase buys nats there while making the forecast more extreme. On the
+    # predict engine that overshoots - worst calibration bucket 1.17x -> 1.22x
+    # (ECE 0.0116 -> 0.0135), breaching the 1.20x ceiling, which is a hard
+    # constraint and fails the variant on its own regardless of log loss.
+    #
+    # So: not a per-debater credit signal, a rating-scale temperature knob that
+    # log loss rewards and every absolute quantity punishes. Keep it at 0.0.
+    #
+    # That last sentence is not an inference from the scale table, it is
+    # measured directly. tools/speak_credit_controls.py runs the simple engine
+    # four times on four speaks maps of IDENTICAL coverage, each removing one
+    # component of z (reports/speak_credit_controls.json, validation era, the
+    # test era having already been spent). At the winning c=0.40:
+    #   real          -0.00461   z as load_speaks returns it
+    #   outcome       -0.00602   z replaced by the mean z for that side's
+    #                            RESULT: no per-debater information at all
+    #   outcome_all   -0.00685   the same, on every debater-round rather than
+    #                            the 82.4% that carry a score
+    #   centred       -0.00563   round-mean z removed (judge generosity gone)
+    #   side_centred  +0.00016   z centred within the debater's OWN side: the
+    #                            purely per-debater part, and it is worth
+    #                            nothing (+/- 0.00030, and -0.00001 at c=0.20)
+    # A map containing no speaker information beats the real one. The part that
+    # is actually about who spoke well is zero at both doses tested. Whatever
+    # this term earns, it does not earn by reading speaker points - it earns it
+    # by stepping further for winners than for losers, and that is available
+    # without the speaker_points table, under its own name, with its own
+    # argument. For comparison the same script moves the existing K instead of
+    # adding a sixth number: K x1.40 is -0.00162 for +40 points of mean peak.
+    # Do NOT add this to evaluate.SEARCH_SPACE - cmd_tune writes its winner
+    # straight over data/elo_params.json, so a term under evaluation would be
+    # able to ship as a side effect of being evaluated.
+    speak_credit: float = 0.0
     partner_split: float = 0.0  # Zero-sum movement between partners driven by
                                 # their own speaker scores - see speak_split().
                                 # OFF in the shipped fit (0.0), kept because
@@ -658,6 +755,29 @@ def credit_weights(ratings: list[float], damp: float) -> list[float]:
     ]
 
 
+def _own_z(speaks, match_id: int, pid: int) -> float:
+    """A debater's own speaker score in one round, as a z, or 0 if unrecorded.
+
+    Unlike speak_split this reads ONE debater rather than comparing the pair, so
+    it can raise or lower that debater's share of the result without touching
+    their partner's.
+    """
+    if speaks is None:
+        return 0.0
+    v = speaks.get((match_id, pid))
+    if v is None:
+        return 0.0
+    # (z, weight) only when load_speaks was given judge_mult != 1.0; no shipped
+    # caller does, so this is dead defensiveness today. If one ever does, note
+    # that the weight is DELIBERATELY dropped here: speak_credit scales a move
+    # by how well the debater spoke, not by how much the judge is trusted.
+    z = v[0] if isinstance(v, tuple) else v
+    # Bounds z, which is NOT the same as bounding the multiplier: 1 + c*z is
+    # still negative for |c| > 0.5, so non-inversion is enforced at the call
+    # site by flooring the multiplier at zero, not here.
+    return 2.0 if z > 2.0 else (-2.0 if z < -2.0 else z)
+
+
 def speak_split(pids, speaks, match_id: int, beta: float) -> list[float]:
     """Zero-sum rating movement between partners, from their own scores.
 
@@ -920,40 +1040,47 @@ class EloState:
         # start_of_season is written by catch_up, as each debater arrives.
 
     def _close_season(self, season: int) -> None:
-        """Freeze a finished season, and reconcile its peak with its final rating.
+        """Freeze a finished season.
 
         Snapshots hold DISPLAY values - they exist to be shown, and freezing the raw
         number would leave season tables saying something different from the all-time
         table for the same debater. Only debaters who actually competed are frozen,
         so a season table is not padded out with people who were not there.
+
+        The season PEAK is left alone. This used to lift it to the season's final
+        rating, and finish() did the same to the career peak with the final
+        rating of the career, which had two effects the window exists to
+        prevent. A debater who stops while hot got the full noise of their last
+        round back: 31 of the all-time top 100 had peak equal to current, by up
+        to 126 points, and a 7-round career reached rank 89 that the windowed
+        peak put at 880. And because the two lifts used different final ratings,
+        career peak fell BELOW a season peak for 1,114 debaters, the number one
+        included. A peak is the best ``peak_window``-round stretch, and it stays
+        that.
         """
         played = {pid for (s, pid) in self.season_games if s == season}
-        snapshot = {pid: self.display(pid) for pid in played}
-        self.end_of_season[season] = snapshot
-        for pid, shown in snapshot.items():
-            key = (season, pid)
-            if shown > self.season_peak.get(key, BASE_RATING):
-                self.season_peak[key] = shown
+        self.end_of_season[season] = {pid: self.display(pid) for pid in played}
 
     def finish(self) -> None:
-        """Close the final season, and make every peak at least the final rating.
+        """Close the final season and settle the peaks.
 
-        With ``peak_window`` above 1 a peak is the maximum of a TRAILING AVERAGE,
-        which a debater still improving at the end of their career can finish above:
-        3,031 debaters came out with a current rating higher than their own peak, and
-        "Elo 1953, peak 1920" reads as broken however defensible the statistics are.
+        A career peak can never sit below one of its own season peaks: both are
+        maxima of the same windowed value, so the loop keeps them consistent,
+        and this makes the invariant explicit for anything that fills either
+        table another way.
 
-        Taking the final rating into account restores the invariant at negligible
-        cost. The bias the window exists to remove comes from maximising over a few
-        hundred noisy estimates; comparing against ONE further value adds at most a
-        single draw's worth of selection, not a running maximum's worth.
+        There is deliberately NO lift to the final rating here (see
+        _close_season). With ``peak_window`` above 1 a debater still improving
+        at the end of their career finishes above their own peak, and "Elo 1953,
+        peak 1920" is then a true statement: the current rating is one noisy
+        estimate, the peak is the best eight-round stretch. The site explains it
+        rather than hiding it.
         """
         if self.last_season is not None:
             self._close_season(self.last_season)
-        for pid in self.rating:
-            shown = self.display(pid)
-            if shown > self.peak.get(pid, BASE_RATING):
-                self.peak[pid] = shown
+        for (season, pid), sp in self.season_peak.items():
+            if sp > self.peak.get(pid, BASE_RATING):
+                self.peak[pid] = sp
 
 
 def _logistic(x: float) -> float:
@@ -1181,6 +1308,7 @@ def run_elo(
     peak_buf: dict[int, list[float]] = {}
     p_damp = params.mismatch_damp
     damp_on = p_damp > 0
+    p_credit = params.speak_credit
     p_split = params.partner_split
     p_split_end = params.partner_split_end
     p_monotone = params.monotone_result
@@ -1368,8 +1496,20 @@ def run_elo(
         gov_cw = credit_weights(gov_ratings, p_damp) if damp_on else _ones(n_gov)
         opp_cw = credit_weights(opp_ratings, p_damp) if damp_on else _ones(n_opp)
         deltas = {} if record_rounds else None
+        # speak_credit scales ONLY the shared-result term, never sp. sp is
+        # speak_split's equal-and-opposite pair adjustment, computed from the
+        # same z; giving the two partners different multipliers on it would
+        # destroy the zero-sum property that is speak_split's whole purpose and
+        # would count the same signal twice. No sweep can settle that - both
+        # terms are 0.0 in every shipped params file - so it is settled here by
+        # the argument. The floor at 0 is what keeps a freak score from
+        # inverting the update; see EloParams.speak_credit. It binds only at
+        # |speak_credit| > 0.5 and so cannot move any measured number in the
+        # swept range.
         for pid, cw, sp in zip(m.gov, gov_cw, gov_split):
-            d = st_k_for(pid, today) * weight * (cw * delta + sp)
+            cwi = cw * max(0.0, 1.0 + p_credit * _own_z(speaks, m.match_id, pid)) \
+                if p_credit else cw
+            d = st_k_for(pid, today) * weight * (cwi * delta + sp)
             if clamp_gov:
                 if won_gov > 0:
                     if d < 0.0:
@@ -1381,8 +1521,13 @@ def run_elo(
                 bump(pid, d)
             if deltas is not None:
                 deltas[pid] = d
+        # Textually identical to the gov branch apart from -cwi, and sp is
+        # correctly NOT negated: "the gov branch got fixed and the opp branch
+        # did not" is the failure mode this shape invites.
         for pid, cw, sp in zip(m.opp, opp_cw, opp_split):
-            d = st_k_for(pid, today) * weight * (-cw * delta + sp)
+            cwi = cw * max(0.0, 1.0 + p_credit * _own_z(speaks, m.match_id, pid)) \
+                if p_credit else cw
+            d = st_k_for(pid, today) * weight * (-cwi * delta + sp)
             if clamp_gov:
                 if won_gov < 0:
                     if d < 0.0:

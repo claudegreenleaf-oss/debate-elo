@@ -1,0 +1,15 @@
+name = "debate-elo"
+main = "index.js"
+compatibility_date = "2026-08-02"
+
+[assets]
+directory = "../dist"
+binding = "ASSETS"
+
+# The whole gate depends on this line. Without it the edge serves any request
+# that matches a file in dist/ without ever calling the Worker, so /data/*.js
+# would be public while the Worker guarded nothing. Keep it true.
+run_worker_first = true
+
+[observability]
+enabled = true

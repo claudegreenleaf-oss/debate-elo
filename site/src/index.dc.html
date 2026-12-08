@@ -159,9 +159,9 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
    grammar as a row: arrives in 110ms, leaves in 300. The selected tab is excluded
    because the indicator is already sitting behind it. !important because the element
    carries its own transition inline and a shorthand there would drop this one. */
-[role="tab"][aria-selected="false"],[aria-label^="open the command palette"]{
+[data-tab][aria-current="false"],[aria-label^="open the command palette"]{
   transition:background-color .3s var(--ease),color var(--dur) var(--ease),transform var(--dur-fast) var(--ease)!important}
-[role="tab"][aria-selected="false"]:hover,[aria-label^="open the command palette"]:hover{
+[data-tab][aria-current="false"]:hover,[aria-label^="open the command palette"]:hover{
   background-color:color-mix(in srgb,var(--ink) 8%,transparent)!important;transition-duration:110ms!important}
 /* palette selection glides between rows rather than cutting */
 [role="option"]{transition:background-color .13s var(--ease),color .13s var(--ease)!important}
@@ -329,10 +329,102 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
   *{animation:none!important;transition:none!important}
   /* the three rules above that carry !important (because the elements set transition
      inline) would otherwise outrank the universal one and keep animating here */
-  [role="tab"][aria-selected="false"],[aria-label^="open the command palette"],
+  [data-tab][aria-current="false"],[aria-label^="open the command palette"],
   [role="option"]{transition:none!important}
   :root,[data-theme="dark"]{--bg-op:0}}
 @media (max-width:700px){[data-pad]{padding-left:20px;padding-right:20px}[data-hero]{font-size:32px}}
+
+/* ==== phones, contrast, reach: what the September 2026 review found ====
+   Everything below is additive and lives here so a re-export of the design does not
+   have to be re-threaded by hand. Most rules carry !important because the element
+   they correct sets the same property inline. */
+/* ---- contrast ----
+   --muted was #7a7a7a on paper (3.5 to 4.3:1) and #86868b on the dark tint (4.2:1);
+   both now clear 4.5:1. Nothing on the page is set below 11px any more: the eyebrow
+   and badge sizes the design used (8.5 to 10.5px) are raised in place. */
+:root{--muted:#666669}
+[data-theme="dark"]{--muted:#9a9a9f;--d7:#7fb2f0}
+/* (React serialises inline styles with a space after the colon, so that is the
+   form these attribute selectors match) */
+[style*="font-size: 8.5px"],[style*="font-size: 9px"],[style*="font-size: 9.5px"],[style*="font-size: 10px"],
+[style*="font-size: 10.5px"]{font-size:11px!important}
+th{font-size:11px}
+/* white on the dark accent (#2997ff) is 3.0:1. The accent stays as it is for text
+   and rules, where it is the light thing on a dark ground; every FILLED accent
+   surface with white on it (the selected section, primary buttons) takes a deeper
+   blue that clears 4.5:1 with white. */
+[data-theme="dark"] [data-pill]>div[aria-hidden]:first-child,
+[data-theme="dark"] [style*="background: var(--accent); color: rgb(255, 255, 255)"]{background:#0967cf!important}
+/* ---- the lens is off: a denser tint, so a pill over a table stays a pill ---- */
+[data-lens="off"],[data-lens="off"][data-theme="dark"]{--glass-tint:var(--glass-tint-dense)}
+/* ---- reach ----
+   Every "i" is a 13 to 17px target; on a coarse pointer it gets a 44px hit area
+   without moving a pixel of layout. */
+button[data-tip]{position:relative}
+@media (pointer:coarse){
+  button[data-tip]::after{content:"";position:absolute;left:50%;top:50%;width:44px;height:44px;transform:translate(-50%,-50%)}
+  /* iOS zooms the page into any field under 16px on focus */
+  input,select,textarea{font-size:16px!important}}
+/* ---- scroll cues ----
+   data-scroll is written by cueScroll(): 'start' and 'mid' mean there is more to the
+   right, so the right edge fades. The pill's fade stops short of the pinned search
+   button, and a table's left side never fades because its name column is pinned. */
+[data-pill]{scrollbar-width:none}
+[data-pill]::-webkit-scrollbar{display:none}
+/* the pill's fade is a gradient hung off the pinned search button (a mask on the
+   scroller itself is positioned against the scrollable area in some engines) */
+[data-pill][data-scroll="start"] [data-pill-search]::after,[data-pill][data-scroll="mid"] [data-pill-search]::after{
+  content:"";position:absolute;top:-5px;bottom:-5px;right:100%;width:34px;pointer-events:none;
+  background:linear-gradient(90deg,transparent,var(--glass-tint-dense))}
+[data-table-scroll][data-scroll="start"],[data-table-scroll][data-scroll="mid"]{
+  -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 36px),rgba(0,0,0,.15));
+  mask-image:linear-gradient(90deg,#000 calc(100% - 36px),rgba(0,0,0,.15))}
+[data-table-scroll]:focus-visible{outline:2px solid var(--accent-focus);outline-offset:-2px}
+/* ---- phones ---- */
+@media (max-width:700px){
+  /* head to head: three columns were 272px each inside a 310px screen, and the
+     Opposition side could not be reached by touch at all */
+  [data-h2h-grid]{grid-template-columns:1fr!important;gap:var(--s-md)!important}
+  [data-h2h-grid]>div:nth-child(2){display:flex;align-items:center;gap:10px;justify-content:center}
+  /* tables: the name column is pinned, and the rank column beside it gives up the
+     width it used for the rank band so a rating is in view without scrolling */
+  th,td{padding-left:8px;padding-right:8px}
+  [data-table-scroll] th:first-child:not([data-name="1"]){width:64px!important}
+  [data-table-scroll] th[data-name="1"]{width:150px!important}
+  [data-table-scroll] th[data-name="1"],[data-table-scroll] td[data-name="1"]{position:sticky;left:0;z-index:1;
+    background:var(--paper);box-shadow:1px 0 0 var(--line)}
+  [data-table-scroll] th[data-name="1"]{z-index:3}
+  [data-table-scroll] th:first-child:not([data-name="1"]),[data-table-scroll] td:first-child:not([data-name="1"]){
+    position:sticky;left:0;z-index:1;background:var(--paper)}
+  [data-table-scroll] th:first-child:not([data-name="1"]){z-index:3}
+  [data-table-scroll] th:first-child:not([data-name="1"])+th[data-name="1"],
+  [data-table-scroll] td:first-child:not([data-name="1"])+td[data-name="1"]{left:64px}
+  tbody tr:hover>td[data-name="1"],tbody tr:hover>td:first-child{background-color:var(--accent-soft)}
+  /* the pill: the search button is pinned at the right end and becomes an icon */
+  [data-pill-search]{position:sticky!important;right:-5px;z-index:2;flex:none;margin-right:-5px;padding:8px 14px 8px 10px!important;background:var(--glass-tint-dense)!important;border-radius:var(--r-pill)}
+  [data-pill-search]>span{display:none}
+  [data-pill-search]::before{content:"";display:block;width:18px;height:18px;
+    background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='M15.5 15.5L21 21'/%3E%3C/svg%3E") center/contain no-repeat;
+    mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='M15.5 15.5L21 21'/%3E%3C/svg%3E") center/contain no-repeat}
+  /* less chrome above the first row, which at 200% zoom was the whole viewport */
+  [data-pad]{padding-top:64px!important}
+  [data-pad]>header{padding-bottom:var(--s-sm)!important}
+  [data-hero]{font-size:28px!important}
+  /* Eras, season by season: four columns at 110/1fr/160/120 left the leader 55px
+     and one word per line; the season heads a two-column row instead */
+  [data-era-row]{grid-template-columns:1fr 1fr!important;gap:8px var(--s-md)!important}
+  [data-era-row]>b{grid-column:1/-1}
+  [data-era-row]>span:last-child{text-align:left!important}}
+/* the Elo sub-line ("87 rounds · last 2018–19") ran 15px past its column into the
+   Signal bar on every viewport; it may wrap, the value beside it may not */
+td[data-n="1"]>span[style*="display: block"]{white-space:normal;line-height:1.25}
+/* palette rows: three stat columns were taking the width the name needed, so every
+   Harvard College Debating Union tournament read as "Harv..." */
+@media (max-width:500px){
+  [data-pal-row]{grid-template-columns:52px minmax(0,1fr)!important;gap:6px 10px!important}
+  [data-pal-row]>span:last-child{grid-column:1/-1;justify-content:flex-end;gap:12px!important}
+  [data-pal-row]>span:last-child>span{min-width:0!important}
+  [data-pal-row] b{white-space:normal!important;line-height:1.25}}
 </style>
 </helmet>
 <div data-theme="{{ theme }}" ref="{{ rootRef }}" style="position:relative;min-height:100vh;background:var(--paper);color:var(--ink);font-family:var(--body);font-size:15px;line-height:1.5;letter-spacing:-.01em;overflow-x:clip">
@@ -343,13 +435,15 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
 
   <div ref="{{ lensHostRef }}" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden"></div>
 
-  <div ref="{{ pillRef }}" role="tablist" aria-label="sections" style="position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:60;max-width:calc(100vw - 24px);overflow-x:auto;display:flex;align-items:center;gap:2px;padding:5px;border-radius:var(--r-pill);background:var(--glass-tint);-webkit-backdrop-filter:saturate(var(--glass-sat)) blur(var(--glass-blur));backdrop-filter:saturate(var(--glass-sat)) blur(var(--glass-blur));border:1px solid var(--glass-hair);box-shadow:var(--shadow),inset 0 1px 0 var(--glass-spec-top),inset 0 -1px 0 var(--glass-spec-bot);contain:paint;animation:pill-contract linear both;animation-timeline:scroll(root);animation-range:0 240px">
+  <div ref="{{ pillRef }}" data-pill="1" style="position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:60;max-width:calc(100vw - 24px);overflow-x:auto;display:flex;align-items:center;gap:2px;padding:5px;border-radius:var(--r-pill);background:var(--glass-tint);-webkit-backdrop-filter:saturate(var(--glass-sat)) blur(var(--glass-blur));backdrop-filter:saturate(var(--glass-sat)) blur(var(--glass-blur));border:1px solid var(--glass-hair);box-shadow:var(--shadow),inset 0 1px 0 var(--glass-spec-top),inset 0 -1px 0 var(--glass-spec-bot);contain:paint;animation:pill-contract linear both;animation-timeline:scroll(root);animation-range:0 240px">
     <div ref="{{ indRef }}" aria-hidden="true" style="position:absolute;top:5px;left:0;height:calc(100% - 10px);width:0;border-radius:var(--r-pill);background:var(--accent);opacity:0;pointer-events:none;transition:transform .42s var(--ease),width .42s var(--ease),opacity var(--dur-fast) var(--ease)"></div>
+    <nav aria-label="sections" style="display:contents">
     <sc-for list="{{ primary }}" as="t" hint-placeholder-count="5">
-      <button role="tab" data-tab="{{ t.k }}" aria-selected="{{ t.on }}" onClick="{{ t.go }}" style="position:relative;z-index:1;font-family:var(--body);font-size:13px;padding:8px 15px;border:none;border-radius:var(--r-pill);cursor:pointer;white-space:nowrap;background:none;font-weight:{{ t.weight }};color:{{ t.fg }};transition:transform var(--dur-fast) var(--ease),color var(--dur) var(--ease)" style-active="transform:scale(.95)">{{ t.label }}</button>
+      <button data-tab="{{ t.k }}" aria-current="{{ t.on }}" onClick="{{ t.go }}" style="position:relative;z-index:1;font-family:var(--body);font-size:13px;padding:8px 15px;border:none;border-radius:var(--r-pill);cursor:pointer;white-space:nowrap;background:none;font-weight:{{ t.weight }};color:{{ t.fg }};transition:transform var(--dur-fast) var(--ease),color var(--dur) var(--ease)" style-active="transform:scale(.95)">{{ t.label }}</button>
     </sc-for>
+    </nav>
     <div aria-hidden="true" style="width:1px;height:20px;margin:0 4px;background:var(--glass-hair)"></div>
-    <button onClick="{{ openPalette }}" aria-label="open the command palette: the other eight sections, and every debater, school, tournament and judge" style="position:relative;display:flex;align-items:center;gap:7px;font-family:var(--body);font-size:12.5px;padding:8px 12px;border:none;background:none;color:var(--ink-soft);border-radius:var(--r-pill);cursor:pointer;transition:transform var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)" style-hover="color:var(--accent)" style-active="transform:scale(.95)">
+    <button onClick="{{ openPalette }}" data-pill-search="1" aria-label="open the command palette: the other sections, and every debater, school, tournament and judge" style="position:relative;display:flex;align-items:center;gap:7px;font-family:var(--body);font-size:12.5px;padding:8px 12px;border:none;background:none;color:var(--ink-soft);border-radius:var(--r-pill);cursor:pointer;transition:transform var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)" style-hover="color:var(--accent)" style-active="transform:scale(.95)">
       <span style="font-family:var(--body);font-size:12.5px">Search</span>
       <span style="font-family:var(--mono);font-size:10px;letter-spacing:.06em;border:1px solid var(--glass-hair);border-radius:var(--r-xs);padding:1px 5px">⌘K</span>
     </button>
@@ -366,7 +460,7 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
       <div ref="{{ palListRef }}" id="palette-list" role="listbox" aria-label="results" style="position:relative;max-height:min(56vh,440px);overflow-y:auto;padding:6px">
         <div ref="{{ palPillRef }}" aria-hidden="true" style="position:absolute;left:6px;right:6px;top:0;border-radius:var(--r-sm);background:var(--accent-soft);box-shadow:inset 2px 0 0 var(--accent);will-change:transform;transition:transform 100ms cubic-bezier(.22,.61,.36,1),opacity 90ms linear;pointer-events:none;z-index:0"></div>
         <sc-for list="{{ results }}" as="r" hint-placeholder-count="6">
-          <div role="option" data-ri="{{ r.i }}" aria-selected="false" style="position:relative;z-index:1;display:grid;grid-template-columns:72px minmax(0,1fr) auto;gap:13px;align-items:center;padding:8px 11px;border-radius:var(--r-sm);cursor:pointer">
+          <div role="option" id="pal-opt-{{ r.i }}" data-ri="{{ r.i }}" aria-selected="false" data-pal-row="1" style="position:relative;z-index:1;display:grid;grid-template-columns:72px minmax(0,1fr) auto;gap:13px;align-items:center;padding:8px 11px;border-radius:var(--r-sm);cursor:pointer">
             <span style="font-family:var(--mono);font-size:8.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">{{ r.kind }}</span>
             <span style="min-width:0;display:block">
               <span style="display:flex;align-items:center;gap:6px;min-width:0">
@@ -400,6 +494,10 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
   <div data-pad="1" style="position:relative;z-index:1;max-width:1280px;margin:0 auto;padding:72px 40px var(--s-xxl)">
     <header style="display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;padding-bottom:var(--s-lg);max-width:100%;min-height:fit-content">
       <h1 style="font:600 24px/1.15 var(--display);letter-spacing:-.02em;margin:0 auto 0 0;white-space:nowrap">NPDL <b style="color:var(--accent);font-weight:600">Parli</b></h1>
+      <sc-if value="{{ dataThrough }}" hint-placeholder-val="{{ false }}">
+        <span title="{{ builtLabel }}" style="font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">{{ dataThrough }}</span>
+      </sc-if>
+      <span id="row-opens" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">opens the profile</span>
       <span style="font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">season</span>
       <div style="position:relative">
         <button onClick="{{ toggleSeason }}" aria-expanded="{{ seasonOpen }}" aria-label="season" style="font-family:var(--body);font-size:12.5px;min-height:34px;padding:7px 11px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:var(--r-sm);cursor:pointer;display:flex;align-items:center;gap:8px;transition:border-color var(--dur-fast) var(--ease)" style-hover="border-color:var(--accent)">
@@ -422,7 +520,7 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
       <button onClick="{{ openKeys }}" aria-label="keyboard shortcuts" style="min-width:44px;min-height:44px;font-size:13px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:var(--r-sm);cursor:pointer;transition:border-color var(--dur-fast) var(--ease)" style-hover="border-color:var(--accent)" style-active="transform:scale(.95)">?</button>
     </header>
 
-    <div key="{{ tab }}" data-screen="">
+    <div key="{{ tab }}" data-screen="" role="main">
       <div style="max-width:74ch;margin-bottom:var(--s-xl)">
         <span style="display:block;font-family:var(--mono);font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin-bottom:10px">{{ page.eyebrow }}</span>
         <div style="display:flex;align-items:baseline;gap:10px;margin:0 0 14px">
@@ -487,6 +585,9 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
                 </div>
               </sc-if>
             </div>
+            <sc-if value="{{ provOn }}" hint-placeholder-val="{{ false }}">
+              <button type="button" onClick="{{ toggleProv }}" aria-pressed="{{ provPressed }}" title="Debaters with fewer than 30 rounds on record are listed but not ranked" style="font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.07em;padding:10px 14px;border:1px solid var(--line);background:var(--surface);color:var(--ink-soft);border-radius:var(--r-sm);cursor:pointer">{{ provLabel }}</button>
+            </sc-if>
           </div>
 
           <sc-if value="{{ note }}" hint-placeholder-val="{{ false }}">
@@ -499,21 +600,21 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
             </div>
           </sc-if>
 
-          <div data-table-scroll="1" style="position:relative">
+          <div data-table-scroll="1" tabindex="0" role="region" aria-label="{{ page.title }} table, scrolls sideways" style="position:relative">
             <table style="min-width:{{ tableMin }}">
               <thead>
                 <tr>
                   <sc-for list="{{ cols }}" as="c" hint-placeholder-count="7">
-                    <th data-n="{{ c.n }}" onClick="{{ c.sort }}" aria-sort="{{ c.dir }}" aria-label="{{ c.t }}" style="width:{{ c.w }}">{{ c.t }}<button type="button" onClick="{{ c.note }}" data-tip="{{ c.tip }}" aria-label="{{ c.noteLabel }}" style="display:inline-block;width:13px;height:13px;padding:0;margin-left:5px;border:1px solid var(--line);border-radius:var(--r-pill);background:transparent;color:var(--muted);font-family:var(--body);font-size:9px;line-height:11px;text-align:center;cursor:help;vertical-align:1px;text-transform:none;letter-spacing:0"><span aria-hidden="true">i</span></button></th>
+                    <th data-n="{{ c.n }}" data-name="{{ c.name }}" onClick="{{ c.sort }}" aria-sort="{{ c.dir }}" aria-label="{{ c.t }}" style="width:{{ c.w }}">{{ c.t }}<button type="button" onClick="{{ c.note }}" data-tip="{{ c.tip }}" aria-label="{{ c.noteLabel }}" style="display:inline-block;width:13px;height:13px;padding:0;margin-left:5px;border:1px solid var(--line);border-radius:var(--r-pill);background:transparent;color:var(--muted);font-family:var(--body);font-size:9px;line-height:11px;text-align:center;cursor:help;vertical-align:1px;text-transform:none;letter-spacing:0"><span aria-hidden="true">i</span></button></th>
                   </sc-for>
                 </tr>
               </thead>
               <tbody ref="{{ tbodyRef }}">
                 <tr aria-hidden="true" style="height:{{ padTop }}"><td style="padding:0;border:none"></td></tr>
                 <sc-for list="{{ rows }}" as="r" hint-placeholder-count="14">
-                  <tr onClick="{{ r.open }}" onKeyDown="{{ r.key }}" tabindex="0" style="cursor:pointer">
+                  <tr onClick="{{ r.open }}" onKeyDown="{{ r.key }}" tabindex="0" aria-describedby="row-opens" style="cursor:pointer">
                     <sc-for list="{{ r.cells }}" as="c" hint-placeholder-count="7">
-                      <td data-n="{{ c.n }}">{{ c.v }}<span style="font-size:10.5px;color:var(--muted);white-space:nowrap"> {{ c.pm }}</span><span style="font-family:var(--mono);font-size:8.5px;letter-spacing:.06em;vertical-align:2px"> {{ c.badge }}</span><span style="font-family:var(--mono);font-size:8.5px;letter-spacing:.06em;vertical-align:2px"> {{ c.mile }}</span><span style="display:block;font-size:9px;color:var(--muted);margin-top:2px;font-variant-numeric:tabular-nums">{{ c.sub }}</span><span style="display:block;height:3px;margin-top:4px;background:var(--line);border-radius:var(--r-pill);overflow:hidden;opacity:{{ c.barOn }}"><i style="display:block;height:100%;background:var(--accent);border-radius:var(--r-pill);width:{{ c.bar }}"></i></span></td>
+                      <td data-n="{{ c.n }}" data-name="{{ c.name }}">{{ c.v }}<span style="font-size:10.5px;color:var(--muted);white-space:nowrap"> {{ c.pm }}</span><span style="font-family:var(--mono);font-size:8.5px;letter-spacing:.06em;vertical-align:2px"> {{ c.badge }}</span><span style="font-family:var(--mono);font-size:8.5px;letter-spacing:.06em;vertical-align:2px"> {{ c.mile }}</span><span style="display:block;font-size:9px;color:var(--muted);margin-top:2px;font-variant-numeric:tabular-nums">{{ c.sub }}</span><span style="display:block;height:3px;margin-top:4px;background:var(--line);border-radius:var(--r-pill);overflow:hidden;opacity:{{ c.barOn }}"><i style="display:block;height:100%;background:var(--accent);border-radius:var(--r-pill);width:{{ c.bar }}"></i></span></td>
                     </sc-for>
                   </tr>
                 </sc-for>
@@ -527,7 +628,7 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
 
       <sc-if value="{{ is.h2h }}" hint-placeholder-val="{{ false }}">
         <div>
-          <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:var(--s-lg);align-items:start">
+          <div data-h2h-grid="1" style="display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:var(--s-lg);align-items:start">
             <div>
               <h3 style="font:600 15px/1.2 var(--display);margin:0 0 var(--s-sm);color:var(--good)">Government</h3>
               <sc-for list="{{ h2h.gov }}" as="p" hint-placeholder-count="1">
@@ -815,7 +916,7 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
             <span style="font-family:var(--mono);font-size:11px;color:var(--muted);width:96px;text-align:right">{{ net.scrubLabel }}</span>
           </div>
           <div style="position:relative;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);overflow:hidden">
-            <canvas ref="{{ netRef }}" style="width:100%;height:560px;display:block;touch-action:none;cursor:grab"></canvas>
+            <canvas ref="{{ netRef }}" role="img" aria-label="who played whom: every rated debater as a sphere, linked to everyone they have met" style="width:100%;height:560px;display:block;touch-action:none;cursor:grab"></canvas>
             <div style="position:absolute;left:0;right:0;bottom:0;display:flex;gap:14px;flex-wrap:wrap;align-items:center;padding:9px 12px;font-family:var(--mono);font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-soft);background:var(--glass-tint);-webkit-backdrop-filter:saturate(var(--glass-sat)) blur(var(--glass-blur));backdrop-filter:saturate(var(--glass-sat)) blur(var(--glass-blur));border-top:1px solid var(--glass-hair)">
               <sc-for list="{{ net.legend }}" as="l" hint-placeholder-count="5">
                 <span style="display:inline-flex;align-items:center;gap:6px"><i style="width:9px;height:9px;border-radius:var(--r-pill);background:{{ l.hue }};display:inline-block"></i>{{ l.label }}</span>
@@ -1347,7 +1448,7 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
           <div>
             <h3 style="font:600 24px/1.2 var(--display);letter-spacing:-.374px;margin:0 0 var(--s-md)">Season by season</h3>
           <sc-for list="{{ eras }}" as="e" hint-placeholder-count="9">
-            <div style="display:grid;grid-template-columns:110px 1fr 160px 120px;gap:var(--s-lg);align-items:baseline;padding:var(--s-md) 0;border-bottom:1px solid var(--line-soft)">
+            <div data-era-row="1" style="display:grid;grid-template-columns:110px 1fr 160px 120px;gap:var(--s-lg);align-items:baseline;padding:var(--s-md) 0;border-bottom:1px solid var(--line-soft)">
               <b style="font:600 20px/1.2 var(--display);letter-spacing:-.374px;font-variant-numeric:tabular-nums">{{ e.season }}</b>
               <div>
                 <span style="font-size:15px">{{ e.leader }}</span>
@@ -1399,6 +1500,18 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
               </div>
             </sc-for>
           </div>
+          <h3 style="font:600 24px/1.2 var(--display);letter-spacing:-.374px;margin:var(--s-xxl) 0 10px">Terms used on this site</h3>
+          <dl style="margin:0;display:grid;grid-template-columns:1fr;gap:14px">
+            <sc-for list="{{ glossary }}" as="g" hint-placeholder-count="12">
+              <div>
+                <dt style="font:600 15px/1.3 var(--display);letter-spacing:-.2px;color:var(--ink)">{{ g.term }}</dt>
+                <dd style="margin:2px 0 0;font-size:14px;line-height:1.5;color:var(--ink-soft);text-wrap:pretty">{{ g.text }}</dd>
+              </div>
+            </sc-for>
+          </dl>
+          <sc-if value="{{ dataNote }}" hint-placeholder-val="{{ false }}">
+            <p style="margin:var(--s-lg) 0 0;font-family:var(--mono);font-size:11px;color:var(--muted)">{{ dataNote }}</p>
+          </sc-if>
           <h3 style="font:600 24px/1.2 var(--display);letter-spacing:-.374px;margin:var(--s-xxl) 0 10px">Titles and longevity</h3>
           <div style="display:flex;flex-wrap:wrap;gap:var(--s-lg)">
             <sc-for list="{{ titleList }}" as="t" hint-placeholder-count="10">
@@ -1454,6 +1567,9 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
         </sc-if>
         </i>
         <div style="position:relative;z-index:1;flex:1;min-width:0">
+          <sc-if value="{{ panel.backOn }}" hint-placeholder-val="{{ false }}">
+            <button type="button" onClick="{{ panel.back }}" aria-label="back to the previous sheet" style="display:block;margin:0 0 6px -6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:10.5px;letter-spacing:.04em;min-height:32px;padding:4px 6px;border:none;border-radius:var(--r-sm);background:none;color:var(--accent);cursor:pointer">{{ panel.backLabel }}</button>
+          </sc-if>
           <h3 data-htitle="" style="font:600 22px/1.2 var(--display);letter-spacing:-.374px;margin-top:0;margin-bottom:3px;overflow-wrap:break-word;transform-origin:left top;will-change:transform">{{ panel.name }}</h3>
           <div data-hfold="" style="font-family:var(--mono);font-size:11px;color:var(--ink-soft);overflow:hidden">{{ panel.sub }}</div>
           <sc-if value="{{ panel.awardOn }}" hint-placeholder-val="{{ false }}">
@@ -1468,6 +1584,7 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
             </div>
           </sc-if>
         </div>
+        <button type="button" onClick="{{ panel.copyLink }}" aria-live="polite" aria-label="copy a link to this sheet" style="position:relative;z-index:1;flex:none;align-self:flex-start;margin-top:6px;font-family:var(--mono);font-size:10px;letter-spacing:.06em;text-transform:uppercase;min-height:32px;padding:6px 10px;border:1px solid var(--line);border-radius:var(--r-sm);background:none;color:var(--ink-soft);cursor:pointer">{{ panel.copyLabel }}</button>
         <button onClick="{{ closePanel }}" aria-label="close" style="position:relative;z-index:1;min-width:44px;min-height:44px;background:none;border:none;font-size:20px;color:var(--ink-soft);cursor:pointer;line-height:1;border-radius:var(--r-sm);transition:background var(--dur-fast) var(--ease)" style-hover="background:var(--glass-tint-dense)">×</button>
       </div>
       <div data-sheet="" style="position:relative;overflow-y:auto;padding:var(--s-md) var(--s-lg) var(--s-lg)">
@@ -1525,9 +1642,6 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
               <h4 data-tip="{{ b.tip }}" style="font-family:var(--mono);font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--accent);margin:0">{{ b.title }}</h4>
               <sc-if value="{{ b.tip }}" hint-placeholder-val="{{ false }}">
                 <button type="button" onClick="{{ b.tipToggle }}" data-tip="{{ b.tip }}" aria-expanded="{{ b.tipOn }}" aria-label="{{ b.tipLabel }}" style="flex:none;width:14px;height:14px;padding:0;border:1px solid var(--line);border-radius:var(--r-pill);background:transparent;color:var(--muted);font-family:var(--body);font-size:9px;line-height:12px;text-align:center;cursor:help;transition:color var(--dur-fast) var(--ease),border-color var(--dur-fast) var(--ease)" style-hover="color:var(--accent);border-color:var(--accent)" style-focus="color:var(--accent);border-color:var(--accent);outline:2px solid var(--accent-focus);outline-offset:2px"><span aria-hidden="true">i</span></button>
-              </sc-if>
-              <sc-if value="{{ b.wire }}" hint-placeholder-val="{{ false }}">
-                <span style="font-family:var(--mono);font-size:9px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);border:1px dashed var(--line);border-radius:var(--r-xs);padding:1px 5px">needs backend</span>
               </sc-if>
             </div>
             <sc-if value="{{ b.isLine }}" hint-placeholder-val="{{ false }}">
@@ -1734,7 +1848,7 @@ tbody tr[aria-hidden]>td:first-child::before{content:none}
       <button onClick="{{ closeKeys }}" aria-label="close" style="min-width:44px;min-height:44px;background:none;border:none;font-size:20px;color:var(--ink-soft);cursor:pointer">×</button>
     </div>
     <dl style="margin:0;padding:var(--s-sm) var(--s-lg) var(--s-lg);display:grid;grid-template-columns:96px 1fr;gap:11px 16px;font-size:13px;align-items:baseline">
-      <dt style="font-family:var(--mono);font-size:11px;color:var(--accent)">⌘K / ⌃K</dt><dd style="margin:0;color:var(--ink-soft)">Command palette — the eight sections that are not in the pill, plus every debater, school, tournament and judge</dd>
+      <dt style="font-family:var(--mono);font-size:11px;color:var(--accent)">⌘K / ⌃K</dt><dd style="margin:0;color:var(--ink-soft)">Command palette — the sections that are not in the pill, plus every debater, school, tournament and judge</dd>
       <dt style="font-family:var(--mono);font-size:11px;color:var(--accent)">/</dt><dd style="margin:0;color:var(--ink-soft)">Same palette, straight into a name search</dd>
       <dt style="font-family:var(--mono);font-size:11px;color:var(--accent)">↑ ↓ ↵</dt><dd style="margin:0;color:var(--ink-soft)">Move through results, open the highlighted one</dd>
       <dt style="font-family:var(--mono);font-size:11px;color:var(--accent)">↵ on a row</dt><dd style="margin:0;color:var(--ink-soft)">Open the detail panel beside the table — the leaderboard stays where it is</dd>
@@ -1760,8 +1874,10 @@ const TABS=[['search','Search'],['debaters','Debaters'],['h2h','Head to head'],[
   ['schools','Schools'],['tournaments','Tournaments'],['judges','Judges'],['network','Network'],
   ['circuits','Circuits'],['rivalries','Rivalries'],['eras','Eras'],['methodology','Methodology'],
   ['feedback','Feedback']];
-/* Five in the pill. Network and Methodology are palette-only. */
-const PRIMARY=['debaters','h2h','teams','schools','tournaments'];
+/* Five in the pill, Partnerships first because it is the landing section. Network
+   and Methodology are palette-only. */
+const PRIMARY=['teams','debaters','h2h','schools','tournaments'];
+const HOME_TAB='teams';
 /* Rounds together below which a pair rating has barely moved off 1500, so the
    difference between it and the members' blend is noise rather than synergy. The
    original page gates every synergy-shaped figure at this. */
@@ -1807,7 +1923,7 @@ const METHODOLOGY=[
   {h:'Panels are two facts, not one',p:'Closeness rides in the score: a 2-1 moves ratings about a third as far as a 3-0. Confidence rides in K \u2014 a 3-0 panel and a 1-0 single judge produce the identical score of 1.0, and only the K multiplier can say they are not equally strong evidence.'},
   {h:'Field strength is priced in',p:'A round at a national invitational is worth more than a round at a local, so K scales with the strength of the field in the room. That is what stops a strong debater farming a weak circuit.'},
   {h:'Byes and forfeits are dropped, not scored',p:'A team alone in the room beat nobody. Sections with no decision, double wins, or mismatched ballot counts are discarded rather than fed to the model as results.'},
-  {h:'Seasons carry over, slightly inflated',p:'Ratings persist across the summer with a carry factor just above one, which keeps a returning debater comparable to the field they come back to rather than resetting them to the mean.'},
+  {h:'Seasons carry over, partly',p:'Ratings persist across the summer, pulled part of the way back toward the field mean by the carry factor shown under Fitted parameters. A returning debater stays comparable to the field they come back to without being reset, and a rating earned years ago fades rather than standing forever.'},
   {h:'What a rating is not',p:'Elo is an exponentially weighted filter, not an average. It is current form over a trailing window of rounds, not a verdict on a career \u2014 which is why every figure on this site carries its rounds and its last season, and why no ordinal is printed without the band around it.'}];
 const PARAM_NOTES={k_init:'K on a debater\u2019s first rounds',k_final:'K once established',k_tau:'rounds over which K decays',
   side_adv:'government, rating points',panel_exp:'confidence from ballot count',season_carry:'carried across the summer',
@@ -1818,8 +1934,10 @@ const PARAM_ORDER=['k_init','k_final','k_tau','side_adv','panel_exp','season_car
   'partner_alpha','field_exp','home_league_adj','margin_ramp','margin_weight'];
 const SPECS={
   debaters:[['rank','#','rank',1,'92px',1],['name','Debater','',0,'220px',1],['school','School','',0,'170px',1],
-    ['elo','Elo','pts',1,'162px',1],['elo_rel','Signal','0\u20131',1,'92px',1],['win_pct','Win %','%',1,'80px',1],
-    ['peak_elo','Peak','pts',1,'88px',1],['last_season','Last','',1,'86px',1],
+    ['peak_elo','Peak','pts',1,'110px',1],
+    ['pair_locked','Shared','',1,'86px',0],
+    ['elo','Elo','pts',1,'132px',1],['elo_rel','Signal','0\u20131',1,'92px',1],['win_pct','Win %','%',1,'80px',1],
+    ['rank_stat','Glicko floor','pts',1,'110px',0],['last_season','Last','',1,'86px',1],
     ['band_top','Band top','rank',1,'90px',0],['band_foot','Band foot','rank',1,'94px',0],
     ['region','Region','',0,'86px',0],['rounds','Rounds','n',1,'84px',0],
     ['wins','Wins','ballots',1,'84px',0],['elo_lcb','Floor','pts',1,'88px',0],
@@ -1843,7 +1961,9 @@ const SPECS={
     ['events','Events','n',1,'84px',0],['first_season','First','',1,'84px',0]]};
 const PCT={win_pct:0,gov_rate:1,dissent:1,elim_share:1};
 const EXTRA_NOTES={
-  rank:'Where this rating places them in the field, and beneath it the places the rating could hold if it were one standard error either way. A bare ordinal is never printed for a rating-derived rank.',
+  rank:'Place in the all-time list, ordered on peak rating. Beneath it, where current form would place them: the rank the current Elo holds one standard error either way. Fewer than 30 career rounds is provisional and unnumbered; tied peaks share a rank, written T-12.',
+  pair_locked:'1 where this debater only ever competed with one partner. A two-person format shows you the PARTNERSHIP\u2019s result, so splitting it between two people needs them to be seen apart \u2014 with a single partner for a whole career there is no individual rating the data can separate, and the two numbers are one number printed twice. Where partners do vary, the split earns its keep: individual ratings beat partnership ones by 0.046 log loss on a brand-new pairing.',
+  rank_stat:'A conservative estimate of skill, the Glicko-2 rating less three of its standard deviations. Season lists are ordered on it; the all-time list is ordered on peak. It sits below the Elo beside it because it is a floor rather than a best guess \u2014 a debater with few rounds, or one who has never met the strongest of the field, is placed low because little is known about them, not because they lost.',
   band_top:'The place this debater would hold if their rating were one standard error higher.',
   band_foot:'The place they would hold if it were one standard error lower.',
   name:'Name as recovered from Tabroom entry codes. The mark after it is a title, All-Time Grandmaster down to Candidate Master; the roman numeral is a longevity milestone.',
@@ -1854,7 +1974,7 @@ const EXTRA_NOTES={
   last_season:'The season this debater last has a round in. 2024 means the 2024\u201325 season.',
   first_season:'The season they first have a round in.',
   elo_lcb:'The bottom of the rating\u2019s confidence interval \u2014 the rating you can be confident they are at least as good as.',
-  glicko2_rd:'Glicko-2\u2019s rating deviation, on the same scale as the rating. It is where the \u00b1 beside the Elo comes from.',
+  glicko2_rd:'Glicko-2\u2019s rating deviation, on the same scale as the rating: how unsure that system is. The \u00b1 beside the Elo is a different number, the Elo rating\u2019s own standard error.',
   best_break:'The furthest elimination round this debater has reached.',
   avg:'Mean speaker score. The n behind it is avg_n, not the ballot count.',
   seasons:'Seasons with at least one round on record.',
@@ -2190,8 +2310,8 @@ function titleIcon(code,size,plated){
 function mileIcon(code,size,plated){
   if(!code||!MILE_SVG[code])return '';
   const [,M]=labels();
-  return React.createElement('svg',{viewBox:'0 0 16 16',role:'img','aria-label':(M[code]||code)+' played',
-    title:(M[code]||code)+' played',
+  return React.createElement('svg',{viewBox:'0 0 16 16',role:'img','aria-label':(M[code]||code)+' milestone',
+    title:(M[code]||code)+' milestone',
     style:{width:(size||13.5)+'px',height:(size||13.5)+'px',verticalAlign:'-2px',flex:'none',
       fill:plated?'url(#foil-m-'+code+')':'var(--accent2)',stroke:'none',
       opacity:plated?1:(code.indexOf('I')===0?.75:.85)},
@@ -2210,12 +2330,88 @@ const CIRC_TIP={
   sw:'Mean distance is the mean number of rounds in the shortest chain between two debaters, over every pair reachable from the sampled sources. The effective diameter is the 90th percentile of those chains, reported instead of the true diameter because one remote pair stretches a diameter without saying anything about the graph. Clustering is the mean local clustering coefficient: of all the pairs of opponents one debater has faced, the share who have also faced each other.'};
 const int0=v=>v==null?'':Math.round(v).toLocaleString();
 const dec1=v=>v==null?'':v.toFixed(1);
-const signed=v=>v==null?'':(v>0?'+':'')+v.toFixed(2);
+/* A true minus, and the column's own precision rather than two decimals for
+   everything: rating points read as whole numbers everywhere else on the site, and
+   only a standard deviation earns its hundredths. */
+const signed=(v,dp)=>v==null?'':(v>0?'+':v<0?'\u2212':'')+Math.abs(v).toFixed(dp==null?2:dp);
+/* Whether backdrop-filter:url(#svg) actually renders. CSS.supports says yes in
+   WebKit, which then draws nothing; Firefox never claimed it. The only engine that
+   draws an SVG displacement map behind a surface is Chromium, and Chromium is the
+   one engine that ships navigator.userAgentData, so that is the feature being
+   detected rather than a user agent string being read. Everything else gets a plain
+   saturate+blur, and a denser tint from the stylesheet ([data-lens="off"]). */
+const LENS_OK=(()=>{try{
+  if(!CSS.supports('backdrop-filter','url(#lens3) blur(1px)'))return false;
+  const ua=navigator.userAgentData;
+  return !!(ua&&ua.brands&&ua.brands.some(b=>/chromium/i.test(b.brand)));}
+  catch(err){return false;}})();
 const short=s=>String(s||'').replace(/\s*\((?:[^()]|\([^()]*\))*\)\s*$/,'');
 const seasonLabel=s=>s==null?'':s+'\u2013'+String(s+1).slice(2);
+/* ==== app logic additions (2026-09 review): routing, glossary, results ====
+   Everything in this block is plain helpers with no DOM. The class methods that use
+   them sit in the matching block just above renderVals(). */
+/* Sections that ship without their data render as empty shells, so they are not
+   offered at all: no pill, no palette row, no route. */
+const liveTabs=()=>TABS.filter(t=>!(t[0]==='rivalries'&&!window.RIV)&&!(t[0]==='circuits'&&!window.CIRC));
+const isLiveTab=k=>liveTabs().some(t=>t[0]===k);
+/* Career rounds below which the all-time list does not number a debater. The
+   engine ships `provisional` on each row; this is only the fallback when it does not. */
+const ALLTIME_RANK_MIN=30;
+const isProvisional=r=>r.provisional!=null?!!r.provisional:(r.rounds||0)<ALLTIME_RANK_MIN;
+/* The URL is the state that survives a reload and a share: a section, or a section
+   with one thing open on top of it. Hash routes, so the Worker never sees them. */
+const ROUTE_KINDS={debater:'debater',school:'school',tournament:'tourn',team:'team',judge:'judge'};
+const KIND_ROUTES={debater:'debater',school:'school',tourn:'tournament',team:'team',judge:'judge'};
+function parseRoute(hash){
+  const h=String(hash||'').replace(/^#\/?/,'');
+  if(!h)return null;
+  const q=h.indexOf('?'),path=q<0?h:h.slice(0,q),query={};
+  if(q>=0)for(const kv of h.slice(q+1).split('&')){
+    const e=kv.indexOf('=');
+    if(e>0)query[decodeURIComponent(kv.slice(0,e))]=decodeURIComponent(kv.slice(e+1));}
+  const parts=path.split('/').map(p=>{try{return decodeURIComponent(p);}catch(err){return p;}});
+  if(ROUTE_KINDS[parts[0]]&&parts.length>1)return {kind:ROUTE_KINDS[parts[0]],id:parts.slice(1).join('/'),query};
+  return {tab:parts[0],query};}
+function buildRoute(tab,panel,gov,opp,season){
+  let out='#/';
+  if(panel){
+    const o=panel.obj,k=KIND_ROUTES[panel.kind]||panel.kind;
+    const id=panel.kind==='debater'?o.person_id:panel.kind==='school'?o.school
+      :panel.kind==='tourn'?o.tourn_id:panel.kind==='judge'?o.judge_id
+      :panel.kind==='team'?o.person_a+'-'+o.person_b:'';
+    out+=k+'/'+encodeURIComponent(String(id));}
+  else out+=tab||HOME_TAB;
+  const qs=[];
+  if(tab==='h2h'&&!panel){
+    if(gov&&gov.length)qs.push('gov='+gov.map(d=>d.person_id).join(','));
+    if(opp&&opp.length)qs.push('opp='+opp.map(d=>d.person_id).join(','));}
+  if(season&&season!=='all')qs.push('season='+season);
+  return out+(qs.length?'?'+qs.join('&'):'');}
+/* Plain-language definitions for every term the tables and sheets use. The bundle's
+   own `notes` win where it ships one; these are the floor, so no term is ever shown
+   without a sentence a parent could follow. */
+const GLOSSARY=[
+  ['elo','Elo','A skill rating that moves after every round: up when you beat someone, further up when they were stronger than you. Everyone starts at 1500.'],
+  ['peak_elo','Peak','The highest the rating has been over a career, measured over a short window of rounds so a single lucky round does not set it. The all-time list is ordered on this.'],
+  ['rank','Rank','Place in the all-time list, ordered on peak. A debater with fewer than 30 career rounds is listed but not numbered, because a short record can sit anywhere. Tied peaks share a rank, written T-12.'],
+  ['rank_stat','Glicko floor','A cautious estimate of skill: the Glicko-2 rating minus three of its uncertainty. Season lists are ordered on it, so a strong season needs enough rounds to count; the all-time list is ordered on peak instead.'],
+  ['glicko2','Glicko-2','A second rating system that also tracks how sure it is. It agrees with Elo on who is strong and adds an uncertainty band around each number.'],
+  ['glicko2_rd','Glicko-2 uncertainty','How wide the Glicko-2 band is. Wide means few rounds or a long gap since the last one. It is a different number from the plus-or-minus beside Elo, which comes from the rating\u2019s own standard error.'],
+  ['elo_se','Elo plus-or-minus','The standard error on the Elo figure: the range the true rating most likely sits in. It shrinks as rounds accumulate.'],
+  ['elo_lcb','Floor','The bottom of the Elo confidence band: the rating you can be fairly sure the debater is at least as good as.'],
+  ['elo_rel','Signal','Between 0 and 1: how much of the rating is real skill rather than noise from a short record. Above about 0.6 the number is worth reading closely.'],
+  ['band','Rank range','The places a debater would hold on current Elo if the rating were one standard error higher or lower. A wide range means the rank is soft.'],
+  ['synergy','Synergy','How much better a partnership rates than the average of its two members. Positive means the pair is worth more together than apart.'],
+  ['z_adj_mean','Speaks z','Speaker points as standard deviations from the mean at the same tournament, so a 27.5 at a stingy tournament and a 28.5 at a generous one can be compared.'],
+  ['ballots','Fractional ballots','A 2-1 panel counts as two thirds of a win and one third of a loss, so wins and losses can carry a decimal.'],
+  ['provisional','Provisional','Fewer than 30 rounds on record (or, in a season list, too few that season). The rating is shown but the debater is not ranked until the record is long enough.'],
+  ['form','Form','Rating over the most recent rounds minus the career rating. Positive means they are debating above their usual level right now.'],
+  ['sos','Opponents faced','The mean rating of everyone this debater has met. A high figure means the record was earned against strong fields.']];
+const schoolOf=d=>(d&&d.school!=null&&d.school!==''&&d.school!=='null')?d.school:'school unknown';
+const glossaryText=(key,fallback)=>(window.B&&window.B.notes&&window.B.notes[key])||fallback;
 
 class Component extends DCLogic {
-  state={theme:'dark',tab:'debaters',season:'all',pq:'',sel:0,q:'',filter:'',
+  state={theme:'dark',tab:'teams',season:'all',pq:'',sel:0,q:'',filter:'',
     sort:{},cols:{},filters:{},note:null,
     paletteOpen:false,palettePhase:'in',pickerOpen:false,pickerPhase:'in',
     filtersOpen:false,filtersPhase:'in',panel:null,panelPhase:'in',
@@ -2250,19 +2446,23 @@ class Component extends DCLogic {
         const se=d.elo_se!=null?d.elo_se:d.glicko2_rd;
         d.band_top=rankAt(d.elo+se);
         d.band_foot=rankAt(d.elo-se);}
-      this._ranked=n;}
+      this._ranked=n;
+      this._rankedN=rows.filter(d=>d.rank!=null).length||n;}
     return (this._t[name]=rows);}
   /* percentile from the rank itself. B.debaters.percentile is pre-rounded and reads
      100 for the top seven, which printed "top 0.0%" — a figure that cannot be true. */
   pctLabel(rank){
-    const n=this._ranked||window.B.counts.ranked||1;
+    const n=this._rankedN||this._ranked||window.B.counts.ranked||1;
     const v=rank/n*100;
     return v<0.1?'top <0.1%':'top '+v.toFixed(v<1?2:1)+'%';}
   byId(){
     if(this._by)return this._by;
     return (this._by=new Map(this.tbl('debaters').map(d=>[d.person_id,d])));}
+  /* The three decoders answer empty until the history bundle lands, and do not
+     memoise that answer, so the render after it arrives builds the real thing. */
   decodeTraj(){
     if(this._traj)return this._traj;
+    if(!window.H)return new Map();
     const H=window.H,m=new Map(),parts=H.traj.split(';');
     for(let i=0;i<H.trajIds.length;i++){
       const s=parts[i];if(!s)continue;
@@ -2272,6 +2472,7 @@ class Component extends DCLogic {
     return (this._traj=m);}
   decodeLast(){
     if(this._last)return this._last;
+    if(!window.H)return new Map();
     const H=window.H,m=new Map(),parts=H.last.split(';');
     for(let i=0;i<H.lastIds.length;i++){
       const s=parts[i];if(!s)continue;
@@ -2279,6 +2480,7 @@ class Component extends DCLogic {
     return (this._last=m);}
   netGraph(){
     if(this._graph)return this._graph;
+    if(!window.H)return {ids:[],people:[],EA:new Int32Array(0),EB:new Int32Array(0),EW:new Float32Array(0),EWin:new Float32Array(0)};
     const H=window.H,t=H.netEdges.split(','),n=t.length/4;
     const EA=new Int32Array(n),EB=new Int32Array(n),EW=new Float32Array(n),EWin=new Float32Array(n);
     let a=0,b=0;
@@ -2294,6 +2496,7 @@ class Component extends DCLogic {
   oppIndex(){
     if(this._oppIx)return this._oppIx;
     const g=this.netGraph(),m=new Map();
+    if(!window.H)return m;
     const add=(a,b,n,w)=>{
       let e=m.get(a);
       if(!e)m.set(a,e=new Map());
@@ -2304,6 +2507,7 @@ class Component extends DCLogic {
       add(lo,hi,n,wLo);add(hi,lo,n,n-wLo);}
     return (this._oppIx=m);}
   h2hRecord(a,b){
+    if(!window.H)return null;
     if(!this._pair){
       const g=this.netGraph(),m=new Map();
       for(let e=0;e<g.EA.length;e++){
@@ -2323,6 +2527,18 @@ class Component extends DCLogic {
     for(const j of this.tbl('judges'))out.push([j.name.toLowerCase(),'Judge',j]);
     return (this._sx=out);}
   find(q,cap){
+    /* Delegated to search.js, which is the engine reports/search_eval.json measured:
+       folded names (so "Acuna" finds "Acuña"), alias forms (so "Doran Katie" and
+       "Kate Doran" both find Katie Doran — reversed names were 0.0% recall@1 on the
+       scan below and are 48.7% here), and per-entity prominence instead of a flat
+       kind order. The contract is unchanged: [folded, kind, obj] triples, the same
+       four kind spellings, and obj is the row object tbl() handed over.
+       The index costs ~300 ms to build, so it is built on an idle callback armed by
+       the first render's own find('') — never on the boot path. If search.js failed
+       to load, everything below still runs and the palette degrades to the scan. */
+    const S=window.NPDLSearch;
+    if(S)return S.find(q,cap,()=>({debaters:this.tbl('debaters'),schools:this.tbl('schools'),
+      tournaments:this.tbl('tournaments'),judges:this.tbl('judges'),B:window.B}));
     const s=q.trim().toLowerCase();
     if(s.length<2)return [];
     this._fm=this._fm||new Map();
@@ -2358,10 +2574,47 @@ class Component extends DCLogic {
     return out.slice(0,cap);}
 
   componentDidMount(){
+    /* ---- boot, in two stages ----
+       The data arrives as async scripts (site/build.py), so it can land in any order
+       and after the first render. Ready needs only the core bundle and the aggregates:
+       every table draws from those. The history bundle is a third of the transfer and
+       nothing on the first screen reads it, so the page is usable while it is still
+       on the wire; the decoders below answer empty until it lands, and one more render
+       fills the sparklines, panels and predictor in when it does. */
     const load=()=>{
-      if(!window.B||!window.H||!window.AGG)return setTimeout(load,50);
-      this.setState({ready:true},()=>{this.paintBackdrop();if(this.state.tab==='network')this.layoutNet();});};
+      if(!window.B||!window.AGG)return setTimeout(load,50);
+      this.setState({ready:true},()=>{this.paintBackdrop();this.routeBoot();if(this.state.tab==='network')this.layoutNet();
+        if(window.__boot)window.__boot.ready();});
+      const hist=()=>{
+        if(!window.H)return setTimeout(hist,100);
+        this.setState({histReady:true},()=>{if(this.state.tab==='network')this.layoutNet();});};
+      hist();};
     load();
+    /* the visitor's theme choice outlives the session; the boot script picked the
+       same answer for the skeleton, so nothing flashes */
+    if(window.__bootTheme&&window.__bootTheme!==this.state.theme)this.setState({theme:window.__bootTheme});
+    /* ---- keep focus inside whichever overlay is up ----
+       The palette is aria-modal and the sheet is a dialog, and both let Tab walk out
+       into the page behind them. One capturing keydown handler wraps focus at the ends
+       of the open overlay's tab order. */
+    this.onTrapKey=e=>{
+      if(e.key!=='Tab')return;
+      const box=(this.state.paletteOpen&&this.palSurf)||(this.state.panel&&this.panelEl);
+      if(!box||!box.isConnected)return;
+      const f=[...box.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])')]
+        .filter(el=>el.offsetParent!==null||el===document.activeElement);
+      if(!f.length){e.preventDefault();box.focus();return;}
+      const first=f[0],last=f[f.length-1],cur=document.activeElement;
+      if(e.shiftKey&&(cur===first||!box.contains(cur))){e.preventDefault();last.focus();}
+      else if(!e.shiftKey&&(cur===last||!box.contains(cur))){e.preventDefault();first.focus();}};
+    window.addEventListener('keydown',this.onTrapKey,true);
+    /* ---- scroll cues ----
+       The section pill and every table scroll sideways on a phone with nothing to say
+       so. A data-scroll attribute on each scroller records which edge it is at, and the
+       stylesheet fades the edge that has more behind it. Capturing, because these are
+       element scrolls, not the window's. */
+    this.onCueScroll=e=>{const el=e.target;if(el&&el.nodeType===1&&(el.hasAttribute('data-pill')||el.hasAttribute('data-table-scroll')))this.cueScroll(el);};
+    addEventListener('scroll',this.onCueScroll,{passive:true,capture:true});
     /* ---- what the pointer does now ----
        No painted light. Two attempts at drawing a highlight — a blob on the face,
        then a rim arc — both read as a gradient sitting on top of the surface, which
@@ -2504,7 +2757,7 @@ class Component extends DCLogic {
       else if(e.key==='/'&&!typing){e.preventDefault();this.openPalette();}
       else if(e.key==='?'&&!typing){e.preventDefault();if(this.keys)this.keys.showModal();}};
     window.addEventListener('keydown',this.onKey);
-    this.onResize=()=>{this.paintBackdrop();this.drawNet();};
+    this.onResize=()=>{this.paintBackdrop();this.drawNet();this.cueScrollAll();};
     window.addEventListener('resize',this.onResize);
     this.tipInit();
     vscrollBind();
@@ -2540,6 +2793,7 @@ class Component extends DCLogic {
     /* pointerover/out fire on element boundaries only, so the cost of having this at all
        is nothing until the pointer is actually over a figure */
     this.onTipOver=e=>{
+      if(e.pointerType==='touch')return;
       const t=e.target&&e.target.closest?e.target.closest('[data-tip]'):null;
       if(!t){if(this.tipFor)this.tipHide();return;}
       const txt=t.getAttribute('data-tip');
@@ -2551,18 +2805,49 @@ class Component extends DCLogic {
       if(this.tipOn)this.tipShow(txt);
       else this._tipT=setTimeout(()=>this.tipShow(txt),60);};
     this.onTipOut=e=>{
+      if(e.pointerType==='touch')return;
       const to=e.relatedTarget;
       if(to&&to.closest&&to.closest('[data-tip]'))return;
       this.tipHide();};
     root.addEventListener('pointerover',this.onTipOver);
     root.addEventListener('pointerout',this.onTipOut);
+    /* ---- touch ----
+       There is no hover on a phone, so the over/out pair above is ignored for touch
+       pointers (a tap used to fire both within a frame and leave an empty lens parked
+       off screen). A tap on a figure opens its reading; a tap on the same figure, on
+       anything else, or Escape closes it. Buttons keep their own tap (the "i"s pin an
+       inline explanation or open the column note) and are not doubled with a lens. */
+    this.onTipDown=e=>{this._tipTouch=e.pointerType==='touch';};
+    this.onTipTap=e=>{
+      if(!this._tipTouch)return;
+      const t=e.target&&e.target.closest?e.target.closest('[data-tip]'):null;
+      if(!t||t.matches('button')){if(this.tipOn)this.tipHide();return;}
+      if(this.tipOn&&this.tipFor===t){this.tipHide();return;}
+      const txt=t.getAttribute('data-tip');
+      if(!txt){this.tipHide();return;}
+      this.tipFor=t;this.pt=null;
+      this.tipShow(txt);};
+    this.onTipKey=e=>{if(e.key==='Escape'&&this.tipOn)this.tipHide();};
+    /* keyboard: a figure that takes focus shows its reading while it has it */
+    this.onTipFocus=e=>{
+      const t=e.target&&e.target.closest?e.target.closest('[data-tip]'):null;
+      if(!t||!t.matches(':focus-visible'))return;
+      const txt=t.getAttribute('data-tip');
+      if(!txt)return;
+      this.tipFor=t;this.pt=null;this.tipShow(txt);};
+    this.onTipBlur=e=>{if(this.tipOn&&e.target===this.tipFor)this.tipHide();};
+    root.addEventListener('pointerdown',this.onTipDown,true);
+    root.addEventListener('click',this.onTipTap);
+    root.addEventListener('focusin',this.onTipFocus);
+    root.addEventListener('focusout',this.onTipBlur);
+    window.addEventListener('keydown',this.onTipKey);
     /* Anything can scroll under a shown lens — the sheet has its own scroller, and the
        pointer need not move for the figure to travel out from under it. Capture, because
        the scroll that matters is usually a descendant’s, not the window’s. */
     this.onTipScroll=()=>{if(this.tipOn)this.tipPlace();};
     addEventListener('scroll',this.onTipScroll,{passive:true,capture:true});}
   netNote(){return 'Every debater with '+this.state.netMin+'+ career rounds who appears in the round history, laid out in three dimensions by who they actually played: a spring/repulsion model over a grid-bucketed neighbour list, relaxed until no two spheres intersect. Volume is rounds debated. The graph is the real fixture record out of D.history \u2014 '
-          +window.H.netIds.length.toLocaleString()+' people and every pair of them that has met, with the ballot record on each edge.';}
+          +(window.H?window.H.netIds.length.toLocaleString():'0')+' people and every pair of them that has met, with the ballot record on each edge.';}
   pageTipText(tab,noteText){
     if(tab==='h2h')return noteText;
     if(tab==='network')return this.netNote()
@@ -2600,8 +2885,7 @@ class Component extends DCLogic {
   tipLens(){
     const el=this.tipEl;
     if(!el)return;
-    if(this.lensOk===undefined)
-      this.lensOk=!navigator.userAgent.includes('Firefox')&&CSS.supports('backdrop-filter','url(#lens3) blur(1px)');
+    if(this.lensOk===undefined)this.lensOk=LENS_OK;
     /* Displacement is not transparency, so the token overrides do not reach it: under
        reduced transparency or more contrast the blur goes to zero and the tint goes
        opaque, and a lens that still bent its backdrop would be bending nothing while
@@ -2671,11 +2955,18 @@ class Component extends DCLogic {
     window.removeEventListener('pointercancel',this.onScrubUp);
     window.removeEventListener('pointerdown',this.onDown);
     window.removeEventListener('keydown',this.onKey);
+    window.removeEventListener('keydown',this.onTrapKey,true);
+    removeEventListener('scroll',this.onCueScroll,{capture:true});
     window.removeEventListener('resize',this.onResize);
     clearTimeout(this._tipT);clearTimeout(this._tipP);
     removeEventListener('scroll',this.onTipScroll,{capture:true});
+    window.removeEventListener('keydown',this.onTipKey);
     if(this.root){this.root.removeEventListener('pointerover',this.onTipOver);
-      this.root.removeEventListener('pointerout',this.onTipOut);}}
+      this.root.removeEventListener('pointerout',this.onTipOut);
+      this.root.removeEventListener('pointerdown',this.onTipDown,true);
+      this.root.removeEventListener('click',this.onTipTap);
+      this.root.removeEventListener('focusin',this.onTipFocus);
+      this.root.removeEventListener('focusout',this.onTipBlur);}}
   componentDidUpdate(pp,ps){
     /* The runtime calls this with no arguments, so `ps` is undefined and every
        comparison below used to read against {} — which is to say every one of them was
@@ -2708,12 +2999,28 @@ class Component extends DCLogic {
        the transition is skipped or reduced motion is on */
     if(this.pillEl&&!st.paletteOpen&&this.pillEl.style.viewTransitionName!=='nav-surface')
       this.pillEl.style.viewTransitionName='nav-surface';
+    /* ...and yields it again on every render while the palette is up. The pill's
+       inline style is rewritten by the render that mounts the palette, which wiped the
+       'none' openPalette had set, and the ref callback then handed the name straight
+       back: two owners at capture time, and the open transition rejected with
+       "duplicate view-transition-name" on every palette navigation. */
+    if(this.pillEl&&st.paletteOpen&&this.pillEl.style.viewTransitionName!=='none')
+      this.pillEl.style.viewTransitionName='none';
     if(st.tab!==prev.tab)requestAnimationFrame(()=>{this.measureRows();this.reWindow(true);});
     else if(st.start!==prev.start||st.end!==prev.end||this.rowsKey!==this.lastRowsKey){
       this.lastRowsKey=this.rowsKey;
       requestAnimationFrame(()=>this.measureRows());}
     this.applyProps();this.applyLens();
+    this.routeSync(prev);
+    if(st.tab!==prev.tab||st.ready!==prev.ready)requestAnimationFrame(()=>this.cueScrollAll());
     this._prev={...st};}
+  cueScroll(el){
+    const over=el.scrollWidth-el.clientWidth;
+    const at=over<=2?'none':el.scrollLeft<=2?'start':el.scrollLeft>=over-2?'end':'mid';
+    if(el.getAttribute('data-scroll')!==at)el.setAttribute('data-scroll',at);}
+  cueScrollAll(){
+    if(this.pillEl)this.cueScroll(this.pillEl);
+    if(this.root)for(const el of this.root.querySelectorAll('[data-table-scroll]'))this.cueScroll(el);}
 
   /* ---------- windowed rows, on measured offsets ----------
      Rows are NOT uniform: a long name or school wraps, so heights run 63–89px on
@@ -3040,6 +3347,10 @@ class Component extends DCLogic {
     const el=this.palSurf;
     if(!el||!el.isConnected||!this.palMapEl)return;
     if(matchMedia('(prefers-reduced-transparency:reduce)').matches)return;
+    /* the same gate the pill and the lens tooltip use: this one had none, so Firefox
+       and Safari were handed an SVG filter reference they do not render */
+    if(this.lensOk===undefined)this.lensOk=LENS_OK;
+    if(!this.lensOk||(this.props.glass||'refracted')!=='refracted')return;
     const r=el.getBoundingClientRect();
     const w=Math.round(r.width),h=Math.round(r.height);
     if(!w||!h)return;
@@ -3193,7 +3504,7 @@ class Component extends DCLogic {
     const side=k=>{const q=st['cirQ'+k]||'';
       const list=q.trim()?this.find(q,40).filter(h=>h[1]==='Debater').slice(0,6):[];
       return list.map(h=>{const d=h[2];
-        return {label:short(d.name),meta:d.school+' \u00b7 '+int0(d.elo)+' \u00b7 '+d.rounds+'r',
+        return {label:short(d.name),meta:schoolOf(d)+' \u00b7 '+int0(d.elo)+' \u00b7 '+d.rounds+'r',
           pick:()=>this.setState({['cir'+k]:d.person_id,['cirQ'+k]:''})};});};
 
     const bOpen=!!st.cirBridges;
@@ -3461,10 +3772,12 @@ class Component extends DCLogic {
     if(this.pillEl)this.pillEl.style.top=(this.props.pillFloat??14)+'px';
     this.lensSig=null;}
   applyLens(){
-    if(this.lensOk===undefined)
-      this.lensOk=!navigator.userAgent.includes('Firefox')&&CSS.supports('backdrop-filter','url(#lens3) blur(1px)');
+    if(this.lensOk===undefined)this.lensOk=LENS_OK;
     const mode=this.props.glass||'refracted';
     const ok=mode==='refracted'&&this.lensOk;
+    /* the stylesheet densifies the tint wherever the lens is off, so a pill over a
+       table stays a pill rather than a tinted window onto the rows behind it */
+    if(this.root&&this.root.getAttribute('data-lens')!==(ok?'on':'off'))this.root.setAttribute('data-lens',ok?'on':'off');
     const el=this.pillEl;if(!el)return;
     if(!ok){
       /* the cached signature has to go with it: it is keyed on the pill's size, so
@@ -4019,7 +4332,12 @@ class Component extends DCLogic {
        an untitled one left 55px of empty glass under the name, and the other way round
        clipped the award row off the bottom of a header still sized for the last one. */
     this._foldDirty=true;
-    this.setState({panel:{kind,obj},panelPhase:'in',tipsOpen:null});}
+    /* sheet over sheet: remember the one being covered, unless this IS the step back */
+    const cur=this.state.panel;
+    if(cur&&this.state.panelPhase!=='out'&&!this._noPush&&!(cur.kind===kind&&cur.obj===obj))
+      (this._pstack=this._pstack||[]).push(cur);
+    this._noPush=false;
+    this.setState({panel:{kind,obj},panelPhase:'in',tipsOpen:null,copied:''});}
   resetFold(){
     this._fold=null;
     const h=this.atgmHead;
@@ -4041,6 +4359,8 @@ class Component extends DCLogic {
        reopen, and it has a stale unmount timer to cancel. */
     const cur=this.state.panel;
     this.lastRow=el;
+    /* a season row is a view over the career row; the sheet is about the career */
+    if(obj&&obj._base)obj=obj._base;
     if(cur&&cur.kind===kind&&cur.obj===obj&&this.state.panelPhase!=='out')return;
     /* No view transition. A drawer does not morph out of a 60px table row — it comes
        in from the edge, which the CSS slide already does, and adding a capture on top
@@ -4052,6 +4372,7 @@ class Component extends DCLogic {
      Opening morphs; closing is a plain sheet dismissal on the same curve. */
   closePanel=()=>{
     if(!this.state.panel)return;
+    this._pstack=[];
     if(this.state.panelPhase!=='out')this.setState({panelPhase:'out'});
     clearTimeout(this._pn);
     this._pn=setTimeout(()=>{
@@ -4084,24 +4405,30 @@ class Component extends DCLogic {
       tournaments:['name','state'],judges:['name']}[this.state.tab]||['name'];}
   fmt(row,key){
     const v=row[key];
-    if(key==='rank')
-      return {v:'#'+int0(v),
-        sub:row.band_top==null?this.pctLabel(v)
-          :row.band_top===row.band_foot?'#'+int0(row.band_top)
-          :'#'+int0(row.band_top)+'\u2013'+int0(row.band_foot)};
+    if(key==='rank'){
+      if(v==null)return {v:'\u2014',sub:isProvisional(row)?'provisional':'unranked'};
+      return {v:(row.tie?'T-':'#')+int0(v),
+        sub:row._season!=null?'of '+int0(this.seasonRows(row._season).ranked)
+          :row.band_top==null?this.pctLabel(v)
+          :row.band_top===row.band_foot?'now #'+int0(row.band_top)
+          :'now #'+int0(row.band_top)+'\u2013'+int0(row.band_foot)};}
+    if(key==='school'&&(v==null||v===''||v==='null'))return {v:'\u2014'};
+    if(key==='name'&&this.state.tab==='tournaments'&&(row.no_roster||row.partial))
+      return {v:short(String(v||'')),sub:row.no_roster?'results only \u00b7 entrants not identified':'partial results at source'};
     if(key==='band_top'||key==='band_foot')return {v:v==null?'':'#'+int0(v)};
     if(key==='name'&&this.state.tab==='debaters')
       return {v:short(row.name),badge:titleIcon(row.title),mile:mileIcon(row.milestone)};
     if(key==='elo'){
       const se=row.elo_se!=null?row.elo_se:row.glicko2_rd;
       return {v:int0(v),pm:'\u00b1'+Math.round(se),
-        sub:row.rounds+' rounds \u00b7 last '+seasonLabel(row.last_season)};}
+        sub:row._season!=null?row.rounds+' rounds this season':row.rounds+' rounds \u00b7 last '+seasonLabel(row.last_season)};}
     if(key==='elo_rel'){
       const t=Math.max(0,Math.min(1,(v-.3)/.35));
       return {v:v==null?'':v.toFixed(2),bar:(t*100).toFixed(0)+'%'};}
     if(key==='last_season'||key==='first_season')return {v:seasonLabel(v)};
     if(key==='season')return {v:seasonLabel(v)};
-    if(key==='synergy'||key==='form'||key==='z_adj_mean'||key==='generosity')return {v:signed(v)};
+    if(key==='synergy'||key==='form')return {v:signed(v,1)};
+    if(key==='z_adj_mean'||key==='generosity')return {v:signed(v)};
     if(key in PCT)return {v:v==null?'':(v<=1.001&&PCT[key]===1?(v*100).toFixed(1):dec1(v))};
     if(key==='name'||key==='team'||key==='school'||key==='best_name')return {v:short(String(v||''))};
     if(key==='date')return {v:String(v||'').slice(0,10)};
@@ -4177,7 +4504,7 @@ class Component extends DCLogic {
     const ix=this._srIx,rows=this._srBy.get(pid)||[];
     return rows.slice().sort((a,b)=>b[ix.season]-a[ix.season]).map(r=>({
       season:seasonLabel(r[ix.season]),
-      detail:'#'+int0(r[ix.rank])+' \u00b7 '+r[ix.rounds]+'r \u00b7 '+dec1(r[ix.win_pct])+'%',
+      detail:(r[ix.provisional]?'prov.':'#'+int0(r[ix.rank]))+' \u00b7 '+r[ix.rounds]+'r \u00b7 '+dec1(r[ix.win_pct])+'%',
       elo:int0(r[ix.elo]),
       change:r[ix.change]==null?'':(r[ix.change]>0?'+':'')+Math.round(r[ix.change]),
       changeColour:r[ix.change]>0?'var(--good)':r[ix.change]<0?'var(--bad)':'var(--muted)'}));}
@@ -4194,7 +4521,7 @@ class Component extends DCLogic {
     return list.slice().sort((a,b)=>b.pair_elo-a.pair_elo).map(t=>{
       const other=by.get(t.person_a===pid?t.person_b:t.person_a);
       return {who:other?short(other.name):short(t.team),
-        sub:t.seasons+' \u00b7 synergy '+signed(t.synergy),
+        sub:t.seasons+' \u00b7 synergy '+signed(t.synergy,1),
         elo:int0(t.pair_elo),
         rec:dec1(t.wins)+'\u2013'+dec1(t.rounds-t.wins),
         open:()=>this.showPanel('team',t)};});}
@@ -4255,6 +4582,12 @@ class Component extends DCLogic {
     const band=o.band||0;
     lo-=band;hi+=band;
     if(hi===lo)hi=lo+1;
+    /* A rating axis never spans less than 100 points. Fitted to its own range, a
+       tournament whose field moved seven points drew a line that climbed the whole
+       plot, which is a picture of a cliff over a step. Only rating-shaped series are
+       floored: a share or a percentage passes its own scale in. */
+    const minSpan=o.minSpan!=null?o.minSpan:((o.fmt||int0)===int0?100:0);
+    if(hi-lo<minSpan){const mid=(hi+lo)/2;lo=mid-minSpan/2;hi=mid+minSpan/2;}
     /* 3–97 rather than 0–100: the axis rules sit on the edges of the plot box, and a
        peak marker drawn exactly on the top edge would hang half of itself outside it */
     const X=i=>(i/(series.length-1)*300),Y=v=>(97-(v-lo)/(hi-lo)*94);
@@ -4397,7 +4730,7 @@ class Component extends DCLogic {
           caption:'dot size is how many times they met \u2014 the dashed line is an even split'});
         const top=rows.slice().sort((a,b2)=>b2.m.n-a.m.n||b2.d.elo-a.d.elo).slice(0,10);
         out.push({title:'Most-played opponents',isRows:true,
-          rows:top.map(x=>({label:short(x.d.name),sub:x.d.school+' \u00b7 '+int0(x.d.elo),
+          rows:top.map(x=>({label:short(x.d.name),sub:schoolOf(x.d)+' \u00b7 '+int0(x.d.elo),
             value:dec1(x.m.w)+'\u2013'+dec1(x.m.n-x.m.w),
             win:(x.m.n?x.m.w/x.m.n*100:0).toFixed(1)+'%',
             loss:(x.m.n?(1-x.m.w/x.m.n)*100:0).toFixed(1)+'%',
@@ -4522,7 +4855,7 @@ class Component extends DCLogic {
         rows:list.map(t=>{
           const other=by.get(t.person_a===m.person_id?t.person_b:t.person_a);
           return {label:other?short(other.name):short(t.team),
-            sub:t.seasons+' \u00b7 '+t.rounds+' rounds \u00b7 synergy '+signed(t.synergy),
+            sub:t.seasons+' \u00b7 '+t.rounds+' rounds \u00b7 synergy '+signed(t.synergy,1),
             value:int0(t.pair_elo),bar:true,
             win:(t.rounds?t.wins/t.rounds*100:0).toFixed(1)+'%',
             loss:(t.rounds?(1-t.wins/t.rounds)*100:0).toFixed(1)+'%',
@@ -4544,6 +4877,14 @@ class Component extends DCLogic {
     return out.filter(Boolean);}
   schoolBlocks(o){
     const out=[];
+    /* who is on the team now: the most recent season with rounds, everyone active in it */
+    const ro=this.rosterFor(o.school);
+    if(ro.rows.length)out.push({title:'Roster, '+seasonLabel(ro.season),isRows:true,
+      rows:ro.rows.slice(0,16).map(d=>({label:short(d.name),
+        sub:(d.rank!=null?'#'+int0(d.rank)+' \u00b7 ':isProvisional(d)?'provisional \u00b7 ':'')+d.rounds+' rounds \u00b7 '+(d.title||'untitled'),
+        value:int0(d.elo),
+        open:()=>this.showPanel('debater',d)})),
+      caption:int0(ro.rows.length)+' debaters with rounds in '+seasonLabel(ro.season)+', the latest season this programme competed in \u00b7 by current Elo'});
     const roster=this.tbl('debaters').filter(d=>d.school===o.school&&d.elo!=null)
       .slice().sort((a,b)=>b.elo-a.elo);
     /* 7 \u2014 a school panel with no people in it was the biggest omission */
@@ -4612,10 +4953,6 @@ class Component extends DCLogic {
           open:()=>{if(s)this.showPanel('school',s);}};}),
       caption:'most-played opponents, every round on record \u00b7 green is ballots to '+o.school
         +' \u00b7 the figure on the right is their top-five mean'});
-    out.push(this.wireBlock('Head to head by season',
-      'The rivalry aggregate is all-time only, so a season-by-season split of these records '
-      +'cannot be drawn \u2014 nor can home and away, which parli does not really have. Per-season '
-      +'school pair totals would fill this.'));
     return out.filter(Boolean);}
   tournBlocks(o){
     const out=[],T=this.tbl('tournaments');
@@ -4671,11 +5008,7 @@ class Component extends DCLogic {
         value:int0(t.field_elo),
         open:()=>this.showPanel('tourn',t)})),
       caption:'same season, same state, by attendance \u00b7 the figure is field strength'});
-    out.push(this.wireBlock('Entries and results',
-      'Who actually competed here, and how the bracket ran, cannot be reconstructed: the round '
-      +'log ships the last eight rounds for 3,470 of 12,388 debaters, so any entry list would be '
-      +'a biased sample of recent rounds dressed up as a roster. A per-tournament entry and '
-      +'result table would fill this \u2014 it is the single biggest gap in the bundle.'));
+    out.unshift(this.resultsBlock(o));
     return out.filter(Boolean);}
   /* An award is a RANK, and a rank belongs on the sheet the way it belongs on a
      uniform: an edge and a wash in the tier's own colour. Not a recolouring of the
@@ -4687,9 +5020,13 @@ class Component extends DCLogic {
   panelData(){
     const d=this.panelBody();
     if(!d)return null;
-    if(d.awardOn!==undefined)return d;
+    const stack=this._pstack||[],prev=stack[stack.length-1];
+    const prevName=prev?(prev.kind==='school'?prev.obj.school:short(prev.obj.name||prev.obj.team||'')):'';
+    const extra={backOn:!!prev,backLabel:prev?'\u2039 '+prevName:'',back:this.panelBack,
+      copyLink:this.copyLink,copied:this.state.copied||'',copyLabel:this.state.copied||'copy link'};
+    if(d.awardOn!==undefined)return Object.assign(d,extra);
     return {...d,awardOn:false,awardCol:'var(--line)',awardWash:'none',awardEdge:'transparent',
-      awardLabel:'',mileOn:false,mileLabel:'',plate:'',subOn:false,subIcon:'',awardSub:''};}
+      awardLabel:'',mileOn:false,mileLabel:'',plate:'',subOn:false,subIcon:'',awardSub:'',...extra};}
   panelBody(){
     const p=this.state.panel;
     if(!p)return null;
@@ -4748,7 +5085,7 @@ class Component extends DCLogic {
         awardOn:!!(tier||o.milestone),awardCol:col,
         plate:tier?titleIcon(tier,26,true):mileIcon(o.milestone,24,true),
         subOn:!!(tier&&o.milestone),subIcon:tier?mileIcon(o.milestone,13):'',
-        awardSub:o.milestone?((ML[o.milestone]||o.milestone)+' played'):'',
+        awardSub:o.milestone?((ML[o.milestone]||o.milestone)+' milestone'):'',
         crystalOn:crystal,shineOn:!!tier,engraveOn:!!tier,engrave:tier?engraved(tier):'',
         awardWash:crystal
           ?'radial-gradient(120% 150% at 3% -34%, color-mix(in oklab, var(--crystal) 30%, transparent), transparent 64%),'
@@ -4757,13 +5094,17 @@ class Component extends DCLogic {
           :tier?'radial-gradient(130% 160% at 6% -40%, color-mix(in oklab, '+col+' '+lift+'%, transparent), transparent 72%)':'none',
         awardEdge:crystal?'color-mix(in oklab, var(--crystal-lit) 88%, transparent)'
           :tier?'color-mix(in oklab, '+col+' 72%, transparent)':'transparent',
-        awardLabel:tier?(TL[tier]||tier):(o.milestone?((ML[o.milestone]||o.milestone)+' played'):''),
-        mileOn:!!o.milestone,mileLabel:o.milestone?((ML[o.milestone]||o.milestone)+' played'):'',
-        sub:o.school+' \u00b7 '+(o.region||'no region')+' \u00b7 '+(o.divisions?String(o.divisions).split(',').join(', '):'no division on file')+' \u00b7 '+seasonLabel(o.first_season)+' to '+seasonLabel(o.last_season),
-        headLabel:'Elo',head:int0(o.elo),pm:'\u00b1'+Math.round(se),
-        rankLine:'#'+int0(o.rank)+' of '+(this._ranked||window.B.counts.ranked).toLocaleString()
-          +(o.band_top==null?'':o.band_top===o.band_foot?'':' \u00b7 could be #'+int0(o.band_top)+'\u2013'+int0(o.band_foot))
-          +' \u00b7 '+this.pctLabel(o.rank)+' \u00b7 floor '+int0(o.elo_lcb),
+        awardLabel:tier?(TL[tier]||tier):(o.milestone?((ML[o.milestone]||o.milestone)+' milestone'):''),
+        mileOn:!!o.milestone,mileLabel:o.milestone?((ML[o.milestone]||o.milestone)+' milestone'):'',
+        sub:schoolOf(o)+' \u00b7 '+(o.region||'no region')+' \u00b7 '+(o.divisions?String(o.divisions).split(',').join(', '):'no division on file')+' \u00b7 '+seasonLabel(o.first_season)+' to '+seasonLabel(o.last_season),
+        headLabel:'Elo, current',head:int0(o.elo),pm:'\u00b1'+Math.round(se),
+        rankLine:(o.rank==null
+            ?(isProvisional(o)?'not ranked yet \u00b7 provisional until '+ALLTIME_RANK_MIN+' rounds ('+o.rounds+' so far)'
+              :'not ranked \u00b7 peak never left the 1500 floor')
+            :(o.tie?'tied #':'#')+int0(o.rank)+' of '+(this._rankedN||this._ranked||window.B.counts.ranked).toLocaleString()
+              +' on peak '+int0(o.peak_elo)+' \u00b7 '+this.pctLabel(o.rank))
+          +(o.band_top==null||o.band_top===o.band_foot?'':' \u00b7 current form would place #'+int0(o.band_top)+'\u2013'+int0(o.band_foot))
+          +' \u00b7 floor '+int0(o.elo_lcb),
         rec:o.rounds+' rounds \u00b7 '+dec1(o.wins)+'\u2013'+dec1(o.rounds-o.wins)+' ballots \u00b7 last '+seasonLabel(o.last_season),
         spark,sparkLabel,sparkY,sparkX,hasRounds:rounds.length>0,rounds,
         blocks:this.tipBlocks(this.debaterBlocks(o,traj)),
@@ -4780,7 +5121,7 @@ class Component extends DCLogic {
           {label:'Elims',value:dec1(o.elim_w)+'\u2013'+dec1(o.elim_l),sub:o.best_break?'best: '+o.best_break:'no break'},
           {label:'Opp faced',value:int0(o.sos),sub:'mean opponent rating'},
           {label:'Perf',value:int0(o.perf),sub:'rating implied by results'},
-          {label:'Form',value:signed(o.form),sub:'recent minus career'},
+          {label:'Form',value:signed(o.form,1),sub:'recent minus career'},
           {label:'Glicko-2',value:int0(o.glicko2),sub:'\u00b1'+Math.round(o.glicko2_rd)},
           {label:'Speaks',value:o.avg==null?'\u2014':o.avg.toFixed(2),sub:o.z_adj_mean==null?'':'z '+signed(o.z_adj_mean)},
           {label:'Ballots',value:int0(o.ballots),sub:'speaker scores'},
@@ -4824,20 +5165,20 @@ class Component extends DCLogic {
     if(p.kind==='team'){
       const by=this.byId(),a=by.get(o.person_a),b=by.get(o.person_b);
       return {name:short(o.team),badge:'',mile:'',
-        sub:o.school+' \u00b7 '+o.seasons+' \u00b7 '+o.rounds+' rounds together',
+        sub:schoolOf(o)+' \u00b7 '+o.seasons+' \u00b7 '+o.rounds+' rounds together',
         headLabel:'Pair Elo',head:int0(o.pair_elo),pm:'',
-        rankLine:'members\u2019 blend '+int0(o.team_elo)+' \u00b7 synergy '+signed(o.synergy),
+        rankLine:'members\u2019 blend '+int0(o.team_elo)+' \u00b7 synergy '+signed(o.synergy,1),
         rec:dec1(o.wins)+'\u2013'+dec1(o.rounds-o.wins)+' ballots \u00b7 '+dec1(o.win_pct)+'%',
         spark:'',sparkLabel:'',sparkY:[],sparkX:[],hasRounds:false,rounds:[],
         link:'',hasSeasons:false,seasons:[],
         hasTeams:!!(a||b),teamsLabel:'The two members',
         teams:[a,b].filter(Boolean).map(d=>({who:short(d.name),
-          sub:d.school+' \u00b7 '+d.rounds+' rounds \u00b7 '+(d.title||'untitled'),
+          sub:schoolOf(d)+' \u00b7 '+d.rounds+' rounds \u00b7 '+(d.title||'untitled'),
           elo:int0(d.elo),rec:'#'+int0(d.rank),
           open:()=>this.showPanel('debater',d)})),
         teamsFoot:'open either member for their own record',
         stats:[{label:'Pair peak',value:int0(o.pair_peak),sub:'rating points'},
-          {label:'Synergy',value:signed(o.synergy),sub:'pair minus members'},
+          {label:'Synergy',value:signed(o.synergy,1),sub:'pair minus members'},
           {label:'Rounds',value:int0(o.rounds),sub:'as a pair'},
           {label:'Win %',value:dec1(o.win_pct),sub:'ballot share'},
           {label:a?short(a.name):'Member A',value:a?int0(a.elo):'\u2014',sub:a?a.rounds+' rounds':''},
@@ -4871,10 +5212,12 @@ class Component extends DCLogic {
           {label:'Events',value:int0(o.events),sub:'parliamentary'}],
         note:EXTRA_NOTES.dissent};}
     return {name:short(o.name),badge:'',mile:'',
-      sub:String(o.date||'').slice(0,10)+' \u00b7 '+(o.state||'\u2014')+' \u00b7 '+seasonLabel(o.season),
-      headLabel:'Field Elo',head:int0(o.field_elo),pm:'',
-      rankLine:'top sixteen averaged '+int0(o.field_top),
-      rec:int0(o.debaters)+' debaters \u00b7 '+int0(o.matches)+' debates \u00b7 '+o.events+' events',
+      sub:String(o.date||'').slice(0,10)+' \u00b7 '+(o.state||'\u2014')+' \u00b7 '+seasonLabel(o.season)
+        +(o.no_roster?' \u00b7 results only: entrants could not be identified':o.partial?' \u00b7 results mostly unpublished at source':''),
+      headLabel:'Field Elo',head:o.no_roster?'\u2014':int0(o.field_elo),pm:'',
+      rankLine:o.no_roster?'nobody is rated from this tournament: Tabroom published its results without the entrants'
+        :'top sixteen averaged '+int0(o.field_top),
+      rec:(o.no_roster?'entrants not identified':int0(o.debaters)+' debaters')+' \u00b7 '+int0(o.matches)+' debates \u00b7 '+o.events+' events',
       spark:'',sparkLabel:'',sparkY:[],sparkX:[],hasRounds:false,rounds:[],
       link:'https://www.tabroom.com/index/tourn/index.mhtml?tourn_id='+o.tourn_id,
       linkLabel:'Open '+short(o.name)+' on Tabroom',
@@ -4924,7 +5267,7 @@ class Component extends DCLogic {
     if(this._rk===q&&this._rv)return this._rv;
     this._rk=q;
     const out=[];
-    for(const t of TABS)if(!q||t[1].toLowerCase().indexOf(q)>=0)
+    for(const t of liveTabs())if(!q||t[1].toLowerCase().indexOf(q)>=0)
       out.push({kind:'Section',label:t[1],sub:(PAGES[t[0]]||{}).eyebrow||'section',
         chip:'',badge:'',mile:'',spark:'',stats:[],go:t[0]});
     /* 56×16 — enough to read a rise from a fall and nothing more. Sampled, because a
@@ -4951,7 +5294,7 @@ class Component extends DCLogic {
       if(kind==='Debater'){
         const se=o.elo_se!=null?o.elo_se:o.glicko2_rd,sp=spark(o.person_id);
         out.push({kind:'Debater',label:short(o.name),
-          sub:o.school+(o.last_season?' \u00b7 last '+seasonLabel(o.last_season):''),
+          sub:schoolOf(o)+(o.last_season?' \u00b7 last '+seasonLabel(o.last_season):''),
           chip:o.rank!=null?'#'+int0(o.rank):'',
           badge:titleIcon(o.title,15),mile:mileIcon(o.milestone,12),
           spark:sp?sp.pts:'',sparkCol:sp?sp.col:'var(--muted)',
@@ -5005,6 +5348,7 @@ class Component extends DCLogic {
     const prev=this.palSel;
     if(prev!=null&&prev!==i&&rows[prev])rows[prev].setAttribute('aria-selected','false');
     el.setAttribute('aria-selected','true');
+    if(this.pin&&el.id)this.pin.setAttribute('aria-activedescendant',el.id);
     /* ---- why the highlight moves instead of being painted ----
        Giving the selected row its own background was still slow after the JS was
        free, because the cost was never JS. The palette is a 680×528 surface behind
@@ -5034,6 +5378,172 @@ class Component extends DCLogic {
     this.closePalette();
     if(go)setTimeout(()=>this.go(go),200);
     else if(row)setTimeout(()=>this.showPanel(row[0],row[1]),230);}
+
+  /* ==== app logic additions (2026-09 review): routing, panel history, results ==== */
+  /* The hash is read once the data is up and again on every back/forward. Writing
+     it happens in routeSync, from componentDidUpdate, so every path that changes
+     the section or the sheet is covered without each of them knowing about URLs. */
+  routeBoot(){
+    if(this._routeBooted)return;
+    this._routeBooted=true;
+    this._onRoute=()=>{if(location.hash!==this._routeHash)this.routeApply(false);};
+    window.addEventListener('popstate',this._onRoute);
+    window.addEventListener('hashchange',this._onRoute);
+    this.routeApply(true);}
+  routeFind(kind,id){
+    const s=String(id);
+    if(kind==='debater')return this.byId().get(+s)||null;
+    if(kind==='school')return this.tbl('schools').find(x=>x.school===s)||null;
+    if(kind==='tourn')return this.tbl('tournaments').find(x=>String(x.tourn_id)===s)||null;
+    if(kind==='judge')return this.tbl('judges').find(x=>String(x.judge_id)===s)||null;
+    if(kind==='team'){const [a,b]=s.split('-').map(Number);
+      return this.tbl('teams').find(x=>(x.person_a===a&&x.person_b===b)||(x.person_a===b&&x.person_b===a))||null;}
+    return null;}
+  routeApply(cold){
+    const r=parseRoute(location.hash);
+    this._routeHash=location.hash;
+    this._routing=true;
+    try{
+      const next={};
+      const q=(r&&r.query)||{};
+      next.season=q.season&&window.B.seasons.indexOf(+q.season)>=0?String(+q.season):'all';
+      /* a back or forward has moved the history under us, so the count of sheet
+         entries pushed since the section is no longer known */
+      this._pushDepth=0;
+      if(r&&r.kind){
+        const obj=this.routeFind(r.kind,r.id);
+        if(obj){
+          if(cold)next.tab={debater:'debaters',school:'schools',tourn:'tournaments',judge:'judges',team:'teams'}[r.kind]||'debaters';
+          this.sortedKey=null;
+          this.setState(next,()=>{this._pstack=[];this._noPush=true;this.showPanel(r.kind,obj);});
+          return;}
+        next.tab=HOME_TAB;}
+      else{
+        const tab=r?r.tab:'';
+        next.tab=tab&&PAGES[tab]&&isLiveTab(tab)?tab:HOME_TAB;
+        if(next.tab==='h2h'){
+          const ids=k=>String(q[k]||'').split(',').map(Number).filter(Boolean).slice(0,2)
+            .map(id=>this.byId().get(id)).filter(Boolean);
+          next.gov=ids('gov');next.opp=ids('opp');}}
+      if(next.tab!==this.state.tab)this.sortedKey=null;
+      const closing=!!this.state.panel;
+      next.pickerOpen=false;next.filtersOpen=false;next.note=null;next.start=0;
+      if(next.tab!==this.state.tab)next.filter='';
+      this.setState(next,()=>{if(closing)this.closePanel();if(next.tab!==this.state.tab)window.scrollTo(0,0);});}
+    finally{setTimeout(()=>{this._routing=false;},0);}}
+  routeSync(prev){
+    if(!this._routeBooted||this._routing||!window.history||!window.history.pushState)return;
+    const st=this.state;
+    const panel=st.panel&&st.panelPhase!=='out'?st.panel:null;
+    const hash=buildRoute(st.tab,panel,st.gov,st.opp,st.season);
+    if(hash===location.hash){this._routeHash=hash;return;}
+    const prevPanel=prev.panel&&prev.panelPhase!=='out'?prev.panel:null;
+    const opened=!!panel&&panel!==prevPanel;
+    const moved=st.tab!==prev.tab&&!panel;
+    /* Dismissing the sheet unwinds the entries it pushed, so the back button
+       afterwards goes where it would have gone before the sheet opened. */
+    if(prevPanel&&!panel&&st.tab===prev.tab&&this._pushDepth>0&&location.hash===this._routeHash){
+      const depth=this._pushDepth;
+      this._pushDepth=0;this._routeHash=hash;
+      try{history.go(-depth);return;}catch(err){}}
+    try{
+      if(opened||moved)history.pushState(null,'',hash);
+      else history.replaceState(null,'',hash);}
+    catch(err){location.replace(hash);}
+    this._pushDepth=opened?(this._pushDepth||0)+1:moved?0:(this._pushDepth||0);
+    this._routeHash=hash;}
+  /* Sheet on top of sheet keeps a trail, so a debater opened from a school panel can
+     be stepped back out of. Cleared when the sheet is dismissed. */
+  panelBack=()=>{
+    const stack=this._pstack||[];
+    const prev=stack.pop();
+    if(!prev)return this.closePanel();
+    this._pstack=stack;
+    this._noPush=true;
+    this.showPanel(prev.kind,prev.obj);};
+  copyLink=()=>{
+    const st=this.state;
+    const panel=st.panel&&st.panelPhase!=='out'?st.panel:null;
+    const url=location.origin+location.pathname+buildRoute(st.tab,panel,st.gov,st.opp,st.season);
+    const done=ok=>{this.setState({copied:ok?'link copied':'copy failed'});
+      clearTimeout(this._copyT);this._copyT=setTimeout(()=>this.setState({copied:''}),1800);};
+    if(navigator.clipboard&&navigator.clipboard.writeText)
+      navigator.clipboard.writeText(url).then(()=>done(true),()=>done(false));
+    else{try{const ta=document.createElement('textarea');ta.value=url;document.body.appendChild(ta);
+      ta.select();const ok=document.execCommand('copy');ta.remove();done(ok);}catch(err){done(false);}}};
+  /* Per-tournament results live in their own file and are fetched the first time a
+     tournament sheet opens. Nothing at boot: the file is as big as the history. */
+  ensureResults(){
+    if(window.RES)return 'ok';
+    if(this._resState==='loading'||this._resState==='fail')return this._resState;
+    this._resState='loading';
+    const s=document.createElement('script');
+    s.src='./data/bundle-results.js';s.async=true;
+    s.onload=()=>{this._resState=window.RES?'ok':'fail';this.setState(p=>({resTick:(p.resTick||0)+1}));};
+    s.onerror=()=>{this._resState='fail';s.remove();this.setState(p=>({resTick:(p.resTick||0)+1}));};
+    document.head.appendChild(s);
+    return 'loading';}
+  retryResults=()=>{this._resState=null;this.ensureResults();};
+  resultsBlock(o){
+    const state=this.ensureResults();
+    if(state==='loading')return {title:'Entries and results',isRows:true,rows:[],
+      caption:'loading results…'};
+    if(state==='fail')return {title:'Entries and results',isRows:true,
+      rows:[{label:'Results could not be loaded',sub:'tap to try again',value:'↻',open:this.retryResults}],
+      caption:'the results file did not arrive'};
+    const rows=(window.RES&&window.RES[String(o.tourn_id)])||[];
+    if(!rows.length)return {title:'Entries and results',isRows:true,rows:[],
+      caption:o.no_roster?'Tabroom published the results of this tournament without the entrants, so nobody can be named or rated from it.'
+        :'no entry list is on record for this tournament'};
+    const by=this.byId();
+    const openFor=ids=>{
+      const ds=(ids||[]).map(id=>by.get(id)).filter(Boolean);
+      if(ds.length===2){
+        this.teamsFor(ds[0].person_id);
+        const t=((this._tmBy&&this._tmBy.get(ds[0].person_id))||[])
+          .find(x=>x.person_a===ds[1].person_id||x.person_b===ds[1].person_id);
+        if(t)return ()=>this.showPanel('team',t);}
+      if(ds.length)return ()=>this.showPanel('debater',ds[0]);
+      return null;};
+    const out=rows.map(r=>{
+      const ids=r[2]||[],names=ids.map(id=>by.get(id)).filter(Boolean).map(d=>short(d.name));
+      const label=names.length?names.join(' & '):(r[0]||'—');
+      const w=r[3]==null?0:r[3],l=r[4]==null?0:r[4],n=w+l;
+      return {label,sub:(r[1]||'school unknown')+(r[5]?' · '+r[5]:''),
+        value:dec1(w)+'–'+dec1(l),bar:n>0,
+        win:(n?w/n*100:0).toFixed(1)+'%',loss:(n?l/n*100:0).toFixed(1)+'%',
+        title:label+' · '+dec1(w)+' won, '+dec1(l)+' lost'+(r[5]?' · reached '+r[5]:''),
+        open:openFor(ids)||(()=>{})};});
+    return {title:'Entries and results',isRows:true,rows:out,
+      caption:out.length+' entries · best finish first · ballots won and lost · open a row for the debater'};}
+  /* A season list ranks that season's active debaters, 1 to N, on the season table
+     the engine ships; the all-time rank never appears under a season heading. Each
+     row is a thin view over the career row, so opening it still opens the career. */
+  seasonRows(season){
+    this._sr=this._sr||{};
+    if(this._sr[season])return this._sr[season];
+    const s=window.B.season_ranks,ix={};s.fields.forEach((f,i)=>ix[f]=i);
+    const by=this.byId(),out=[];
+    for(const r of s.rows){
+      if(r[ix.season]!==season)continue;
+      const d=by.get(r[ix.person_id]);
+      if(!d)continue;
+      const v=Object.create(d);
+      v._base=d;v._season=season;
+      v.rank=r[ix.provisional]?null:r[ix.rank];v.provisional=r[ix.provisional];v.elo=r[ix.elo];
+      v.rounds=r[ix.rounds];v.win_pct=r[ix.win_pct];v.rank_stat=r[ix.rank_stat];
+      v.change=r[ix.change];v.tie=0;v.band_top=null;v.band_foot=null;
+      out.push(v);}
+    out.sort((a,b)=>(a.rank==null)-(b.rank==null)||(a.rank||0)-(b.rank||0));
+    for(let i=1;i<out.length;i++)if(out[i].rank!=null&&out[i].rank===out[i-1].rank){out[i].tie=1;out[i-1].tie=1;}
+    out.ranked=out.filter(r=>r.rank!=null).length;
+    return (this._sr[season]=out);}
+  rosterFor(school){
+    const all=this.tbl('debaters').filter(d=>d.school===school&&d.elo!=null);
+    if(!all.length)return {season:null,rows:[]};
+    const season=Math.max.apply(null,all.map(d=>d.last_season||0));
+    return {season,rows:all.filter(d=>d.last_season===season).sort((a,b)=>b.elo-a.elo)};}
+  /* ==== end of additions ==== */
 
   renderVals(){
     const st=this.state;
@@ -5069,7 +5579,7 @@ class Component extends DCLogic {
       pillRef:el=>{this.pillEl=el;},keysRef:el=>{this.keys=el;},countLine:'reading the bundle\u2026'};
     const tab=st.tab,spec=this.spec(),vis=this.visible();
     const isTable=!!SPECS[tab];
-    const DEF={debaters:'rank',teams:'pair_elo',schools:'top5_elo',tournaments:'matches',judges:'ballots'};
+    const DEF={debaters:'rank',teams:'pair_elo',schools:'top5_elo',tournaments:'date',judges:'ballots'};
     const sortKey=st.sort[tab]||DEF[tab]||spec[0][0];
     const desc=st.sort[tab+':d']==null?sortKey!=='rank':!!st.sort[tab+':d'];
     const RANGES={
@@ -5080,18 +5590,25 @@ class Component extends DCLogic {
       judges:[['ballots','Ballots'],['gov_rate','Gov rate'],['dissent','Dissent'],['tournaments','Tourns']]};
     const rangeSpec=RANGES[tab]||[];
     const fk=(k,e)=>tab+':'+k+':'+e;
+    const noteFor=k=>window.B.notes[k]||EXTRA_NOTES[k]||((GLOSSARY.find(g=>g[0]===k)||[])[2])||'Measured from the match record.';
     const active=rangeSpec.filter(r=>st.filters[fk(r[0],'min')]||st.filters[fk(r[0],'max')]);
 
+    /* provisional rows are hidden from the all-time list and shown under a season,
+       unless the reader has said otherwise */
+    const showProv=st.showProv!=null?st.showProv:st.season!=='all';
     /* sorted + filtered, memoised: the sort never runs twice for the same view */
     let rows=[];
     if(isTable){
-      const key=[tab,sortKey,desc,st.filter,st.season,active.map(r=>r[0]+st.filters[fk(r[0],'min')]+'/'+st.filters[fk(r[0],'max')]).join()].join('|');
+      const key=[tab,sortKey,desc,st.filter,st.season,showProv,active.map(r=>r[0]+st.filters[fk(r[0],'min')]+'/'+st.filters[fk(r[0],'max')]).join()].join('|');
       if(this.sortedKey===key)rows=this.sortedRows;
       else{
         rows=this.source();
+        if(tab==='debaters'&&st.season!=='all')rows=this.seasonRows(+st.season);
+        if(tab==='debaters'&&!showProv){const before=rows.length;rows=rows.filter(r=>!isProvisional(r));this._provHidden=before-rows.length;}
+        else this._provHidden=0;
         if(st.season!=='all'){
           const s=+st.season;
-          if(tab==='debaters'||tab==='judges')rows=rows.filter(r=>r.first_season<=s&&r.last_season>=s);
+          if(tab==='judges')rows=rows.filter(r=>r.first_season<=s&&r.last_season>=s);
           else if(tab==='tournaments')rows=rows.filter(r=>r.season===s);
           /* Partnerships and Schools were showing all-time figures under a season
              heading. Both are scopeable: a partnership row carries the seasons the
@@ -5106,8 +5623,14 @@ class Component extends DCLogic {
               for(const y of g)if(y[0]===s)return true;
               return false;});}}
         if(st.filter){
+          /* the palette's matcher, so a typo in the filter box finds the same person the
+             palette would; the plain substring scan stays as the floor */
           const q=st.filter.toLowerCase(),keys=this.searchKeys();
-          rows=rows.filter(r=>{for(const k of keys)if(String(r[k]||'').toLowerCase().indexOf(q)>=0)return true;return false;});}
+          const want={debaters:'Debater',schools:'School',tournaments:'Tournament',judges:'Judge'}[tab];
+          const fuzzy=new Set();
+          if(want&&window.NPDLSearch)for(const h of this.find(st.filter,400))if(h[1]===want)fuzzy.add(h[2]);
+          rows=rows.filter(r=>{if(fuzzy.has(r._base||r))return true;
+            for(const k of keys)if(String(r[k]||'').toLowerCase().indexOf(q)>=0)return true;return false;});}
         for(const r of active){
           const lo=st.filters[fk(r[0],'min')],hi=st.filters[fk(r[0],'max')];
           rows=rows.filter(x=>{const v=x[r[0]];
@@ -5135,7 +5658,7 @@ class Component extends DCLogic {
       const r=rows[i],cells=[];
       for(const s of visKeys){
         const c=this.fmt(r,s[0]);
-        cells.push({n:s[3]?'1':null,v:c.v,pm:c.pm||'',badge:c.badge||'',mile:c.mile||'',
+        cells.push({n:s[3]?'1':null,name:s[0]===FLEX[tab]?'1':null,v:c.v,pm:c.pm||'',badge:c.badge||'',mile:c.mile||'',
           sub:c.sub||'',bar:c.bar||'0%',barOn:c.bar?'1':'0'});}
       view.push({cells,
         open:e=>this.openRow(kindOf,r,e.currentTarget),
@@ -5230,7 +5753,7 @@ class Component extends DCLogic {
       return list.map((h,i)=>{
         const d=h[2],on=i===at;
         return {kind:'Debater',label:short(d.name),
-          meta:d.school+' \u00b7 '+int0(d.elo)+' \u00b7 '+d.rounds+'r',
+          meta:schoolOf(d)+' \u00b7 '+int0(d.elo)+' \u00b7 '+d.rounds+'r',
           sel:String(on),bg:on?'var(--glass-tint-dense)':'transparent',
           rail:on?'inset 2px 0 0 var(--accent)':'inset 0 0 0 var(--accent)',
           hover:()=>{if((this.state[side+'Sel']||0)!==i)this.setState({[side+'Sel']:i});},
@@ -5255,7 +5778,7 @@ class Component extends DCLogic {
     const sideRows=side=>{
       const es=st[side].map(d=>d.elo),hiIx=es.indexOf(Math.max.apply(null,es));
       return st[side].map((d,i)=>({
-        name:short(d.name),sub:d.school+' \u00b7 '+d.rounds+' rounds \u00b7 '+seasonLabel(d.last_season),
+        name:short(d.name),sub:schoolOf(d)+' \u00b7 '+d.rounds+' rounds \u00b7 '+seasonLabel(d.last_season),
         elo:int0(d.elo),se:'\u00b1'+Math.round(d.elo_se!=null?d.elo_se:d.glicko2_rd),
         /* what alpha actually does to this member, next to this member — the note at the
            bottom said 0.62 of the stronger and 0.38 of the weaker, which leaves the
@@ -5682,8 +6205,8 @@ class Component extends DCLogic {
       is:{search:tab==='search',table:isTable,h2h:tab==='h2h',network:tab==='network',
         circuits:tab==='circuits',rivalries:tab==='rivalries',eras:tab==='eras',
         methodology:tab==='methodology',feedback:tab==='feedback'},
-      primary:PRIMARY.map(k=>{
-        const t=TABS.find(x=>x[0]===k),on=k===tab;
+      primary:PRIMARY.concat(PRIMARY.indexOf(tab)<0?[tab]:[]).map(k=>{
+        const t=TABS.find(x=>x[0]===k)||[k,PAGES[k]?PAGES[k].title:k],on=k===tab;
         return {k,label:t[1],on:String(on),weight:on?'600':'400',
           fg:on?'#fff':'var(--ink-soft)',go:()=>this.go(k)};}),
       /* One accent surface that slides and stretches from the old tab to the new one,
@@ -5706,7 +6229,8 @@ class Component extends DCLogic {
             bg:on?'var(--accent-soft)':'transparent',fg:on?'var(--accent)':'var(--ink)',
             pick:()=>{this.closePop('season');this.setState({season:o.v,start:0});}};}),
       shuffle:()=>this.setState(p=>({hueShift:(p.hueShift+1)%8})),
-      toggleTheme:()=>this.setState(p=>({theme:p.theme==='light'?'dark':'light'})),
+      toggleTheme:()=>this.setState(p=>({theme:p.theme==='light'?'dark':'light'}),
+        ()=>{try{localStorage.setItem('npdl-theme',this.state.theme);}catch(err){}}),
       openKeys:()=>this.keys&&this.keys.showModal(),
       closeKeys:()=>this.keys&&this.keys.close(),
       /* An inline ref is re-invoked on every render (null, then the node), so the
@@ -5783,7 +6307,8 @@ class Component extends DCLogic {
         text:{debaters:int0(rows.length)+' debaters \u00b7 '
             +(st.season==='all'?window.B.counts.seasons+' seasons \u00b7 '
               +int0(window.B.counts.matches)+' debates \u00b7 '+int0(window.B.counts.matches_rated)+' rated'
-              :int0(rows.reduce((a,d)=>a+(d.rounds||0),0))+' career rounds between them'),
+              :int0(rows.reduce((a,d)=>a+(d.rounds||0),0))+' rounds between them this season')
+            +(this._provHidden?' \u00b7 '+int0(this._provHidden)+' provisional hidden':''),
           /* the two quantities below are per-row career totals, so under a season they
              are labelled as career totals rather than implying the season scoped them */
           teams:int0(rows.length)+' partnerships \u00b7 '
@@ -5811,18 +6336,21 @@ class Component extends DCLogic {
          150px — the design system's documented text-column default, and low enough
          that a seven-column table still comes in under the page width and hands its
          slack to the name rather than opening a thirty-pixel scroll for nothing. */
+      dataThrough:window.B.counts&&window.B.counts.updated?'data through '+window.B.counts.updated:'',
+      builtLabel:window.B.counts&&window.B.counts.built?'built '+window.B.counts.built:'',
+      glossary:GLOSSARY.map(g=>({term:g[1],text:glossaryText(g[0],g[2])})),
+      dataNote:(window.B.counts&&window.B.counts.updated?'Data through '+window.B.counts.updated:'')
+        +(window.B.counts&&window.B.counts.built?' \u00b7 built '+window.B.counts.built:''),
       tableMin:visKeys.reduce((a,s)=>a+(s[0]===FLEX[tab]?150:parseInt(s[4],10)||90),0)+'px',
       cols:visKeys.map(s=>({
-        t:s[1],n:s[3]?'1':null,w:s[0]===FLEX[tab]?'auto':s[4],
+        t:s[1],n:s[3]?'1':null,name:s[0]===FLEX[tab]?'1':null,w:s[0]===FLEX[tab]?'auto':s[4],
         dir:s[0]===sortKey?(desc?'descending':'ascending'):null,
         sort:setSort(s[0]),
         /* the same sentence the dialog shows, on the lens: the (i) told you a definition
            existed and then charged a click and a modal for it */
-        tip:s[1]+' \u00b7 '+(window.B.notes[s[0]]||EXTRA_NOTES[s[0]]
-          ||'This column is the bundle field of the same name, shipped as measured.'),
+        tip:s[1]+' \u00b7 '+noteFor(s[0]),
         note:e=>{e.stopPropagation();
-          this.setState({note:{label:s[1],text:window.B.notes[s[0]]||EXTRA_NOTES[s[0]]
-            ||'This column is the bundle field of the same name, shipped as measured.'}});},
+          this.setState({note:{label:s[1],text:noteFor(s[0])}});},
         /* the glyph itself is aria-hidden, so the button needs its own name — and the
            name has to say which column, since eighteen identical “what this is” buttons
            read out as noise */
@@ -5830,9 +6358,14 @@ class Component extends DCLogic {
       rows:view,
       tbodyRef:el=>{this.tbody=el;if(el)requestAnimationFrame(()=>{this.measureRows();this.reWindow(true);});},
       padTop:PS[start].toFixed(1)+'px',padBot:Math.max(0,PS[rows.length]-PS[end]).toFixed(1)+'px',
-      countLine:rows.length.toLocaleString()+(rows.length===1?' row':' rows')
-        +' \u00b7 '+(end-start)+' rendered, rows '+(start+1).toLocaleString()+'\u2013'+end.toLocaleString()
-        +' \u2014 the rest are in the scroll, not in the DOM',
+      countLine:rows.length?rows.length.toLocaleString()+(rows.length===1?' row':' rows')
+          +(st.filter?' matching \u201c'+st.filter+'\u201d':'')
+          +(tab==='debaters'&&!showProv?' \u00b7 provisional debaters hidden':'')
+        :st.filter?'No '+tab+' match \u201c'+st.filter+'\u201d. Try fewer letters, or the search palette.'
+        :'Nothing to show here.',
+      provOn:tab==='debaters',provPressed:String(!!showProv),
+      provLabel:showProv?'hide provisional':'show provisional',
+      toggleProv:()=>this.setState({showProv:!showProv,start:0}),
       note:st.note,closeNote:()=>this.setState({note:null}),
       filtersOpen:String(st.filtersOpen),filtersMounted:st.filtersOpen,
       filtersAnim:st.filtersPhase==='out'?'pop-out':'pop-in',
@@ -5975,7 +6508,7 @@ class Component extends DCLogic {
       /* set here rather than in the style string: React re-applies its own style on
          every render, which put the name back on the pill mid-capture and left two
          owners of `nav-surface` — the abort every morph was dying on */
-      pillRef:el=>{this.pillEl=el;if(el&&!el.style.viewTransitionName)el.style.viewTransitionName='nav-surface';},
+      pillRef:el=>{this.pillEl=el;if(el&&!el.style.viewTransitionName)el.style.viewTransitionName=this.state.paletteOpen?'none':'nav-surface';},
       panelRef:el=>{
         if(!el)return;
         this.panelEl=el;

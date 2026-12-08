@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import math
 import sqlite3
 from collections import defaultdict
 
@@ -139,6 +140,10 @@ SEASON_RANK_MIN = 10
 # value the career list uses; see publish.RANK_RD_MULT for how it was fitted.
 RANK_RD_MULT = 3.0
 
+# See publish.ANCHOR_PRIOR_RD. A season standing is anchored against that
+# season's own core, so it answers "tested against who was around THEN".
+ANCHOR_PRIOR_RD = 175.0
+
 
 def season_leaderboard(
     conn: sqlite3.Connection,
@@ -152,6 +157,7 @@ def season_leaderboard(
     people=None,
     divisions_by_season=None,
     glicko_season=None,
+    anchor_season=None,
 ) -> list[dict]:
     """Ranking *as that season stood*, not as it looks today.
 
@@ -213,21 +219,26 @@ def season_leaderboard(
             g_r, g_rd = glicko_rating(g)
             rows[-1]["glicko2"] = round(g_r, 1)
             rows[-1]["glicko2_rd"] = round(g_rd, 1)
-            rows[-1]["rank_stat"] = round(g_r - RANK_RD_MULT * g_rd, 1)
+            a = (anchor_season or {}).get((season, pid), 0)
+            eff = math.sqrt(g_rd ** 2
+                            + (ANCHOR_PRIOR_RD / math.sqrt(1.0 + a)) ** 2)
+            rows[-1]["rank_stat"] = round(g_r - RANK_RD_MULT * eff, 1)
+            rows[-1]["core_opp"] = a
         else:
             rows[-1]["glicko2"] = None
             rows[-1]["glicko2_rd"] = None
             rows[-1]["rank_stat"] = None
+            rows[-1]["core_opp"] = None
         n_sos = state.season_sos_n.get((season, pid), 0)
         rows[-1]["sos"] = (round(state.season_sos_sum[(season, pid)] / n_sos, 1)
                            if n_sos else None)
 
-    # Peak WITHIN the season, for the same reason the career list uses peak: a
-    # debater who ended the season on a loss should not fall below someone who
-    # never rose as high. season_ratings.rank comes from here, and the season
-    # report already ordered by peak - so ordering by elo made the stored rank
-    # disagree with the list every reader sees.
-    # Ordered by the conservative bound where it exists, peak otherwise.
+    # Ordered by the conservative bound (rank_stat: Glicko-2 less three
+    # deviations, on the season's own evidence), and by season peak only where
+    # no Glicko figure exists. This is NOT the all-time list's rule, which
+    # orders on peak: a season is short enough that its peak is mostly the
+    # noise a thin record carries, so the bound is the honest order here, and
+    # the site says so on the column. season_ratings.rank comes from here.
     rows.sort(key=lambda r: -(r["rank_stat"] if r["rank_stat"] is not None
                               else r["peak"]))
 
