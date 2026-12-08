@@ -512,8 +512,22 @@ class Match:
                               # just ordinals.
 
 
-def load_matches(conn: sqlite3.Connection, divisions: tuple[str, ...] | None = None) -> list[Match]:
-    """Every contested match, chronological, with both team rosters attached."""
+def load_matches(conn: sqlite3.Connection, divisions: tuple[str, ...] | None = None,
+                 ms_filter: str | None = None) -> list[Match]:
+    """Every contested match, chronological, with both team rosters attached.
+
+    ``ms_filter`` (roadmap 1.27): a match is "middle-school" if its
+    tournament's own `level` column is 'ms', or its event's `division` is
+    'middle' (the second case is a middle-school event embedded in an
+    otherwise high-school 'mixed' tournament - the tournament as a whole is
+    not middle-school, that one event's rounds are). ``None`` (the default,
+    every existing caller) applies no filter at all, so this is a strictly
+    additive change. ``"exclude"`` drops middle-school matches - what the
+    main rated pool uses. ``"only"`` keeps NOTHING ELSE - what the separate
+    middle-school rating pass uses. Requires `tournaments.level`
+    (`publish.classify_tournament_levels`) to already be populated; a
+    database that predates it reads NULL there, which this treats as 'hs'.
+    """
     roster: dict[int, list[int]] = {}
     for row in conn.execute("SELECT entry_id, person_id FROM entry_debaters"):
         roster.setdefault(row["entry_id"], []).append(row["person_id"])
@@ -533,11 +547,18 @@ def load_matches(conn: sqlite3.Connection, divisions: tuple[str, ...] | None = N
         "SELECT round_id, COUNT(*) AS n FROM matches"
         " WHERE round_id IS NOT NULL GROUP BY round_id")}
 
-    sql = """
+    # `t.level` is only added to the query when needed: it does not exist on
+    # a database that predates publish.classify_tournament_levels (every
+    # small synthetic database a test builds by hand, notably), and adding it
+    # unconditionally would turn `load_matches(conn)` - the overwhelming
+    # majority of call sites, all of them passing no ms_filter - into a hard
+    # failure on any of those.
+    level_select = ", COALESCE(t.level, 'hs') AS t_level" if ms_filter else ""
+    sql = f"""
         SELECT m.match_id, m.tourn_id, m.event_id, m.round_id, m.n_ballots,
                m.gov_score, m.gov_entry, m.opp_entry, m.sort_key,
                t.season, t.start AS date, e.division, r.is_elim,
-               m.gov_points, m.opp_points
+               m.gov_points, m.opp_points{level_select}
         FROM matches m
         JOIN tournaments t USING (tourn_id)
         JOIN events e USING (event_id)
@@ -575,6 +596,12 @@ def load_matches(conn: sqlite3.Connection, divisions: tuple[str, ...] | None = N
     for row in conn.execute(sql):
         if divisions and row["division"] not in divisions:
             continue
+        if ms_filter:
+            is_ms = row["t_level"] == "ms" or row["division"] == "middle"
+            if ms_filter == "exclude" and is_ms:
+                continue
+            if ms_filter == "only" and not is_ms:
+                continue
         gov = tuple(sorted(roster.get(row["gov_entry"], ())))
         opp = tuple(sorted(roster.get(row["opp_entry"], ())))
         # An entry with no identified debaters (bye-only entries) cannot be rated.

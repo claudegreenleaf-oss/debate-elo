@@ -117,16 +117,35 @@ long tail of `Liu/Chen?` pairs who never split.
 
 ## Four formats
 
-| format | tournaments | matches | debaters | unnamed | seasons | per side |
-| --- | ---: | ---: | ---: | ---: | --- | ---: |
-| parliamentary | 399 | 52,651 | 12,471 | 780 | 2017–2025 | 2 |
-| Lincoln-Douglas | 385 | 81,255 | 11,520 | **0** | 2012–2025 | 1 |
-| public forum | 404 | 81,359 | 24,700 | 2,463 | 2013–2025 | 2 |
-| policy | 270 | 27,122 | 8,166 | 564 | 2012–2025 | 2 |
+Measured 2026-09-17, after `publish`, on the unscoped all-of-Tabroom sweep:
 
-LD and PF each carry **more rated debates than parli does**, and all three of the
-new formats reach back further, because parli's back-expansion through
-`past.mhtml` pulled in older editions of tournaments that ran those formats too.
+| format | tournaments | matches | debaters | name uncertain | seasons | per side |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| parliamentary | 1,076 | 96,554 | 22,250 | 2,950 | 2012–2026 | 2 |
+| Lincoln-Douglas | 6,349 | 637,383 | 61,340 | **22** | 2012–2026 | 1 |
+| public forum | 6,548 | 656,509 | 134,851 | 28,228 | 2012–2026 | 2 |
+| policy | 4,545 | 292,648 | 60,367 | 8,357 | 2012–2026 | 2 |
+
+**Read "tournaments" carefully: this table is unscoped.** `python -m npdl_elo
+scope --apply` cuts parli to the 474 tournaments the NPDL rankings count
+(58,911 matches, 13,673 debaters, seasons 2017-2025), and the numbers this table
+carried before 2026-09 were that scoped set against a smaller sweep. LD, PF and
+policy have no scope concept at all, because there is no equivalent published
+list saying which of their tournaments count, so their rows are the whole sweep
+and always were.
+
+**"Name uncertain" is not "no name".** Only 7 debaters across all four formats
+have no name material at all. The column counts real name strings that are not
+confidently one identified person. LD's 22 against PF's 28,228 is the single
+clearest measurement in this table, and the PF rows say why: they read
+`Patil/Rahimzada? #46927 (Half)` and `Sheren (Bronx)`. A two-person entry code
+is two surnames glued together, and when no roster splits it the two debaters
+stay one unresolved pair; a one-person LD entry has nothing to split.
+
+LD and PF each carry **many times more rated debates than parli does**, and all
+three of the new formats reach back as far, because parli's back-expansion
+through `past.mhtml` pulled in older editions of tournaments that ran those
+formats too.
 
 **They are four pools, not one.** Ratings are never merged or compared across
 formats, and there is no cross-format leaderboard. The temptation is real —
@@ -624,6 +643,7 @@ npdl_elo/
   ingest.py     tournament JSON -> normalised matches
   identity.py   speaker id -> debater name
   speaks.py     speaker points: cleaning, tournament + judge normalisation
+  optout.py     data/optout.txt removal requests, honoured at publish time
   db.py         SQLite schema
   ratings.py    Elo and Glicko-2 engines
   evaluate.py   forward-chaining accuracy and hyperparameter search

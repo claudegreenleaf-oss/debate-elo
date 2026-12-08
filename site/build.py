@@ -17,8 +17,11 @@ site:
 
     python site/build.py                 # rebuild dist/ (data included)
     python site/build.py --shell-only    # leave dist/data alone
+    python site/build.py --bundle data/ld/bundle.json --dist site/dist-ld
 
-Output is `site/dist/`, which is gitignored and entirely reproducible.
+Output is `site/dist/` by default, which is gitignored and entirely
+reproducible. `--bundle` and `--dist` are how a non-parli format gets built
+without touching parli's own dist directory - see npdl_elo/cli.py `cmd_site`.
 """
 from __future__ import annotations
 
@@ -61,9 +64,20 @@ REACT = {
 
 DATA_FILES = ["bundle-core.js", "bundle-history.js", "bundle-agg.js",
               "bundle-riv.js", "bundle-circ.js"]
-# Built alongside the rest but NOT wired into index.html: the tournament panel
-# fetches it on first open. It only has to exist in dist/data.
-LAZY_DATA_FILES = ["bundle-results.js"]
+# Built alongside the rest but NOT wired into index.html: fetched on demand by
+# the section that needs them (tournament panel, judges, speaker awards,
+# motion archive, middle-school list, NPDL points, schedule planner). They
+# only have to exist in dist/data.
+LAZY_DATA_FILES = [
+    "bundle-results.js",
+    "bundle-judges.js",
+    "bundle-speaks-awards.js",
+    "bundle-motions.js",
+    "bundle-ms.js",
+    "bundle-points.js",
+    "bundle-planner.js",
+    "bundle-topics.js",
+]
 
 # What paints before any data arrives. The design's own not-ready state is a
 # line reading "reading the bundle", but the design cannot render until React,
@@ -284,13 +298,31 @@ def data(force: bool) -> None:
     subprocess.run(cmd, check=True)
 
 
-def main() -> None:
+def build_argparser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument("--shell-only", action="store_true",
                     help="rebuild index.html and support.js, leave dist/data alone")
     ap.add_argument("--force", action="store_true",
                     help="regenerate data even if it is newer than the bundle")
-    args = ap.parse_args()
+    # Both default to the parli paths, so a bare `python site/build.py` behaves
+    # exactly as it always has. cmd_site passes the active format's bundle and
+    # a sibling dist directory for everything but parli - see npdl_elo/cli.py
+    # `_site_dist`.
+    ap.add_argument("--bundle", type=Path, default=BUNDLE,
+                    help=f"bundle.json to build from (default: {BUNDLE})")
+    ap.add_argument("--dist", type=Path, default=DIST,
+                    help=f"output directory (default: {DIST})")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_argparser().parse_args(argv)
+
+    # Reassigned as globals, not threaded through every function's signature,
+    # because vendor_react/data/shell already read DIST and BUNDLE as module
+    # state - this is the one place that state is allowed to move.
+    global DIST, BUNDLE
+    DIST, BUNDLE = args.dist, args.bundle
 
     DIST.mkdir(parents=True, exist_ok=True)
     vendor_react()

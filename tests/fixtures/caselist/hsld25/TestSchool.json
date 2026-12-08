@@ -1,0 +1,125 @@
+{
+  "caselist": "hsld25",
+  "school": "Test School",
+  "teams": [
+    {
+      "team": {
+        "archived": 0,
+        "team_id": 900001,
+        "school_id": 5001,
+        "name": "CaWu",
+        "display_name": "Test School CaWu",
+        "debater1_first": "Ca.....",
+        "debater1_last": "Wu.....",
+        "debater1_student_id": null,
+        "debater2_first": null,
+        "debater2_last": null,
+        "debater2_student_id": null,
+        "created_at": "2025-08-01 09:00:00",
+        "created_by_id": 1,
+        "updated_at": "2025-08-01 09:00:00",
+        "updated_by_id": 1,
+        "school_created_by_id": 1
+      },
+      "rounds": [
+        {
+          "round_id": 900101,
+          "team_id": 900001,
+          "side": "A",
+          "tournament": "Test Invitational",
+          "round": "1",
+          "opponent": "Rival XY",
+          "judge": "Smith",
+          "report": "1AC - Nuclear Policy\n1NC - Politics DA, Case",
+          "opensource": null,
+          "video": null,
+          "tourn_id": null,
+          "external_id": null,
+          "created_at": "2025-09-01 12:00:00",
+          "created_by_id": 1,
+          "updated_at": "2025-09-01 12:00:00",
+          "updated_by_id": 1,
+          "team_created_by_id": 1
+        },
+        {
+          "round_id": 900102,
+          "team_id": 900001,
+          "side": "N",
+          "tournament": "Test Invitational",
+          "round": "Quarters",
+          "opponent": "Rival XY",
+          "judge": null,
+          "report": "1NC - Case\n1AC - Nuclear Policy",
+          "opensource": "https://example.invalid/case.pdf",
+          "video": null,
+          "tourn_id": null,
+          "external_id": null,
+          "created_at": "2025-09-02 12:00:00",
+          "created_by_id": 1,
+          "updated_at": "2025-09-02 12:00:00",
+          "updated_by_id": 1,
+          "team_created_by_id": 1
+        },
+        {
+          "round_id": 900103,
+          "team_id": 900001,
+          "side": "A",
+          "tournament": "All Tournaments",
+          "round": "All",
+          "opponent": null,
+          "judge": null,
+          "report": "ALL",
+          "opensource": null,
+          "video": null,
+          "tourn_id": null,
+          "external_id": null,
+          "created_at": "2025-09-03 12:00:00",
+          "created_by_id": 1,
+          "updated_at": "2025-09-03 12:00:00",
+          "updated_by_id": 1,
+          "team_created_by_id": 1
+        }
+      ],
+      "cites": [
+        {
+          "cite_id": 900201,
+          "round_id": 900101,
+          "title": "Test Invitational",
+          "cites": "Round 1 evidence text, trimmed for the fixture.",
+          "created_at": "2025-09-01 12:05:00",
+          "created_by_id": 1,
+          "updated_at": "2025-09-01 12:05:00",
+          "updated_by_id": 1,
+          "team_created_by_id": 1,
+          "side": "A",
+          "tournament": "Test Invitational",
+          "round": "1",
+          "opponent": "Rival XY",
+          "judge": "Smith"
+        }
+      ]
+    },
+    {
+      "team": {
+        "archived": 1,
+        "team_id": 900002,
+        "school_id": 5001,
+        "name": "AlTe",
+        "display_name": "Test School AlTe",
+        "debater1_first": "Al.....",
+        "debater1_last": "Te.....",
+        "debater1_student_id": null,
+        "debater2_first": null,
+        "debater2_last": null,
+        "debater2_student_id": null,
+        "created_at": "2024-08-01 09:00:00",
+        "created_by_id": 1,
+        "updated_at": "2024-08-01 09:00:00",
+        "updated_by_id": 1,
+        "school_created_by_id": 1
+      },
+      "rounds": [],
+      "cites": []
+    }
+  ]
+}

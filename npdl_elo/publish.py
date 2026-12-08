@@ -23,7 +23,9 @@ import sqlite3
 import statistics
 from collections import Counter, defaultdict
 
-from . import config, report, speaks
+from . import config, judges, motions, report, speaks
+from .config import CACHE, DATA, REPORTS
+from . import config, optout, report, speaks
 from .config import DATA, REPORTS
 from .ratings import (EloParams, GlickoParams, Match, glicko_rating,
                       load_matches, load_schools, load_speaks,
@@ -232,6 +234,77 @@ def is_camp_tournament(name: str | None, start: str | None) -> bool:
     if CAMP_WORD_RE.search(name):
         return True
     return bool(CAMP_CONTEXT_RE.search(name)) and (start or "")[5:7] in CAMP_MONTHS
+
+
+# Middle-school tournaments (roadmap 1.27). Real debates between real middle
+# schoolers, but a different competition from the high-school circuit this
+# project rates - a middle-school league's own best debater is not
+# comparable to a high-school novice, any more than the college circuit
+# above is comparable to either. Detected two ways, because neither alone
+# covers the ground:
+#
+#   - by TOURNAMENT NAME. Most middle-school leagues say so plainly -
+#     "NYCUDL Middle School State Championship", "CHSSA Middle School State
+#     Championship" - and say it in the tournament's own name rather than in
+#     any one event's, because their events are typically named "Novice" /
+#     "Open" / "JV" exactly like a high-school tournament's would be. A
+#     tournament whose name ALSO names high school ("CSU Fullerton High
+#     School Middle School Invitational", "2021 NYCUDL HS AND MS 4") is
+#     mixed, not middle-school-only - both levels are really there.
+#   - by EVENT DIVISION. `config.division_of` already tags an event "middle"
+#     when ITS OWN name says so ("Middle School Parli", grade markers), which
+#     catches the opposite failure: a large high-school tournament (Stanford,
+#     NYSDCA) that ran one middle-school event alongside its real ones. The
+#     tournament's name says nothing about that - only the one event does -
+#     so this is what makes such a tournament MIXED rather than missed
+#     entirely.
+#
+# A tournament naming a school by way of a VENUE ("District 9 State
+# Tournament, Shikellamy Middle School") reads identically to one where the
+# competitors are middle schoolers, and this cannot tell the two apart from
+# the name alone - noted as a known limitation rather than hidden, in
+# docs/ROADMAP.md and the wave-2 report.
+MIDDLE_SCHOOL_NAME_RE = re.compile(
+    r"middle\s*school|\bms\b|junior\s*high|\bjr\.?\s*high\b|"
+    r"\b[4-8](?:th)?\s*grade\b|\bgrades?\s*[4-8]\b", re.I)
+HIGH_SCHOOL_NAME_RE = re.compile(r"high\s*school|\bhs\b", re.I)
+
+
+def tournament_level(name: str | None, event_divisions) -> str:
+    """'ms', 'mixed' or 'hs' for one tournament.
+
+    ``event_divisions``: the distinct ``division`` values (from
+    ``config.division_of``) across the tournament's own rated events - novice
+    / jv / middle / open. Tournament name is authoritative when it takes a
+    position (most middle-school leagues never tag an EVENT "middle", only
+    the tournament); event divisions are what catches a middle-school event
+    embedded in an otherwise high-school tournament, which the name says
+    nothing about.
+    """
+    name_says = None
+    if MIDDLE_SCHOOL_NAME_RE.search(name or ""):
+        name_says = "mixed" if HIGH_SCHOOL_NAME_RE.search(name or "") else "ms"
+    if name_says:
+        return name_says
+    divs = set(event_divisions)
+    has_middle = "middle" in divs
+    other = divs - {"middle"}
+    if has_middle and other:
+        return "mixed"
+    if has_middle:
+        return "ms"
+    return "hs"
+
+
+def classify_tournament_levels(conn: sqlite3.Connection) -> dict[int, str]:
+    """tourn_id -> 'hs' / 'ms' / 'mixed', for every tournament still in the DB."""
+    by_t: dict[int, set] = defaultdict(set)
+    for tid, division in conn.execute("SELECT tourn_id, division FROM events"):
+        by_t[tid].add(division)
+    levels = {}
+    for tid, name in conn.execute("SELECT tourn_id, name FROM tournaments"):
+        levels[tid] = tournament_level(name, by_t.get(tid, ()))
+    return levels
 
 
 def partner_locked(conn: sqlite3.Connection) -> dict[int, int]:
@@ -485,8 +558,71 @@ CREATE TABLE IF NOT EXISTS debater_speaks (
     ballots      INTEGER,   -- valid ballots; NOT the denominator of avg or z
     dropped      INTEGER,
     avg_n        INTEGER,   -- ballots on `scale`, which is what avg/best average
-    z_n          INTEGER    -- ballots that produced a z, the n behind z_adj_mean
+    z_n          INTEGER,   -- ballots that produced a z, the n behind z_adj_mean
+    adjusted_mean REAL      -- avg, judge-corrected: what an average judge would
+                            -- have given, in the same points as `avg`
 );
+
+CREATE TABLE IF NOT EXISTS judge_profiles (
+    judge_id          INTEGER PRIMARY KEY,
+    name              TEXT,
+    rounds            INTEGER,   -- distinct rounds judged (a ballot exists per
+                                 -- side, so this is match_id count, not row count)
+    seasons           TEXT,      -- comma-joined seasons judged, ascending
+    schools_top5      TEXT,      -- JSON [[school, count], ...], top 5 by count
+    gov_actual        REAL,      -- gov win rate across this judge's ballots
+    gov_expected      REAL,      -- same rounds' gov win rate expected from the
+                                 -- teams' final ratings - the rating-adjusted
+                                 -- baseline gov_actual is compared against
+    gov_lean          REAL,      -- gov_actual minus gov_expected
+    panel_n           INTEGER,   -- non-tied ballots on a panel of 3+
+    panel_agreement   REAL,      -- share of panel_n where this judge's vote
+                                 -- matched the panel's majority
+    speaks_scale      TEXT,      -- this judge's most common point scale
+    speaks_mean       REAL,      -- mean points awarded, on speaks_scale
+    speaks_sd         REAL,      -- population sd of points awarded, on speaks_scale
+    speaks_generosity REAL,      -- speaks_mean minus the mean of every judge at
+                                 -- the same tournament-event, on speaks_scale
+    speaks_n          INTEGER,   -- valid awards behind speaks_mean/sd/generosity
+    elim_share        REAL       -- share of rounds judged that were elimination
+);
+
+CREATE TABLE IF NOT EXISTS tournament_speaks_awards (
+    tourn_id        INTEGER,
+    event_id        INTEGER,
+    division        TEXT,
+    rank            INTEGER,   -- 1 = highest adjusted_points at this tournament-event
+    person_id       INTEGER,
+    name            TEXT,
+    school          TEXT,
+    adjusted_points REAL,      -- mean judge-adjusted points, this tournament-event only
+    raw_points      REAL,      -- mean raw points, same ballots
+    ballots         INTEGER,
+    PRIMARY KEY (tourn_id, event_id, rank)
+);
+
+CREATE TABLE IF NOT EXISTS motions (
+    motion_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    text           TEXT,      -- normalised motion text, one row per sheet
+                              -- occurrence (a repeated motion appears once
+                              -- per round it was used in) - see npdl_elo/motions.py
+    tournament_raw TEXT,      -- the NPDL sheet's own "Tournament & Season" text
+    season         INTEGER,   -- parsed off that text's "20XX-YY" suffix
+    tourn_id       INTEGER,   -- matched tournaments.tourn_id, NULL if unmatched
+    date           TEXT,      -- matched tournament's start date, '' if unmatched
+    round_raw      TEXT,      -- the sheet's own round label (Q/S/F/1/2/3/...)
+    gov_raw        TEXT,
+    opp_raw        TEXT,
+    gov_ballots    REAL,      -- parsed from the sheet's "Gov-Opp" column, e.g. 3 of "3-0"
+    opp_ballots    REAL,
+    gov_score      REAL,      -- gov_ballots / (gov_ballots + opp_ballots)
+    expected_gov   REAL,      -- rating-expected gov score for the matched gov/opp
+                              -- entries, NULL unless both teams were matched too
+    categories     TEXT,      -- JSON list of category tags, see motions.classify_motion
+    region         TEXT,
+    source         TEXT       -- the CSV filename this row was read from
+);
+CREATE INDEX IF NOT EXISTS ix_motions_tourn ON motions(tourn_id);
 
 CREATE TABLE IF NOT EXISTS partnerships (
     person_a  INTEGER,
@@ -507,9 +643,59 @@ CREATE TABLE IF NOT EXISTS data_quality (
     detail     TEXT
 );
 
+-- Middle-school tournaments (roadmap 1.27): rated in their OWN pass, on
+-- their own scale, entirely separate from debater_ratings/season_ratings.
+-- Same idea as the college pool being its own thing, several formats over -
+-- a middle schooler's rating here says nothing about how they would fare on
+-- the high-school circuit this database otherwise rates, and mixing the two
+-- scales would imply a comparison the data cannot support.
+CREATE TABLE IF NOT EXISTS ms_debater_ratings (
+    person_id    INTEGER PRIMARY KEY,
+    name         TEXT,
+    school       TEXT,
+    elo          REAL,
+    peak_elo     REAL,
+    rounds       INTEGER,
+    wins         REAL,
+    win_pct      REAL,
+    first_season INTEGER,
+    last_season  INTEGER,
+    seasons      INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS ms_tournaments (
+    tourn_id  INTEGER PRIMARY KEY,
+    name      TEXT,
+    start     TEXT,
+    season    INTEGER,
+    state     TEXT,
+    matches   INTEGER,
+    debaters  INTEGER,
+    -- 'ms' (every rated event was middle-school) or 'mixed' (this tournament
+    -- also had high-school events, which are rated in the main pool instead -
+    -- only its middle-school events' matches/debaters are counted here).
+    level     TEXT
+);
+
+-- data/optout.txt entries that have been matched to a real person_id, kept
+-- across runs. Needed because a name-based entry is matched against
+-- debaters.display_name, and clean() overwrites that same field to
+-- "Withdrawn debater" once a person is honoured - without this cache, a
+-- second run could never re-find them by their original name to confirm they
+-- are still the person meant. An id-based entry does not strictly need the
+-- cache (the id is stable), but is recorded too, so this table is always the
+-- complete, current opt-out set and nothing else has to re-parse the file.
+CREATE TABLE IF NOT EXISTS optout_resolved (
+    person_id  INTEGER PRIMARY KEY,
+    source     TEXT,    -- the exact line value from data/optout.txt that matched
+    reason     TEXT
+);
+
 CREATE INDEX IF NOT EXISTS ix_ratings_elo ON debater_ratings(elo DESC);
 CREATE INDEX IF NOT EXISTS ix_speaks_z    ON debater_speaks(z_adj_mean DESC);
 CREATE INDEX IF NOT EXISTS ix_season_rank ON season_ratings(season, rank);
+CREATE INDEX IF NOT EXISTS ix_judge_rounds ON judge_profiles(rounds DESC);
+CREATE INDEX IF NOT EXISTS ix_tsa_tourn    ON tournament_speaks_awards(tourn_id, event_id);
 """
 
 VIEWS = """
@@ -523,7 +709,8 @@ SELECT r.person_id, r.name, r.school, r.elo, r.peak_elo, r.elo_se, r.elo_rel,
        r.first_season, r.last_season, r.seasons,
        r.divisions, r.name_certain,
        s.z_adj_mean AS speaks_z, s.avg AS speaks_avg, s.scale AS speaks_scale,
-       s.ballots AS speaks_ballots, s.avg_n AS speaks_avg_n
+       s.ballots AS speaks_ballots, s.avg_n AS speaks_avg_n,
+       s.adjusted_mean AS speaks_adj
 FROM debater_ratings r
 LEFT JOIN debater_speaks s USING (person_id);
 
@@ -2469,7 +2656,42 @@ def clean(conn: sqlite3.Connection) -> dict:
     # 6. Now that every removal has run, the school a debater is shown under
     #    must come from the entries that are still here.
     stats.update(_rehome_debaters(conn))
-    _phase("6 rehome debaters", _t)
+    _t = _phase("6 rehome debaters", _t)
+
+    # 7. Opt-out: data/optout.txt, honoured. Scrubbed here (identity fields
+    #    only - see npdl_elo/optout.py) rather than deleted, because their
+    #    MATCHES have to survive for their opponents' ratings; publish()
+    #    below is what keeps them out of debater_ratings/season_ratings/
+    #    partnerships, since those are rebuilt from scratch on every run.
+    optout_ids = optout.resolve(conn)
+    optout.scrub_identity(conn, optout_ids)
+    stats["optout_honoured"] = len(optout_ids)
+    _t = _phase("7 opt-out", _t)
+
+    # 8. Middle-school tournaments (roadmap 1.27). Every tournament gets a
+    #    `level` column - stored rather than recomputed by every reader, and
+    #    computed fresh on every clean() so a name-classification fix takes
+    #    effect without a full rebuild. Exclusion from the MAIN rated pool
+    #    happens in publish() (ratings.load_matches's ms_filter), not here:
+    #    the raw rows have to survive so the separate middle-school rating
+    #    pass (publish_ms) can use them.
+    _ensure_columns(conn, "tournaments", {"level": "TEXT"})
+    levels = classify_tournament_levels(conn)
+    conn.executemany("UPDATE tournaments SET level=? WHERE tourn_id=?",
+                     [(level, tid) for tid, level in levels.items()])
+    counts = Counter(levels.values())
+    stats["ms_only_tournaments"] = counts.get("ms", 0)
+    stats["mixed_level_tournaments"] = counts.get("mixed", 0)
+    ms_ids = [tid for tid, lv in levels.items() if lv == "ms"]
+    stats["ms_only_matches"] = 0
+    if ms_ids:
+        for i in range(0, len(ms_ids), 500):
+            chunk = ms_ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            stats["ms_only_matches"] += conn.execute(
+                f"SELECT COUNT(*) FROM matches WHERE tourn_id IN ({marks})",
+                chunk).fetchone()[0]
+    _phase("8 middle-school tournaments", _t)
 
     conn.commit()
     return stats
@@ -2486,6 +2708,10 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     # 30-sweep judge fit - and it used to run three times over identical data.
     _awards = speaks.collect(conn)
     conn.executescript(CLEAN_SCHEMA)
+    # Resolved again here rather than threaded from clean(): cheap (a small
+    # file, a couple of indexed lookups), and it means `publish` alone is
+    # never wrong even if something one day calls it without `clean` first.
+    optout_ids = optout.resolve(conn)
     _ensure_columns(conn, "debater_ratings", {
         "open_div": "INTEGER", "pair_locked": "INTEGER",
         "sos": "REAL", "prelim_w": "REAL", "prelim_l": "REAL", "elim_w": "REAL",
@@ -2497,14 +2723,21 @@ def publish(conn: sqlite3.Connection, params: EloParams,
         # the INSERT below fails on every already-published copy.
         "peak_posterior": "REAL", "peak_sd": "REAL", "peak_date": "TEXT",
         "peak_lcb": "REAL", "rank_stat": "REAL", "drift_band": "REAL"})
-    _ensure_columns(conn, "debater_speaks", {"avg_n": "INTEGER", "z_n": "INTEGER"})
+    _ensure_columns(conn, "debater_speaks", {"avg_n": "INTEGER", "z_n": "INTEGER",
+                                             "adjusted_mean": "REAL"})
     # season_ratings survives `build` - the shard merge deliberately preserves
     # published tables - so CREATE TABLE IF NOT EXISTS never adds a new column
     # and the INSERT below fails on every already-published copy.
     _ensure_columns(conn, "season_ratings", {
         "provisional": "INTEGER", "glicko2": "REAL", "glicko2_rd": "REAL",
         "rank_stat": "REAL", "sos": "REAL"})
-    matches = load_matches(conn)
+    # Defensive: `level` normally already exists by the time publish() runs
+    # (clean()'s phase 8 adds and populates it), but a caller that runs
+    # publish() on its own gets COALESCE(t.level,'hs') rather than a SQL
+    # error - everything treated as high-school, which is inert rather than
+    # wrong, since nothing has been classified as middle-school yet either.
+    _ensure_columns(conn, "tournaments", {"level": "TEXT"})
+    matches = load_matches(conn, ms_filter="exclude")
     if not matches:
         raise SystemExit("No matches to publish - run `build` first.")
 
@@ -2594,6 +2827,11 @@ def publish(conn: sqlite3.Connection, params: EloParams,
 
     conn.execute("DELETE FROM debater_ratings")
     for pid in state.rating:
+        if pid in optout_ids:
+            # Their rounds already shaped every opponent's rating above, in
+            # `state` - what stops here is only their OWN row in a published,
+            # per-person table. See npdl_elo/optout.py.
+            continue
         rating = state.display(pid)
         person = people.get(pid)
         games = state.games.get(pid, 0)
@@ -2650,6 +2888,8 @@ def publish(conn: sqlite3.Connection, params: EloParams,
             state=state, people=_people, divisions_by_season=_season_div,
             glicko_season=glicko_season, anchor_season=anchor_season,
         ):
+            if row["person_id"] in optout_ids:
+                continue
             _season_rows.append(
                 (season, row["person_id"], row["name"], row["school"], row["elo"],
                  row["start_elo"], row["change"], row["peak"], row["rounds"],
@@ -2673,13 +2913,67 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     conn.execute("DELETE FROM debater_speaks")
     avg_n = _speaks_denominators(conn, awards=_awards)
     for row in speaks.by_debater(conn, min_ballots=1, awards=_awards):
+        if row["person_id"] in optout_ids:
+            continue
         conn.execute(
             "INSERT OR REPLACE INTO debater_speaks (person_id, z_adj_mean,"
             " z_mean, scale, avg, avg_trimmed, best, ballots, dropped, avg_n,"
-            " z_n) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            " z_n, adjusted_mean) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (row["person_id"], row["z_adj_mean"], row["z_mean"], row["scale"],
              row["avg"], row["avg_trimmed"], row["best"], row["ballots"],
-             row["dropped"], avg_n.get(row["person_id"]), row["z_n"]),
+             row["dropped"], avg_n.get(row["person_id"]), row["z_n"],
+             row["adjusted_mean"]),
+        )
+
+    # Roadmap 2.4: judge profiles. Uses `_awards` too, so the same
+    # five-way join and ALS judge fit is not paid a third time.
+    conn.execute("DELETE FROM judge_profiles")
+    for row in judges.build_judge_profiles(conn, params, awards=_awards):
+        conn.execute(
+            "INSERT OR REPLACE INTO judge_profiles (judge_id, name, rounds,"
+            " seasons, schools_top5, gov_actual, gov_expected, gov_lean,"
+            " panel_n, panel_agreement, speaks_scale, speaks_mean, speaks_sd,"
+            " speaks_generosity, speaks_n, elim_share)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (row["judge_id"], row["name"], row["rounds"],
+             ",".join(str(s) for s in row["seasons"]),
+             json.dumps(row["schools_top5"]) if row["schools_top5"] is not None else None,
+             row["gov_actual"], row["gov_expected"], row["gov_lean"],
+             row["panel_n"], row["panel_agreement"], row["speaks_scale"],
+             row["speaks_mean"], row["speaks_sd"], row["speaks_generosity"],
+             row["speaks_n"], row["elim_share"]),
+        )
+
+    # Roadmap 2.17's per-tournament half: who won speaks at each
+    # tournament-event once a judge's own generosity is corrected for.
+    conn.execute("DELETE FROM tournament_speaks_awards")
+    for row in speaks.tournament_awards(conn, awards=_awards):
+        conn.execute(
+            "INSERT OR REPLACE INTO tournament_speaks_awards (tourn_id,"
+            " event_id, division, rank, person_id, name, school,"
+            " adjusted_points, raw_points, ballots) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (row["tourn_id"], row["event_id"], row["division"], row["rank"],
+             row["person_id"], row["name"], row["school"],
+             row["adjusted_points"], row["raw_points"], row["ballots"]),
+        )
+
+    # Roadmap 2.6: the motion archive, built from whatever NPDL sheet export
+    # sits in data/cache/ (see npdl_elo/motions.py's docstring for why Tabroom
+    # itself cannot supply this). Absent on a database that has never had one
+    # captured - that is not a publish failure, just an empty archive.
+    conn.execute("DELETE FROM motions")
+    _motion_result = motions.load_and_match(conn, params, str(CACHE))
+    for r in _motion_result["rows"]:
+        conn.execute(
+            "INSERT INTO motions (text, tournament_raw, season, tourn_id,"
+            " date, round_raw, gov_raw, opp_raw, gov_ballots, opp_ballots,"
+            " gov_score, expected_gov, categories, region, source)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (r["text"], r["tournament_raw"], r["season"], r["tourn_id"],
+             r["date"], r["round_raw"], r["gov_raw"], r["opp_raw"],
+             r["gov_ballots"], r["opp_ballots"], r["gov_score"],
+             r["expected_gov"], json.dumps(r["categories"]), r["region"],
+             _motion_result["stats"]["source"]),
         )
 
     conn.execute("DELETE FROM partnerships")
@@ -2687,6 +2981,8 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     for row in report.team_table(conn, matches, params, min_rounds=1, limit=10**9,
                                  state=state):
         a, b = sorted(row["person_ids"])
+        if a in optout_ids or b in optout_ids:
+            continue
         _pairs.append((a, b, row["team"], row["school"], row["team_elo"],
                        row["rounds"], row["wins"], row["win_pct"], row["seasons"]))
     conn.executemany(
@@ -2695,6 +2991,7 @@ def publish(conn: sqlite3.Connection, params: EloParams,
     conn.executescript(VIEWS)
 
     audit = speaks.audit(conn, awards=_awards)
+    speaks_adj_check = speaks.validate_adjustment(conn, awards=_awards)
     q = lambda s: conn.execute(s).fetchone()[0]  # noqa: E731
     facts = {
         "tournaments": q("SELECT COUNT(*) FROM tournaments"),
@@ -2731,6 +3028,26 @@ def publish(conn: sqlite3.Connection, params: EloParams,
         # leaderboard as a strict order - so it is counted and published rather
         # than left to be discovered.
         "inseparable_partners": _inseparable_partners(matches),
+        "speaks_adjustment_n": speaks_adj_check.get("n"),
+        "speaks_adjustment_baseline_mae": speaks_adj_check.get("baseline_mae"),
+        "speaks_adjustment_adjusted_mae": speaks_adj_check.get("adjusted_mae"),
+        "speaks_adjustment_mae_improvement": speaks_adj_check.get("mae_improvement"),
+        "speaks_adjustment_baseline_r2": speaks_adj_check.get("baseline_r2"),
+        "speaks_adjustment_adjusted_r2": speaks_adj_check.get("adjusted_r2"),
+        "judges_profiled": q(
+            f"SELECT COUNT(*) FROM judge_profiles WHERE rounds >= {judges.MIN_ROUNDS}"),
+        "judges_seen": q("SELECT COUNT(*) FROM judge_profiles"),
+        "motions_source": _motion_result["stats"]["source"],
+        "motions_sheet_rows": _motion_result["stats"]["sheet_rows"],
+        "motions_tournaments_matched": _motion_result["stats"].get("tournaments_matched"),
+        "motions_tournaments_unmatched": _motion_result["stats"].get("tournaments_unmatched"),
+        "motions_entries_matched": _motion_result["stats"].get("entries_matched"),
+        # Rounds published with no motion recorded anywhere - the honest
+        # denominator for "how much of the archive is this really".
+        "rounds_without_motion": q("SELECT COUNT(*) FROM rounds") - q(
+            "SELECT COUNT(DISTINCT tourn_id || ':' || round_raw) FROM motions"
+            " WHERE tourn_id IS NOT NULL"),
+        "optout_honoured": len(optout_ids),
     }
     conn.execute("DELETE FROM data_quality")
     for k, v in {**facts, **audit}.items():
@@ -2742,7 +3059,85 @@ def publish(conn: sqlite3.Connection, params: EloParams,
         conn.execute("UPDATE data_quality SET detail=? WHERE check_name=?",
                      (json.dumps(se_fit["points"]), "elo_se_fit"))
     conn.commit()
+
+    ms_facts = publish_ms(conn, params, optout_ids)
+    facts.update(ms_facts)
     return facts
+
+
+def publish_ms(conn: sqlite3.Connection, params: EloParams,
+               optout_ids: frozenset[int] = frozenset()) -> dict:
+    """Rate the middle-school-only pool separately (roadmap 1.27).
+
+    Same engine and the same params as the main pool, over an entirely
+    different pool of matches (`ratings.load_matches`'s `ms_filter="only"`):
+    every match whose tournament is 'ms', or whose event is division
+    'middle' inside an otherwise 'mixed' tournament. A middle schooler's
+    rating here says nothing about how they would fare on the high-school
+    circuit the main pool rates, so the two are never merged or compared -
+    this is its own scale, in its own tables.
+
+    A career that spans both levels is split cleanly rather than double
+    counted: this pass sees only that person's middle-school rounds, the
+    main pool (`ratings.load_matches`'s `ms_filter="exclude"`) sees only
+    their high-school ones, and neither carries the other's rounds into its
+    Elo state.
+    """
+    matches = load_matches(conn, ms_filter="only")
+    conn.execute("DELETE FROM ms_debater_ratings")
+    conn.execute("DELETE FROM ms_tournaments")
+    if not matches:
+        conn.commit()
+        return {"ms_debaters": 0, "ms_matches": 0, "ms_tournaments_rated": 0}
+
+    schools, leagues = load_schools(conn), load_leagues(conn)
+    speak_z = load_speaks(conn)
+    state, _ = run_elo(matches, params, schools=schools, leagues=leagues,
+                       speaks=speak_z)
+    people = {r["person_id"]: r for r in conn.execute("SELECT * FROM debaters")}
+
+    seasons: dict[int, set[int]] = {}
+    for m in matches:
+        for pid in m.gov + m.opp:
+            seasons.setdefault(pid, set()).add(m.season)
+
+    for pid in state.rating:
+        if pid in optout_ids:
+            continue
+        rating = state.display(pid)
+        person = people.get(pid)
+        games = state.games.get(pid, 0)
+        wins = state.wins.get(pid, 0.0)
+        display = (person["display_name"] if person else None) or f"Debater {pid}"
+        conn.execute(
+            "INSERT OR REPLACE INTO ms_debater_ratings (person_id, name, school,"
+            " elo, peak_elo, rounds, wins, win_pct, first_season, last_season,"
+            " seasons) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (pid, display, person["school"] if person else None,
+             round(rating, 1), round(state.peak.get(pid, rating), 1),
+             games, round(wins, 2), round(100 * wins / games, 1) if games else None,
+             min(seasons.get(pid, {0})), max(seasons.get(pid, {0})),
+             len(seasons.get(pid, ()))))
+
+    tourn_matches: Counter = Counter(m.tourn_id for m in matches)
+    tourn_people: dict[int, set] = defaultdict(set)
+    for m in matches:
+        for pid in m.gov + m.opp:
+            if pid not in optout_ids:
+                tourn_people[m.tourn_id].add(pid)
+    for tid, name, start, season, state_abbr, level in conn.execute(
+            "SELECT tourn_id, name, start, season, state, level FROM tournaments"):
+        if tid not in tourn_matches:
+            continue
+        conn.execute(
+            "INSERT OR REPLACE INTO ms_tournaments (tourn_id, name, start,"
+            " season, state, matches, debaters, level) VALUES (?,?,?,?,?,?,?,?)",
+            (tid, name, start, season, state_abbr, tourn_matches[tid],
+             len(tourn_people.get(tid, ())), level))
+
+    conn.commit()
+    return {"ms_debaters": len(state.rating), "ms_matches": len(matches),
+            "ms_tournaments_rated": len(tourn_matches)}
 
 
 def export_csv(conn: sqlite3.Connection) -> list[str]:

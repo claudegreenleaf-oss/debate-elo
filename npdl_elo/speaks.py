@@ -229,7 +229,9 @@ def collect(conn: sqlite3.Connection, adjust_judges: bool = True) -> list[dict]:
             "division": row["division"],
             "is_elim": row["is_elim"],
             "judge_id": row["judge_id"],
+            "match_id": row["match_id"],
             "z_adj": None,
+            "points_adj": None,
         })
 
     if adjust_judges:
@@ -237,6 +239,13 @@ def collect(conn: sqlite3.Connection, adjust_judges: bool = True) -> list[dict]:
         for a in out:
             if a["z"] is not None:
                 a["z_adj"] = a["z"] - judge_effect.get(a["judge_id"], 0.0)
+                sc = scales.get(a["event_id"])
+                # "What an average judge would have given": the same event
+                # mean/sd the raw z came from, applied to the judge-corrected
+                # z, so the units are points again rather than standard
+                # deviations. Roadmap 2.17.
+                if sc and sc.get("mean") is not None and sc.get("sd"):
+                    a["points_adj"] = sc["mean"] + a["z_adj"] * sc["sd"]
     return out
 
 
@@ -285,6 +294,10 @@ def by_debater(
         main_scale = max(scale_counts, key=scale_counts.get) if scale_counts else None
         same = sorted(a["points"] for a in valid if a["scale"] == main_scale)
         trimmed = same[1:-1] if len(same) > 4 else same
+        # Same dominant-scale restriction as `avg`: an "adjusted average" that
+        # mixed a 30-point career with a 100-point one would be meaningless.
+        padj = [a["points_adj"] for a in valid
+                if a["scale"] == main_scale and a["points_adj"] is not None]
 
         rows.append({
             "person_id": pid,
@@ -296,6 +309,7 @@ def by_debater(
             "scale": main_scale,
             "avg": round(statistics.fmean(same), 2) if same else None,
             "avg_trimmed": round(statistics.fmean(trimmed), 2) if trimmed else None,
+            "adjusted_mean": round(statistics.fmean(padj), 2) if padj else None,
             "best": round(max(same), 2) if same else None,
             "ballots": len(valid),
             "dropped": len(items) - len(valid),
@@ -306,6 +320,133 @@ def by_debater(
     for i, r in enumerate(rows, 1):
         r["rank"] = i
     return rows
+
+
+def tournament_awards(
+    conn: sqlite3.Connection, awards: list[dict] | None = None,
+) -> list[dict]:
+    """Roadmap 2.17's per-tournament half: who won speaks at each
+    tournament-event, judge-corrected, best adjusted average first.
+
+    A speaker award at a single tournament is normally handed out on the raw
+    total - so a debater who happened to draw a generous judge wins it purely
+    on that draw. This orders the same field on ``points_adj`` instead: each
+    ballot's points with that judge's fitted effect (see the module
+    docstring's ``points_z = judge_effect + debater_effect``) removed. Ties in
+    the raw total that a harsh-versus-generous draw created are exactly what
+    this is meant to break.
+
+    One row per (tourn_id, event_id, rank); ``adjusted_points``/``raw_points``
+    are that debater's own mean over their valid ballots at that tournament
+    only - a career average would defeat the point of a *per-tournament*
+    award.
+    """
+    if awards is None:
+        awards = collect(conn)
+    people = {r["person_id"]: r for r in conn.execute("SELECT * FROM debaters")}
+
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for a in awards:
+        if a["valid"] and a["points_adj"] is not None:
+            groups[(a["tourn_id"], a["event_id"], a["person_id"])].append(a)
+
+    by_event: dict[tuple, list[dict]] = defaultdict(list)
+    for (tid, eid, pid), items in groups.items():
+        person = people.get(pid)
+        by_event[(tid, eid)].append({
+            "tourn_id": tid,
+            "event_id": eid,
+            "division": items[0]["division"],
+            "person_id": pid,
+            "name": (person["display_name"] if person else None) or f"Debater {pid}",
+            "school": (person["school"] if person else None) or "",
+            "adjusted_points": round(statistics.fmean(a["points_adj"] for a in items), 2),
+            "raw_points": round(statistics.fmean(a["points"] for a in items), 2),
+            "ballots": len(items),
+        })
+
+    out = []
+    for key in sorted(by_event.keys()):
+        rows = by_event[key]
+        rows.sort(key=lambda r: (-r["adjusted_points"], r["person_id"]))
+        for i, r in enumerate(rows, 1):
+            r["rank"] = i
+            out.append(r)
+    return out
+
+
+def validate_adjustment(conn: sqlite3.Connection, awards: list[dict] | None = None,
+                        min_prior: int = 1) -> dict:
+    """Held-out check for roadmap 2.17: does the judge correction actually
+    help predict a debater's speaks, or does it just move the numbers around?
+
+    The judge-effect fit itself uses the FULL history (as the roadmap item
+    asks) - that part is not held out. What is held out is the *use* of the
+    fitted numbers: for every debater who has a tournament preceded by at
+    least ``min_prior`` earlier ones, this predicts their mean z at the next
+    tournament two ways - the mean of their prior RAW z's, and the mean of
+    their prior JUDGE-ADJUSTED z's - and scores each against what actually
+    happened there. Both predictors and the target are in z-score units (the
+    same event-normalised scale speaks.py already uses), so a 30-point career
+    and a 100-point one compare on equal footing; "raw speaks" here means the
+    unadjusted z, not the adjusted one, on both sides of the comparison.
+
+    Returns MAE and R^2 for each predictor plus the improvement, and the
+    number of (debater, tournament) transitions the comparison rests on.
+    """
+    if awards is None:
+        awards = collect(conn)
+
+    by_person_tourn: dict[tuple, list[dict]] = defaultdict(list)
+    for a in awards:
+        if a["valid"] and a["z"] is not None:
+            by_person_tourn[(a["person_id"], a["tourn_id"])].append(a)
+
+    per_person: dict[int, list[tuple]] = defaultdict(list)
+    for (pid, tid), items in by_person_tourn.items():
+        date = items[0]["date"]
+        z_mean = statistics.fmean(a["z"] for a in items)
+        adj = [a["z_adj"] for a in items if a["z_adj"] is not None]
+        z_adj_mean = statistics.fmean(adj) if adj else z_mean
+        per_person[pid].append((date, tid, z_mean, z_adj_mean))
+
+    baseline_err, adjusted_err, actual_vals = [], [], []
+    for pid, tourns in per_person.items():
+        tourns.sort(key=lambda t: (t[0], t[1]))   # chronological, ties by tourn_id
+        for i in range(min_prior, len(tourns)):
+            prior = tourns[:i]
+            actual = tourns[i][2]                  # target: that tournament's raw mean z
+            baseline_pred = statistics.fmean(t[2] for t in prior)
+            adjusted_pred = statistics.fmean(t[3] for t in prior)
+            baseline_err.append(actual - baseline_pred)
+            adjusted_err.append(actual - adjusted_pred)
+            actual_vals.append(actual)
+
+    n = len(actual_vals)
+    if n == 0:
+        return {"n": 0}
+
+    def mae(errs):
+        return statistics.fmean(abs(e) for e in errs)
+
+    def r2(errs, actuals):
+        mean_a = statistics.fmean(actuals)
+        ss_res = sum(e * e for e in errs)
+        ss_tot = sum((a - mean_a) ** 2 for a in actuals)
+        return 1.0 - ss_res / ss_tot if ss_tot > 0 else None
+
+    def _round(v):
+        return round(v, 4) if v is not None else None
+
+    baseline_mae, adjusted_mae = mae(baseline_err), mae(adjusted_err)
+    return {
+        "n": n,
+        "baseline_mae": round(baseline_mae, 4),
+        "adjusted_mae": round(adjusted_mae, 4),
+        "mae_improvement": round(baseline_mae - adjusted_mae, 4),
+        "baseline_r2": _round(r2(baseline_err, actual_vals)),
+        "adjusted_r2": _round(r2(adjusted_err, actual_vals)),
+    }
 
 
 def audit(conn: sqlite3.Connection, awards: list[dict] | None = None) -> dict:

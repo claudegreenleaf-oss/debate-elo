@@ -1,0 +1,23 @@
+# Debate Elo opt-out list.
+#
+# One entry per line: a Tabroom person id, OR an exact display name (as it
+# appears on the site), a TAB, then a reason. The reason is kept for our own
+# records and is never shown publicly. Lines starting with # are comments;
+# blank lines are ignored.
+#
+# To request removal: email OPTOUT_EMAIL_PLACEHOLDER with your name (exactly
+# as it appears on the site) or your Tabroom person id, and we will add an
+# entry here.
+#
+# Honoured by npdl_elo.optout / npdl_elo.publish at publish time: the
+# person's rating, season and partnership rows are removed from every
+# published table and from the bundle, and their name is replaced with
+# "Withdrawn debater" wherever a round involving them is still shown to an
+# opponent (their matches stay in the data so opponents' ratings remain
+# correct - see npdl_elo/optout.py for exactly what "honoured" means).
+#
+# Add an entry with:
+#   PYTHONPATH=. python -m tools.optout add <id-or-"Exact Name"> "<reason>"
+#
+# Example (commented out):
+# 123456	requested removal, 2026-09-17

@@ -6,6 +6,7 @@ import json
 import logging
 import sys
 from dataclasses import asdict
+from pathlib import Path
 
 from . import build as build_mod
 from . import bundle as bundle_mod
@@ -29,6 +30,18 @@ def _params_path():
 
 def _reports():
     return config.reports_dir()
+
+
+def _site_dist(fmt: str) -> Path:
+    """Where `site` writes for one format.
+
+    Parli keeps the original `site/dist` - deploy.sh, bookmarks and the site
+    verifier all hardcode it, and it is the only one anything actually
+    publishes. Every other format gets a sibling `site/dist-<fmt>` so it can be
+    built and inspected without overwriting what deploy.sh reads.
+    """
+    name = "dist" if fmt == config.DEFAULT_FORMAT else f"dist-{fmt}"
+    return ROOT / "site" / name
 
 
 def _load_params() -> EloParams:
@@ -308,6 +321,25 @@ def cmd_publish(args):
           ' FROM v_debaters ORDER BY elo DESC LIMIT 20"')
 
 
+def cmd_points(args):
+    """Materialise npdl_points / npdl_season_points (roadmap 2.11)."""
+    if args.fmt != config.DEFAULT_FORMAT:
+        sys.exit("`points` implements the NPDL's own rules, which are a "
+                 f"parliamentary-debate artefact; it does not apply to --format {args.fmt}.")
+    from . import npdl_points_db
+    conn = db.connect()
+    facts = npdl_points_db.materialise(conn)
+    unscored = facts.pop("unscored")
+    for k, v in facts.items():
+        print(f"  {k:28} {v}")
+    print(f"\nunscored: {len(unscored)} entries could not be classified")
+    by_reason: dict[str, int] = {}
+    for u in unscored:
+        by_reason[u["reason"]] = by_reason.get(u["reason"], 0) + 1
+    for reason, n in sorted(by_reason.items(), key=lambda kv: -kv[1]):
+        print(f"  {n:6}  {reason}")
+
+
 def cmd_serve(args):
     """Serve the built page on localhost.
 
@@ -352,21 +384,27 @@ def cmd_site(args):
     Same first step as ``page``: re-export the bundle from the current
     connection, so the site is built from what the engine holds now rather than
     from whatever ``data/bundle.json`` happened to be left over. Then hand it to
-    site/build.py, which regenerates the data files and assembles dist/.
+    site/build.py, which regenerates the data files and assembles the output
+    directory - ``site/dist`` for parli, ``site/dist-<fmt>`` for everything
+    else, so building another format never overwrites what deploy.sh reads.
     """
     import subprocess, sys as _sys
     conn = db.connect()
-    path = bundle_mod.write(conn, _load_params())
-    size = os.path.getsize(path) / 1e6
-    print(f"bundle  {path}  ({size:.2f} MB)")
+    bundle_path = bundle_mod.write(conn, _load_params())
+    size = os.path.getsize(bundle_path) / 1e6
+    print(f"bundle  {bundle_path}  ({size:.2f} MB)")
+    out = _site_dist(args.fmt)
     build = ROOT / "site" / "build.py"
-    cmd = [_sys.executable, str(build)]
+    cmd = [_sys.executable, str(build), "--bundle", str(bundle_path), "--dist", str(out)]
     if args.shell_only:
         cmd.append("--shell-only")
     subprocess.run(cmd, check=True)
-    out = ROOT / "site" / "dist"
     print(f"\nServe it:\n  python3 -m http.server 8731 --directory {out}")
-    print(f"Publish it:\n  ./site/deploy.sh")
+    if args.fmt == config.DEFAULT_FORMAT:
+        print(f"Publish it:\n  ./site/deploy.sh")
+    else:
+        print(f"({config.format_meta()['label']} is not deployed; "
+              f"site/deploy.sh always publishes site/dist.)")
 
 
 def cmd_ask(args):
@@ -569,6 +607,9 @@ def main(argv=None):
     p = sub.add_parser("publish", help="clean the data and materialise ratings + views")
     p.add_argument("--no-csv", action="store_true")
     p.set_defaults(func=cmd_publish)
+
+    p = sub.add_parser("points", help="materialise NPDL points (roadmap 2.11)")
+    p.set_defaults(func=cmd_points)
 
     p = sub.add_parser("page", help="build the standalone search page (one HTML file)")
     p.set_defaults(func=cmd_page)

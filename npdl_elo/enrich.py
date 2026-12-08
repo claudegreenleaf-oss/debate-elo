@@ -89,6 +89,48 @@ MILESTONES = [(300, "V"), (200, "IV"), (100, "III"), (50, "II"), (25, "I")]
 # Extra rating views. Each carries the one-line explanation the page shows on
 # hover, because a number nobody can interpret is worse than no number.
 RATING_NOTES = {
+    # school_series[school][i] is [season, count, meanElo, rounds, maxElo,
+    # elimApps, novices, noviceRetained, noviceConverted, bestTeam, bestTeamElo] -
+    # the first three positions predate the school program view (roadmap 2.9)
+    # and are read positionally by index.dc.html's "Entries by season" chart,
+    # so they never move; these keys describe the eight appended after them.
+    # See site/README.md "The data" for the authoritative field-by-field spec.
+    "school_series_rounds": "Rounds debated by the programme's rated debaters "
+                            "that season (3+ rounds each to count).",
+    "school_series_max_elo": "The highest current rating on the roster that "
+                             "season - not the peak any of them ever reached, "
+                             "just where they stood then.",
+    "school_series_elim_apps": "Elimination-round appearances by the "
+                               "programme's debaters that season - one per "
+                               "debate, so a team that broke to quarters and "
+                               "won three rounds counts three times.",
+    "school_series_novices": "Debaters this programme rated in the novice "
+                             "division that season.",
+    "school_series_novice_retained": "Of that season's novices, how many are "
+                                     "still rated for this SAME programme the "
+                                     "next season, in any division. A novice "
+                                     "who transfers schools does not count, "
+                                     "even if they kept debating.",
+    "school_series_novice_converted": "Of that season's novices, how many "
+                                      "reached the open division for this "
+                                      "same programme the next season - a "
+                                      "subset of retained.",
+    "school_series_best_team": "The programme's strongest partnership active "
+                               "that season, by all-time team rating - not a "
+                               "snapshot of how good they were AT that "
+                               "season, since no per-season team rating is "
+                               "kept.",
+    "predictor": "Win chance from the prediction model, which is a different model "
+                 "from the rating. The rating is one number per debater and has to "
+                 "stay readable; a forecast has no such duty, so this one also uses "
+                 "recent speaker points, the strength of the field each side has "
+                 "faced, how long since they last debated, how far each sits below "
+                 "their own peak, and the size of the panel. It is right about 67% "
+                 "of the time, against the rating alone at 64%.",
+    "predictor_range": "How far off that win chance could be. Measured on rounds "
+                       "the model had never seen rather than assumed from a formula: "
+                       "in nine cases out of ten the real rate landed inside this "
+                       "band.",
     "elo": "Current rating. Every round moves it by how surprising the result was, "
            "scaled by how much is already known about each debater. It is one "
            "noisy estimate, so a debater still improving can sit above their own "
@@ -113,6 +155,15 @@ RATING_NOTES = {
     "rank_range": "Where this debater could sit if their rating were off by its "
                   "standard error in either direction: the rank of rating plus "
                   "error to the rank of rating minus error.",
+    "npdl_rank": "This debater's individual rank in the NPDL's own current-season "
+                 "points system (Article XXI.8): the rank they would have gotten "
+                 "with one partner all season, from their best five tournament "
+                 "results. A separate, parli-only ranking from this site's Elo - "
+                 "blank for anyone with no NPDL-eligible result this season.",
+    "npdl_points": "A team's point total under the NPDL's own rules (Article XXI): "
+                   "best five tournament results, weighted 1, 0.9, 0.6, 0.3, 0.1. "
+                   "Ported from the league's published calculator and rules, not "
+                   "this site's rating system.",
     # No notes for peak_posterior / peak_lcb / drift_band: the batch ranking
     # model that produced them is built but not shipped, so a tooltip for them
     # would describe a column the bundle does not carry.
@@ -159,6 +210,150 @@ RATING_NOTES = {
     "partial": "Fewer matches than three quarters of the entries: most of this "
                "tournament's ballots were never published, so its figures cover "
                "only part of the field.",
+    # Tournament simulator (site/sim.js, npdl_elo/sim.py) and partner optimizer
+    # (site/sim.js, npdl_elo/partner.py) run entirely in the browser from
+    # bundle.params and each debater's current elo, so these keys never appear
+    # as bundle table columns -- they document the numbers those two panels
+    # show, for whichever agent wires the UI up to them.
+    "break_prob": "Share of simulated runs of this tournament in which this team "
+                  "made the elimination bracket. It comes from thousands of "
+                  "randomised replays of the whole event, not one prediction, "
+                  "so a team can show 80% and still miss: that is one team in "
+                  "five doing exactly that.",
+    "expected_prelim_wins": "Average prelim win count across every simulated "
+                            "run, which is a smoother number than any single "
+                            "outcome and will rarely land on a whole number.",
+    "elim_depth": "How far a team is simulated to advance once it breaks: 0 is "
+                  "missing the break entirely, 1 is a first-round elim loss, "
+                  "and the top value is winning the whole bracket. Shown as a "
+                  "distribution because a team's actual tournament is one "
+                  "draw from it, not the average.",
+    "meet_prob": "Chance two teams are simulated to face each other at some "
+                 "point in the tournament, prelims or elims. Depends on the "
+                 "whole field's records, not just these two teams' ratings, "
+                 "because pairing is by record within the field.",
+    "partner_synergy": "How much better or worse this pair did than their two "
+                       "individual ratings alone would have predicted, over "
+                       "the rounds they have actually played together. "
+                       "Measured but NOT used to pick a recommended pairing: "
+                       "checked against the following season's results for "
+                       "the same pairs and it did not predict anything "
+                       "(r = 0.04, 95% interval crossing zero, see "
+                       "tools/partner_synergy_check.py) -- shown here only as "
+                       "a look back at one pair's own history.",
+    # Scouting export (roadmap 2.3).
+    "gov_w": "Wins on Government, counting a 2-1 panel as two thirds of a win.",
+    "gov_l": "Losses on Government, the complement of gov_w.",
+    "opp_w": "Wins on Opposition, counting a 2-1 panel as two thirds of a win.",
+    "opp_l": "Losses on Opposition, the complement of opp_w.",
+    "elim_w": "Wins in elimination rounds only - see prelim_w for the preliminary "
+              "half of the same record.",
+    "elim_l": "Losses in elimination rounds only.",
+    "prelim_w": "Wins in preliminary rounds only. prelim_w plus elim_w is the "
+                "same total as wins.",
+    "prelim_l": "Losses in preliminary rounds only.",
+    # Rising-team tracker (roadmap 2.14). movers.velocity() is rating change
+    # divided by rounds-plus-a-shrinkage-constant, so a three-round hot streak
+    # is discounted far more than a real season-long trend of the same size -
+    # see npdl_elo/movers.py for the validation behind the shipped constant.
+    "velocity": "How fast this rating is moving, not just how far: the rating "
+                "change this season divided by rounds played plus a shrinkage "
+                "constant, so a three-round hot streak counts for much less "
+                "than a real trend over a full season of the same size.",
+    "d30": "Rating change in this debater's last 30 days of activity this season.",
+    "d60": "Rating change in this debater's last 60 days of activity this season.",
+    "d90": "Rating change in this debater's last 90 days of activity this season.",
+    "d_season": "Rating change so far this season, result-driven only - it "
+                "excludes the between-season regression applied on arrival.",
+    # Development curves (roadmap 2.5).
+    "curve_pct": "Roughly where this rating sits against other careers at the "
+                 "same round count, from the development curve for this "
+                 "debater's own debut season (or the whole dataset, if that "
+                 "season is too thin to chart on its own). 50 is typical for "
+                 "this many rounds in; 90 is a rare pace.",
+    # Recap (roadmap 2.2), inside results[tourn_id].recap.
+    "upsets": "The result the rating engine was most confident about and got "
+              "wrong: the win probability shown is what it forecast for the "
+              "side that actually won, before the round was played.",
+    "champions": "The winner of each division's final. A round the panel split "
+                 "exactly even crowns nobody rather than guessing.",
+    # Judge profiles (roadmap 2.4). See npdl_elo/judges.py.
+    "rounds_judged": "Rounds this judge has a ballot on record for. Profiles "
+                     "below 15 show this and nothing else - not enough rounds "
+                     "to trust a rate.",
+    "gov_lean": "How far this judge's actual gov win rate sits from what the "
+                "debaters' own ratings would predict for the same rounds. "
+                "Positive means gov did better in front of this judge than "
+                "the ratings expected; negative means opp did. Not a raw gov "
+                "win rate - a judge who mostly sees strong-gov rounds by "
+                "chance would show a high one for a reason that has nothing "
+                "to do with the judge, which is exactly what this corrects for.",
+    "panel_agreement": "On panels of 3 or more with a clear majority, how "
+                       "often this judge's vote matched the panel's. Low "
+                       "values mean a judge who often sees the round "
+                       "differently from the other panelists in the room, "
+                       "not that a decision was wrong.",
+    "speaks_generosity": "This judge's mean speaker points minus the mean of "
+                         "every other judge at the same tournament, on this "
+                         "judge's own most common points scale. Positive "
+                         "means generous.",
+    "schools_top5": "The five schools this judge has judged most often, with "
+                    "how many times.",
+    # Judge-adjusted speaks (roadmap 2.17). See npdl_elo/speaks.py.
+    "speaks_adj": "Speaker points with the judge's own generosity removed: "
+                  "what an average judge would have given, in the same "
+                  "points as the raw average. Uses the same judge-effect fit "
+                  "as z_adj_mean, converted back from standard deviations "
+                  "into points.",
+    "adjusted_points": "This debater's mean speaker points at this "
+                       "tournament, judge-corrected - the ordering a speaker "
+                       "award would use if a harsh or generous judge draw "
+                       "did not decide it.",
+    # Motion archive (roadmap 2.6). See npdl_elo/motions.py.
+    "expected_gov": "The gov win rate the debaters' own ratings would predict "
+                    "for the rounds this motion was used in. A motion is "
+                    "skewed when the actual gov win rate sits far from this, "
+                    "and not skewed just because gov happened to win more - "
+                    "the teams may simply have been stronger.",
+    # Topic skew (LD, PF, policy only - parli's motion is set per round by the
+    # tournament, not a national wording committee, so it has no calendar).
+    # See npdl_elo/topics.py and tools/topic_skew.py.
+    "topic_skew": "How much more (or less) often side 1 won this topic than the "
+                  "ratings already expected, as a share of rounds. Zero means "
+                  "side 1 won exactly as often as the debaters' own strength "
+                  "predicted; a topic can still look one-sided in the raw score "
+                  "and show no skew here if the stronger side simply drew it "
+                  "more often.",
+    "topic_expected_aff": "What side 1's win rate on this topic would be if "
+                          "nothing but each round's ratings decided it: the "
+                          "average, over every round on this topic, of the "
+                          "chance the engine gave side 1 before the round was "
+                          "debated. Skew is the observed rate minus this one. "
+                          "Adjusted so the model's overall predicted rate for "
+                          "the whole format matches its overall observed rate, "
+                          "so a stale side-balance setting cannot show up as "
+                          "the same skew on every topic.",
+    "topic_ci": "A 95% confidence interval on the observed win rate: the range "
+               "the true rate plausibly falls in, given how many rounds this "
+               "topic has. A narrow range means many rounds were debated on "
+               "this topic; a wide one means few were, and the observed number "
+               "could easily move if more were played.",
+    "topic_multiple_comparison": "Dozens of topics are checked against this "
+                                 "test at once, and at the 95% level chance "
+                                 "alone flags about one in twenty even when "
+                                 "nothing is actually skewed. The count shown "
+                                 "next to a topic list is how many would be "
+                                 "expected to look skewed by luck alone, for "
+                                 "comparison against how many actually do.",
+    "topic_positions": "The most common positions run on this topic, from "
+                       "published round reports where available. Not every "
+                       "topic has this data; where it is missing, the topic's "
+                       "other numbers are unaffected. Only teams that publish "
+                       "their rounds appear here at all - mostly national "
+                       "circuit programmes - so this describes the disclosed "
+                       "rounds, not everyone who debated the topic. The "
+                       "'disclosed' count next to it says how many of the "
+                       "topic's rounds that covers.",
 }
 
 
@@ -202,9 +397,16 @@ def replay(conn: sqlite3.Connection, params: EloParams) -> dict:
 
     What stays here is the presentation join - round labels, panels, break
     depth, performance ratings - which is genuinely this module's job.
+
+    The returned dict also carries ``preds``: the same out-of-sample
+    ``Pred`` list run_elo always produces, i.e. the genuine pre-match
+    forecast for every round (``expected`` is P(government wins) using only
+    what was known before the round). bundle._recap reads this for the
+    "biggest upset" - the round the engine was most confident about and got
+    wrong - rather than re-running the engine a second time.
     """
     matches = load_matches(conn)
-    state, _ = run_elo(matches, params, record_rounds=True,
+    state, preds = run_elo(matches, params, record_rounds=True,
                        schools=load_schools(conn), leagues=load_leagues(conn),
                        speaks=load_speaks(conn))
 
@@ -302,7 +504,7 @@ def replay(conn: sqlite3.Connection, params: EloParams) -> dict:
            for pid, n in state.sos_n.items() if n}
 
     return {"history": history, "breaks": breaks, "rating": rating, "games": games,
-            "perf": perf, "sos": sos, "form": form}
+            "perf": perf, "sos": sos, "form": form, "preds": preds}
 
 
 def assign_titles(conn: sqlite3.Connection) -> dict[int, str]:
@@ -327,7 +529,8 @@ def assign_titles(conn: sqlite3.Connection) -> dict[int, str]:
     return titles
 
 
-def partnership_ratings(conn: sqlite3.Connection, params: EloParams) -> dict:
+def partnership_ratings(conn: sqlite3.Connection, params: EloParams,
+                        record_history: bool = False) -> dict:
     """Rate partnerships as entities in their own right.
 
     A team's mean member rating answers "how good are these two people". It does
@@ -340,12 +543,20 @@ def partnership_ratings(conn: sqlite3.Connection, params: EloParams) -> dict:
 
     The two numbers disagreeing is the interesting part: a pair rated well above
     its members has more than the sum of them.
+
+    With ``record_history``, the returned dict also carries ``history``: for
+    each team key, one ``(date, season, delta)`` tuple per round, in match
+    order. This is the same shape movers.py reads for a debater's own
+    trajectory, so the rising-team tracker can be built from one function
+    whichever kind of entity it is looking at. Off by default because nothing
+    else here needs it and it is one more list per partnership.
     """
     matches = load_matches(conn)
     rating: dict[tuple, float] = {}
     games: dict[tuple, int] = {}
     peak: dict[tuple, float] = {}
     wins: dict[tuple, float] = {}
+    history: dict[tuple, list] = defaultdict(list)
     import math
 
     def key(team):
@@ -361,16 +572,25 @@ def partnership_ratings(conn: sqlite3.Connection, params: EloParams) -> dict:
 
     for m in matches:
         g, o = key(m.gov), key(m.opp)
-        eg = expected(get(g), get(o), params.side_adv)
+        rg0, ro0 = get(g), get(o)
+        eg = expected(rg0, ro0, params.side_adv)
         delta = m.gov_score - eg
         weight = (m.n_ballots ** params.panel_exp) if params.panel_exp else 1.0
         if m.is_elim:
             weight *= params.elim_weight
-        rating[g] = get(g) + k_for(g) * weight * delta
-        rating[o] = get(o) - k_for(o) * weight * delta
+        dg = k_for(g) * weight * delta
+        do = -k_for(o) * weight * delta
+        rating[g] = rg0 + dg
+        rating[o] = ro0 + do
+        if record_history:
+            history[g].append((m.date[:10], m.season, dg))
+            history[o].append((m.date[:10], m.season, do))
         for t, sc in ((g, m.gov_score), (o, 1 - m.gov_score)):
             games[t] = games.get(t, 0) + 1
             wins[t] = wins.get(t, 0.0) + sc
             peak[t] = max(peak.get(t, BASE_RATING), rating[t])
 
-    return {"rating": rating, "games": games, "peak": peak, "wins": wins}
+    out = {"rating": rating, "games": games, "peak": peak, "wins": wins}
+    if record_history:
+        out["history"] = dict(history)
+    return out

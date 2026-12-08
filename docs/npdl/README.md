@@ -56,3 +56,95 @@ out, and these are DIFFERENT formulas, not adjustments:
   half value.
 
 `rankings-explanation.txt` is the NPDL's prose explanation of the reasoning.
+
+## Verification status
+
+`npdl_points_db.VERIFIED_AGAINST_NPDL_SHEETS` is **False**, so `npdl_rank`
+ships null and the bundle carries `npdl_points_verified: false`. What follows
+is the exact residual as of the 2026-09-17 reconciliation, measured by
+`tools/verify_npdl_tournaments.py` (level 1), `tools/verify_npdl_rows.py`
+(level 2) and `tools/verify_npdl_points.py` (level 3).
+
+**Level 1, the tournament tab** (`rank_<season>_751701561_1.csv`, joined by
+the tourn_id in its Results URL, so no name matching):
+
+| season | open field | N/JV field | AFS | open elim field | prelims | break penalty |
+|---|---|---|---|---|---|---|
+| 2025 | 97.1% | 94.9% | 91.4% | 95.7% | 95.7% | 95.7% |
+| 2024 | 82.0% | 89.2% | 78.0% | 100% | 100% | 98.3% |
+| 2023 | 84.6% | 95.5% | 47.6% | 96.6% | 100% | 92.2% |
+
+2025's open field was 78.6% before this pass. What is left:
+
+- Two 2025 tournaments (SCDL Fall, CFL 1) publish no results table, and our
+  real-ballot fallback is one team over the sheet at each. Nothing in the dump
+  distinguishes the extra team.
+- Two 2025 tournaments (NYPDL October OL, NYPDL January) have a first elim
+  round whose rooms contain byes, and the sheet counts one team more than the
+  dump records in it. This is what keeps the break-percentage penalty at
+  95.7%, and it accounts for 27 per-team rows.
+- 2024 is held back by Tabroom gaps rather than rules: CBSR 2 publishes 7 of
+  the sheet's 33 entries and NYPDL November I-P 72 of 85.
+- **2023's AFS column does not equal its own Open Field plus N/JV Field at 27
+  of its 67 tournaments.** 2024 and 2025 are internally consistent at every
+  tournament. This is a property of the 2023 workbook, and since base_points
+  is looked up from AFS it is also why 2023's per-team agreement is low.
+
+**Level 2, the per-team-per-tournament tab** (`rank_<season>_0_1.csv`, joined
+by tourn_id plus canonical school and both surnames, falling back to a surname
+pair unique at that tournament). 2019 to 2022 have no such tab.
+
+| season | rows joined | result | base_points | walkovers | prelim/break adj | calc_points |
+|---|---|---|---|---|---|---|
+| 2025 | 76.4% | 95.0% | 91.2% | 100% | 96.4% | **88.8%** |
+| 2024 | 69.5% | - | - | - | - | **76.7%** |
+| 2023 | 74.3% | - | - | - | - | **26.9%** |
+
+The join, not the arithmetic, is the ceiling. Of 2025's 371 unjoined rows, 263
+are at tournaments where we scored no team at all (Tabroom published results
+we could not ingest), 90 have no team of ours with those surnames, and 18 name
+a tournament the NPDL's own tournament tab does not carry. Requiring a school
+match as well would drop a further 377: `entries.school` is empty or a
+coaching service's name ("ivy", "alannahdebates", "liangyiyouthl") often
+enough that it cannot gate the join.
+
+Among joined 2025 rows, the remaining 11.2 percent is: 36 rows where the NPDL
+reads its own elim points table a row high for octos and doubles (they give 10
+for octos at AFS 43 through 64, where the table gives 7 to 9; Q, S, F and C
+agree with our port at every AFS band in both seasons), 27 from the elim-field
+byes above, 16 where every component agrees but our XXI.3.B.2 points floor is
+higher than theirs, and 14 XXI.4.C qualifier rows whose alternate-or-qualifier
+role Tabroom does not record.
+
+2024 additionally loses 68 rows to one disagreement: **the 2024 NPDL TOC did
+not apply the break-percentage penalty its own 2025 tab applies and XXI.4.A
+requires** ("Break percentage penalties shall be the same as for
+invitationals"). The engine follows the article and the current season, so it
+is one point below the 2024 sheet on all 68.
+
+**Level 3, the team-season tab** (`rank_<season>_510724239_1.csv`): 2025
+matches 79.9% of the sheet's 835 teams and agrees exactly on 56.1% of those
+(was 37%); 2024 matches 74.1% and agrees on 49.8%. A season total is the
+weighted best five, so it is only as good as the product of five per-row
+results; 88.8% per row compounds to about the 56% seen. Season totals will
+not move much until level 2 is near-exact.
+
+**To flip the flag**, re-run all three tools and require: level 1 essentially
+complete on 2024 and 2025, and level 2 calc_points above 95% among joined rows
+on both. Nothing else in the engine should be taken as verified in the
+meantime.
+
+## Manual adjustments
+
+`data/npdl_manual_adjustments.csv` (optional, absent by default) carries
+XXI.10 / XXI.6.E adjustments the Board made by hand, which no Tabroom data can
+reproduce. Columns: `tourn_id, school, surname_a, surname_b, manual_adj`.
+Every row it holds is added to that team's points at that tournament and is
+labelled in the verifier's output, so a hand adjustment is never mistaken for
+a computed one.
+
+Do **not** copy the NPDL sheet's own `manual_adj` column into it wholesale.
+On the 2025 tab that column is how the workbook carries the NPDL TOC's elim
+credits (champion 20, semis 10, quarters 6, octos 2), which XXI.4.A specifies
+and `toc_points` already computes; loading them would double-count. The 2024
+tab puts the same credits in `base_points` instead.

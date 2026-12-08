@@ -22,7 +22,7 @@ def conn(tmp_path):
 
 
 def add_award(conn, *, event_id=10, round_id=100, match_id=None, ballot_id=1,
-              person_id=1, points=28.0, entry=1):
+              person_id=1, points=28.0, entry=1, judge_id=900):
     if match_id is None:
         match_id = ballot_id
     conn.execute(
@@ -33,7 +33,7 @@ def add_award(conn, *, event_id=10, round_id=100, match_id=None, ballot_id=1,
     )
     conn.execute(
         "INSERT OR REPLACE INTO ballots VALUES (?,?,?,?,?,?,?)",
-        (ballot_id, match_id, entry, 900, "J", 1, 1),
+        (ballot_id, match_id, entry, judge_id, f"J{judge_id}", 1, 1),
     )
     conn.execute("INSERT OR IGNORE INTO debaters (person_id) VALUES (?)", (person_id,))
     conn.execute("INSERT INTO speaker_points VALUES (?,?,?)", (ballot_id, person_id, points))
@@ -224,3 +224,135 @@ def test_judge_adjustment_reaches_the_debater_table(conn):
     rows = {r["person_id"]: r for r in speaks.by_debater(conn, min_ballots=5)}
     assert rows[1]["z_adj_mean"] is not None
     assert rows[2]["z_adj_mean"] is not None
+
+
+# --- judge-adjusted speaks, roadmap 2.17 ------------------------------------
+
+def test_adjusted_mean_is_in_points_not_z(conn):
+    """adjusted_mean must land near `avg` (points), not near z_adj_mean."""
+    # A little spread is needed or the event's own sd is 0 and no z is
+    # computed at all (a real field is never perfectly uniform anyway).
+    pts = [27.0, 28.0, 29.0] * 7
+    for i, p in enumerate(pts, start=1):
+        add_award(conn, ballot_id=i, match_id=i, person_id=1, points=p)
+    rows = {r["person_id"]: r for r in speaks.by_debater(conn, min_ballots=5)}
+    r = rows[1]
+    assert r["adjusted_mean"] is not None
+    assert r["avg"] == pytest.approx(28.0)
+    # A single-judge career gets no correction: adjusted_mean must equal avg.
+    assert r["adjusted_mean"] == pytest.approx(r["avg"], abs=0.05)
+
+
+def test_adjusted_mean_removes_a_real_judge_bias(conn):
+    """A debater seen only by a harsh judge should adjust UP toward the
+    generous judge's level, once enough shared debaters connect the two."""
+    # A shared pool of debaters seen by both judges ties the two together,
+    # so the ALS fit can tell "harsh judge" from "weaker debaters": each of
+    # them gets 26 from the harsh judge (901) and 28 from the generous one
+    # (902). Person 1 is seen ONLY by the harsh judge.
+    for i in range(1, 21):
+        add_award(conn, ballot_id=i, match_id=i, person_id=100 + i, points=26.0,
+                  judge_id=901)
+        add_award(conn, ballot_id=1000 + i, match_id=1000 + i, person_id=100 + i,
+                  points=28.0, judge_id=902)
+    for i in range(1, 21):
+        add_award(conn, ballot_id=2000 + i, match_id=2000 + i, person_id=1,
+                  points=26.0, judge_id=901)
+    rows = {r["person_id"]: r for r in speaks.by_debater(conn, min_ballots=5)}
+    # Person 1 is seen only by the judge who otherwise gives 26 where the
+    # shared pool gets 28 elsewhere - the correction should lift them above
+    # their raw 26.
+    assert rows[1]["adjusted_mean"] > rows[1]["avg"]
+
+
+def test_validate_adjustment_improves_prediction_when_judge_bias_is_real():
+    """Hand-built z/z_adj so the predictive comparison itself is under test,
+    independent of how well fit_judge_effects recovers any one bias."""
+    awards = []
+    for k in range(1, 16):
+        # This group's tournament-A ballot was marked down by a harsh judge;
+        # z_adj is what an average judge would have given (matches the truth
+        # that shows up, unbiased, at tournament B).
+        awards.append({"person_id": k, "tourn_id": "A", "date": "2024-01-01",
+                        "valid": True, "z": -0.5, "z_adj": 0.5})
+        awards.append({"person_id": k, "tourn_id": "B", "date": "2024-02-01",
+                        "valid": True, "z": 0.5, "z_adj": 0.5})
+    for k in range(16, 31):
+        # This group drew a neutral judge throughout - nothing to correct.
+        awards.append({"person_id": k, "tourn_id": "A", "date": "2024-01-01",
+                        "valid": True, "z": 0.5, "z_adj": 0.5})
+        awards.append({"person_id": k, "tourn_id": "B", "date": "2024-02-01",
+                        "valid": True, "z": 0.5, "z_adj": 0.5})
+    result = speaks.validate_adjustment(None, awards=awards)
+    assert result["n"] == 30
+    assert result["adjusted_mae"] < result["baseline_mae"]
+    assert result["mae_improvement"] == pytest.approx(0.5, abs=1e-6)
+    # R^2 is undefined here (every target value is the same 0.5, so the target
+    # has no variance for anything to explain) - see test_r2_reported_when_the_
+    # target_actually_varies for the case where it is.
+    assert result["baseline_r2"] is None and result["adjusted_r2"] is None
+
+
+def test_r2_reported_when_the_target_actually_varies():
+    # Same harsh-judge story, but the underlying truth differs per person so
+    # the target has real variance and R^2 is well-defined.
+    awards = []
+    for k in range(1, 21):
+        truth = 0.1 * k
+        awards.append({"person_id": k, "tourn_id": "A", "date": "2024-01-01",
+                        "valid": True, "z": truth - 1.0, "z_adj": truth})
+        awards.append({"person_id": k, "tourn_id": "B", "date": "2024-02-01",
+                        "valid": True, "z": truth, "z_adj": truth})
+    result = speaks.validate_adjustment(None, awards=awards)
+    assert result["baseline_r2"] is not None
+    assert result["adjusted_r2"] is not None
+    assert result["adjusted_r2"] > result["baseline_r2"]
+
+
+def test_validate_adjustment_empty_is_reported_not_raised():
+    assert speaks.validate_adjustment(None, awards=[]) == {"n": 0}
+
+
+def test_validate_adjustment_is_deterministic():
+    awards = [{"person_id": 1, "tourn_id": "A", "date": "2024-01-01", "valid": True,
+              "z": 0.1, "z_adj": 0.2},
+              {"person_id": 1, "tourn_id": "B", "date": "2024-02-01", "valid": True,
+              "z": 0.3, "z_adj": 0.3}]
+    a = speaks.validate_adjustment(None, awards=awards)
+    b = speaks.validate_adjustment(None, awards=awards)
+    assert a == b
+
+
+def test_tournament_awards_orders_by_adjusted_points_not_raw(conn):
+    awards = [
+        {"tourn_id": 1, "event_id": 10, "division": "open", "person_id": 1,
+         "valid": True, "points": 26.0, "points_adj": 29.0},
+        {"tourn_id": 1, "event_id": 10, "division": "open", "person_id": 2,
+         "valid": True, "points": 28.0, "points_adj": 27.0},
+    ]
+    rows = speaks.tournament_awards(conn, awards=awards)
+    # Raw points would rank person 2 first; the judge-corrected order flips it.
+    assert [r["person_id"] for r in rows] == [1, 2]
+    assert rows[0]["rank"] == 1
+    assert rows[0]["adjusted_points"] == pytest.approx(29.0)
+
+
+def test_tournament_awards_ignores_invalid_and_unadjusted_awards(conn):
+    awards = [
+        {"tourn_id": 1, "event_id": 10, "division": "open", "person_id": 1,
+         "valid": False, "points": 99.0, "points_adj": 99.0},
+        {"tourn_id": 1, "event_id": 10, "division": "open", "person_id": 2,
+         "valid": True, "points": 28.0, "points_adj": None},
+    ]
+    assert speaks.tournament_awards(conn, awards=awards) == []
+
+
+def test_tournament_awards_is_deterministic(conn):
+    awards = [
+        {"tourn_id": 1, "event_id": 10, "division": "open", "person_id": p,
+         "valid": True, "points": 26.0 + p, "points_adj": 26.0 + p}
+        for p in range(1, 6)
+    ]
+    a = speaks.tournament_awards(conn, awards=awards)
+    b = speaks.tournament_awards(conn, awards=awards)
+    assert a == b

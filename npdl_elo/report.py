@@ -6,6 +6,7 @@ import math
 import sqlite3
 from collections import defaultdict
 
+from . import config
 from .config import REPORTS
 from .ratings import (
     BASE_RATING,
@@ -23,6 +24,63 @@ from .ratings import (
 
 def _names(conn: sqlite3.Connection) -> dict[int, sqlite3.Row]:
     return {r["person_id"]: r for r in conn.execute("SELECT * FROM debaters")}
+
+
+def format_summary(
+    conn: sqlite3.Connection,
+    matches: list[Match],
+    params: EloParams,
+    top: int = 25,
+    division: str | None = "open",
+    min_games: int = 10,
+) -> dict:
+    """Headline counts and a top list for whichever format is active.
+
+    Reads the tables `publish` just wrote (tournaments, matches,
+    debater_ratings), so this agrees with what `publish` printed and what the
+    site shows for the same run - it does not recompute anything `publish`
+    already settled. The one exception is `top`, which replays the match
+    history through `leaderboard` so it is the exact same ranking `rank`
+    prints, not a second definition of "best" that could drift from it.
+
+    `name_uncertain` is debater_ratings.name_certain = 0: the display name
+    exists but is not confidently one person - a "?" identity.py could not
+    disambiguate, a bare surname ("Beery"), an initial-only name, or a
+    division label filed as if it were a debater ("Novice"). This is NOT the
+    README's "Four formats" table's "unnamed" column, which counts debaters
+    with no name material at all (name IS NULL or the "Debater <id>"
+    placeholder) - a strict subset of this, and for LD currently zero while
+    name_uncertain is 22. Conflating the two make a real, non-zero count read
+    as a contradiction of a published zero; they are answering different
+    questions and are kept under different names on purpose.
+
+    Raises if debater_ratings does not exist yet (``publish`` has not run):
+    that is a real precondition, not something to paper over with a zero.
+    """
+    fmt = config.FORMAT
+    meta = config.format_meta(fmt)
+    q = lambda sql: conn.execute(sql).fetchone()[0]  # noqa: E731
+
+    total = q("SELECT COUNT(*) FROM debater_ratings")
+    certain = q("SELECT COUNT(*) FROM debater_ratings WHERE name_certain=1")
+    lo, hi = conn.execute(
+        "SELECT MIN(season), MAX(season) FROM tournaments WHERE season IS NOT NULL"
+    ).fetchone()
+
+    return {
+        "format": fmt,
+        "label": meta["label"],
+        "tournaments": q("SELECT COUNT(*) FROM tournaments"),
+        "matches": q("SELECT COUNT(*) FROM matches"),
+        "debaters": total,
+        "name_uncertain": total - certain,
+        "season_min": lo,
+        "season_max": hi,
+        "team_size": meta["team_size"],
+        "sides": list(meta["sides"]),
+        "top": leaderboard(conn, matches, params, min_games=min_games,
+                            limit=top, division=division),
+    }
 
 
 def leaderboard(

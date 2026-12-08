@@ -534,7 +534,8 @@ def deletions(term: str, max_edits: int = 1) -> set[str]:
     return out
 
 
-def compact(conn: sqlite3.Connection) -> dict:
+def compact(conn: sqlite3.Connection,
+           optout_ids: frozenset[int] = frozenset()) -> dict:
     """What the bundle should actually carry: only the parts that are NOT derivable.
 
     The full ``build()`` table came to 4.32 MB, 19.8% of the bundle, and the
@@ -589,7 +590,7 @@ def compact(conn: sqlite3.Connection) -> dict:
     # Rounds as IDS, not as text. Shipping label+fold+aka+ctx repeated the same
     # words four times over and cost 1.25 MB; the page can render the label from
     # `tourns`, the bracket name and `byId`, all of which it already has.
-    rounds = _elim_round_refs(conn)
+    rounds = _elim_round_refs(conn, optout_ids)
 
     # Entry codes, keyed by the person pair rather than the team name, and only the
     # SHORT forms. Tabroom emits two styles: "Dalton GL" (school plus initials) and
@@ -597,7 +598,7 @@ def compact(conn: sqlite3.Connection) -> dict:
     # and the team name, both already in the bundle, so shipping it duplicated 0.6 MB
     # of text to add nothing. The initialled form is the one that is unguessable, and
     # it is what a pairing sheet actually prints.
-    codes = _short_entry_codes(conn)
+    codes = _short_entry_codes(conn, optout_ids)
     return {
         "prom": prom,
         "rounds": {"fields": ["match_id", "tourn_id", "bracket", "gov", "opp"],
@@ -616,16 +617,25 @@ BRACKET_ORDER = ["finals", "semifinals", "quarterfinals", "octofinals",
                  "double octofinals", "triple octofinals", "elimination"]
 
 
-def _elim_round_refs(conn: sqlite3.Connection) -> list[list]:
+def _elim_round_refs(conn: sqlite3.Connection,
+                     optout_ids: frozenset[int] = frozenset()) -> list[list]:
     """Elimination rounds as ``[match_id, tourn_id, bracket, gov_ids, opp_ids]``.
 
     ``bracket`` indexes BRACKET_ORDER. Person ids rather than names, so the page
     renders from ``byId`` and nothing is stored twice.
+
+    An opted-out person's id is dropped from whichever side they were on - the
+    round itself still happened and the opponent's context is real, but this
+    structure has no name field to fall back to (unlike ``_results``), so
+    there is nothing safe to display for them here at all. See
+    npdl_elo/optout.py.
     """
     rooms = {r["round_id"]: r["n"] for r in conn.execute(
         "SELECT round_id, COUNT(*) n FROM matches GROUP BY round_id")}
     roster: dict[int, list[int]] = {}
     for r in conn.execute("SELECT entry_id, person_id FROM entry_debaters"):
+        if r["person_id"] in optout_ids:
+            continue
         roster.setdefault(r["entry_id"], []).append(r["person_id"])
     out = []
     for r in conn.execute("""
@@ -638,8 +648,15 @@ def _elim_round_refs(conn: sqlite3.Connection) -> list[list]:
     return out
 
 
-def _short_entry_codes(conn: sqlite3.Connection) -> list[list]:
-    """Per person-pair, the entry codes that are not just school plus surnames."""
+def _short_entry_codes(conn: sqlite3.Connection,
+                       optout_ids: frozenset[int] = frozenset()) -> list[list]:
+    """Per person-pair, the entry codes that are not just school plus surnames.
+
+    A pair with either member opted out is dropped entirely, not redacted -
+    the code is often just their two surnames ("Bentley Pracar & Booth") and
+    there is no way to blank one half of a short string without changing what
+    the other half would search-match on. See npdl_elo/optout.py.
+    """
     by_pair: dict[frozenset, set[str]] = {}
     for r in conn.execute("""
             SELECT e.code, e.name, e.school, GROUP_CONCAT(ed.person_id) AS pids
@@ -647,7 +664,7 @@ def _short_entry_codes(conn: sqlite3.Connection) -> list[list]:
             WHERE e.code IS NOT NULL AND TRIM(e.code) <> ''
             GROUP BY e.entry_id"""):
         pids = frozenset(int(x) for x in (r["pids"] or "").split(",") if x)
-        if len(pids) != 2:
+        if len(pids) != 2 or pids & optout_ids:
             continue
         code = fold(r["code"])
         # Drop the form that is merely "<school> <surname> <surname>" - the page can

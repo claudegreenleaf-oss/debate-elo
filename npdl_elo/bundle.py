@@ -18,9 +18,15 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 
+from . import config, curves as curves_mod, enrich, movers as movers_mod, search
+from . import config, enrich, optout, search
 from . import config, enrich, search
+from . import npdl_planner
+from . import npdl_points as npdl_pts
+from . import npdl_points_db
+from . import config, enrich, search, topics
 from .ratings import BASE_RATING, EloParams
 
 BUNDLE_NAME = "bundle.json"
@@ -42,6 +48,8 @@ BUNDLE_NAME = "bundle.json"
 REPLAY_MATCH_ID = 14   # RoundRecord.match_id
 REPLAY_BEFORE = 9      # RoundRecord.shown_before - a DISPLAY rating
 REPLAY_DELTA = 10      # shown_after - shown_before
+REPLAY_SEASON = 1
+REPLAY_DATE = 2
 
 
 def db_meta(conn: sqlite3.Connection, key: str) -> str | None:
@@ -119,6 +127,33 @@ def _table(conn: sqlite3.Connection, sql: str) -> dict:
     return {"fields": fields, "rows": [list(r) for r in cur]}
 
 
+def _ms_bundle(conn: sqlite3.Connection) -> dict:
+    """Middle-school pool (roadmap 1.27): a separate rating, a separate scale,
+    shipped as its own lazily-loaded file (``bundle-ms.js`` / ``window.MS``,
+    see ``site/build_data.js`` and ``site/README.md``) rather than in the main
+    boot payload, since almost nobody opens a middle-school list. Populated by
+    ``npdl_elo.publish.publish_ms``.
+
+    Tolerates a database published before this existed - an OLDER
+    ``npdl.sqlite`` simply has no ``ms_debater_ratings``/``ms_tournaments``
+    tables yet, and that is a vintage fact, not a bundle-building error.
+    """
+    try:
+        debaters = _table(conn, """
+            SELECT person_id, name, school, elo, peak_elo, rounds, wins,
+                   win_pct, first_season, last_season, seasons
+            FROM ms_debater_ratings ORDER BY peak_elo DESC, rounds DESC, person_id
+        """)
+        tournaments = _table(conn, """
+            SELECT tourn_id, name, start, season, state, matches, debaters, level
+            FROM ms_tournaments ORDER BY start DESC
+        """)
+    except sqlite3.OperationalError:
+        debaters = {"fields": [], "rows": []}
+        tournaments = {"fields": [], "rows": []}
+    return {"debaters": debaters, "tournaments": tournaments}
+
+
 def _stats(conn: sqlite3.Connection) -> dict:
     """Aggregates worth browsing: schools, judges and tournaments with more than
     a row count against them."""
@@ -188,7 +223,8 @@ def _stats(conn: sqlite3.Connection) -> dict:
 ALLTIME_RANK_MIN = 30
 
 
-def _results(conn: sqlite3.Connection) -> dict[str, list]:
+def _results(conn: sqlite3.Connection,
+            optout_ids: frozenset[int] = frozenset()) -> dict[str, list]:
     """Per-tournament results, one row per entry, best finish first.
 
     The site's tournament panel had nothing but field statistics and a note
@@ -201,6 +237,14 @@ def _results(conn: sqlite3.Connection) -> dict[str, list]:
     `elim` is the label of the deepest elimination round the entry debated in,
     or "" if it did not break. Byes are not matches, so an entry that advanced
     on a bye shows the round after it.
+
+    `optout_ids`: an entry naming one of them is rebuilt rather than shipped
+    as-is. The raw entry label/code is free text and might just BE their
+    name ("Jane Doe & Partner"), so it is not safe to reuse for a partner who
+    stayed in; the label is rebuilt from resolved, already-scrubbed debater
+    names instead (npdl_elo.optout has already turned their own
+    `debaters.display_name` into "Withdrawn debater" by the time this runs).
+    Their person_id is dropped from the id list either way - "no id".
     """
     people: dict[int, list[int]] = defaultdict(list)
     for eid, pid in conn.execute(
@@ -223,10 +267,24 @@ def _results(conn: sqlite3.Connection) -> dict[str, list]:
             row[1] += 1.0 - (won or 0.0)
             if is_elim and (seq or 0) > row[2]:
                 row[2], row[3] = seq or 0, label or ""
+    name_of: dict[int, str] = {}
+    if optout_ids:
+        name_of = {r[0]: r[1] for r in conn.execute(
+            "SELECT person_id, display_name FROM debaters")}
+
     out: dict[int, list] = defaultdict(list)
     for eid, (wins, losses, eseq, elabel) in rec.items():
         tid, label, school, division = meta[eid]
-        out[tid].append([label, school, people.get(eid, []),
+        ids = people.get(eid, [])
+        if optout_ids and any(pid in optout_ids for pid in ids):
+            stayed = [pid for pid in ids if pid not in optout_ids]
+            names = [optout.WITHDRAWN_NAME if pid in optout_ids
+                     else (name_of.get(pid) or optout.WITHDRAWN_NAME) for pid in ids]
+            label = " & ".join(names) if names else optout.WITHDRAWN_NAME
+            if not stayed:
+                school = ""
+            ids = stayed
+        out[tid].append([label, school, ids,
                          round(wins, 1), round(losses, 1), elabel, division, eseq])
     results: dict[str, list] = {}
     for tid, rows in out.items():
@@ -235,7 +293,318 @@ def _results(conn: sqlite3.Connection) -> dict[str, list]:
     return results
 
 
+def _champions(conn: sqlite3.Connection) -> dict[int, list]:
+    """Champion(s) of every division: the winner of that division's final.
+
+    A division's final is its own deepest elimination round - the max `seq`
+    among is_elim rounds for that event. The champion is whichever entry took
+    that round's ballot. A final Tabroom records as an exact 0.5 (a panel that
+    genuinely tied, or a walkover logged as a split) crowns nobody rather than
+    guessing which side actually left with the trophy.
+    """
+    people: dict[int, list[int]] = defaultdict(list)
+    for eid, pid in conn.execute(
+            "SELECT entry_id, person_id FROM entry_debaters ORDER BY person_id"):
+        people[eid].append(pid)
+    meta = {r[0]: (r[1], r[2], r[3], r[4]) for r in conn.execute(
+        "SELECT e.entry_id, e.tourn_id, COALESCE(NULLIF(e.name, ''), e.code, ''),"
+        "       COALESCE(e.school, ''), COALESCE(ev.division, ev.name, '')"
+        " FROM entries e LEFT JOIN events ev USING (event_id)")}
+    deepest: dict[int, int] = dict(conn.execute(
+        "SELECT event_id, MAX(seq) FROM rounds WHERE is_elim = 1 GROUP BY event_id"))
+
+    out: dict[int, list] = defaultdict(list)
+    for event_id, seq, gov, opp, score in conn.execute(
+            "SELECT r.event_id, r.seq, m.gov_entry, m.opp_entry, m.gov_score"
+            " FROM matches m JOIN rounds r USING (round_id) WHERE r.is_elim = 1"):
+        if seq != deepest.get(event_id) or gov is None or opp is None or score is None:
+            continue
+        if score > 0.5:
+            winner = gov
+        elif score < 0.5:
+            winner = opp
+        else:
+            continue
+        if winner not in meta:
+            continue
+        tid, label, school, division = meta[winner]
+        out[tid].append([division, label, school, people.get(winner, [])])
+    for tid in out:
+        out[tid].sort(key=lambda r: (r[0], r[1]))
+    return out
+
+
+def _recap(conn: sqlite3.Connection, replay: dict, results: dict[str, list],
+           optout_ids: frozenset[int] = frozenset()) -> dict[str, dict]:
+    """Per-tournament recap (roadmap 2.2), computed once at publish time.
+
+    Reads replay's own per-round history and predictions rather than
+    recomputing anything: `gains`/`losses` are what each debater's rating did
+    across that tournament's rounds (replay's REPLAY_DELTA, summed); `upsets`
+    are the engine's own pre-match forecasts (replay['preds'], the genuine
+    out-of-sample Pred list run_elo always produces) scored by how unlikely
+    the side that actually won was; `debuts` reads the same per-round history
+    for whichever tournament is a debater's very first, chronologically;
+    `schools_elim` and `champions` come straight from match results.
+    """
+    gains: dict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+    debuts: dict[int, list] = defaultdict(list)
+    for pid, rows in replay["history"].items():
+        if not rows:
+            continue
+        for r in rows:
+            gains[r[0]][pid] += r[REPLAY_DELTA]
+        debut_tid = rows[0][0]
+        wins = losses = 0.0
+        for r in rows:
+            if r[0] != debut_tid:
+                break
+            wins += r[6]
+            losses += 1.0 - r[6]
+        if wins > losses:
+            debuts[debut_tid].append([pid, round(wins, 2), round(losses, 2)])
+    for tid in debuts:
+        debuts[tid].sort(key=lambda r: (-r[1], r[0]))
+
+    # Biggest upset: the lowest pre-match probability assigned to the side
+    # that actually won. `expected` is P(government), so a government win
+    # scores its own forecast and an opposition win scores the complement.
+    # A round the panel split exactly even (actual == 0.5) crowned nobody, so
+    # it cannot be anyone's upset.
+    upsets: dict[int, list] = defaultdict(list)
+    for p in replay["preds"]:
+        m = p.match
+        if p.actual > 0.5:
+            prob, winners, losers = p.expected, m.gov, m.opp
+        elif p.actual < 0.5:
+            prob, winners, losers = 1.0 - p.expected, m.opp, m.gov
+        else:
+            continue
+        upsets[m.tourn_id].append([round(prob, 4), m.match_id, m.date[:10],
+                                   list(winners), list(losers), int(m.is_elim)])
+    for tid in upsets:
+        upsets[tid].sort(key=lambda r: (r[0], r[1]))
+
+    schools_elim: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for tid_s, rows in results.items():
+        for _label, school, _pids, _wins, _losses, elim, _division in rows:
+            if elim:
+                schools_elim[int(tid_s)][school or ""] += 1
+
+    champions = _champions(conn)
+
+    all_tids = (set(gains) | set(upsets) | set(debuts) | set(schools_elim)
+               | set(champions))
+    out: dict[str, dict] = {}
+    for tid in sorted(all_tids):
+        g_items = list(gains.get(tid, {}).items())
+        rec_gains = sorted(g_items, key=lambda kv: (-kv[1], kv[0]))[:5]
+        rec_losses = sorted(g_items, key=lambda kv: (kv[1], kv[0]))[:5]
+        sch = sorted(schools_elim.get(tid, {}).items(), key=lambda kv: (-kv[1], kv[0]))
+        out[str(tid)] = {
+            "gains": [[pid, round(d, 1)] for pid, d in rec_gains],
+            "losses": [[pid, round(d, 1)] for pid, d in rec_losses],
+            "upsets": upsets.get(tid, [])[:5],
+            "debuts": debuts.get(tid, []),
+            "schools_elim": [[school, n] for school, n in sch],
+            "champions": champions.get(tid, []),
+        }
+    if optout_ids:
+        name_of = {r[0]: r[1] for r in conn.execute(
+            "SELECT person_id, display_name FROM debaters")}
+        # An opted-out debater is absent from every published list, and the
+        # recap is a published list: their gains, debuts and upset rows go,
+        # and a champion or upset row that names them alongside a partner
+        # keeps the partner only. See npdl_elo/optout.py.
+        def keep(pid):
+            return pid not in optout_ids
+        for rec in out.values():
+            rec["gains"] = [r for r in rec["gains"] if keep(r[0])]
+            rec["losses"] = [r for r in rec["losses"] if keep(r[0])]
+            rec["debuts"] = [r for r in rec["debuts"] if keep(r[0])]
+            rec["upsets"] = [[r[0], r[1], r[2], [p for p in r[3] if keep(p)],
+                              [p for p in r[4] if keep(p)], r[5]] for r in rec["upsets"]]
+            champs = []
+            for division, label, school, pids in rec["champions"]:
+                if any(not keep(p) for p in pids):
+                    stayed = [p for p in pids if keep(p)]
+                    label = " & ".join(optout.WITHDRAWN_NAME if not keep(p)
+                                       else (name_of.get(p) or optout.WITHDRAWN_NAME)
+                                       for p in pids) or optout.WITHDRAWN_NAME
+                    pids, school = stayed, (school if stayed else "")
+                champs.append([division, label, school, pids])
+            rec["champions"] = champs
+    return out
+# Roadmap 2.4. Materialised by npdl_elo.judges.build_judge_profiles during
+# publish; this just reads the table back out and unpacks the two TEXT columns
+# (seasons, schools_top5) that SQLite has no array type for.
+JUDGE_PROFILE_FIELDS = [
+    "judge_id", "name", "rounds", "seasons", "schools_top5",
+    "gov_actual", "gov_expected", "gov_lean", "panel_n", "panel_agreement",
+    "speaks_scale", "speaks_mean", "speaks_sd", "speaks_generosity",
+    "speaks_n", "elim_share",
+]
+
+
+def _judge_profiles(conn: sqlite3.Connection) -> dict:
+    """Every named judge with 1+ ballot. Below judges.MIN_ROUNDS rounds, every
+    field but judge_id/name/rounds/seasons is null - see npdl_elo/judges.py."""
+    rows = []
+    for r in conn.execute("SELECT * FROM judge_profiles ORDER BY judge_id"):
+        seasons = [int(s) for s in r["seasons"].split(",") if s] if r["seasons"] else []
+        schools = json.loads(r["schools_top5"]) if r["schools_top5"] else []
+        rows.append([r["judge_id"], r["name"], r["rounds"], seasons, schools,
+                     r["gov_actual"], r["gov_expected"], r["gov_lean"],
+                     r["panel_n"], r["panel_agreement"], r["speaks_scale"],
+                     r["speaks_mean"], r["speaks_sd"], r["speaks_generosity"],
+                     r["speaks_n"], r["elim_share"]])
+    return {"fields": JUDGE_PROFILE_FIELDS, "rows": rows}
+
+
+# Roadmap 2.17's per-tournament half: judge-adjusted speaker awards, one entry
+# per tournament-event, best adjusted average first. Materialised by
+# npdl_elo.speaks.tournament_awards during publish; loaded lazily, keyed by
+# tourn_id, exactly like `results` above.
+def _speaks_awards(conn: sqlite3.Connection) -> dict[str, list]:
+    out: dict[str, list] = defaultdict(list)
+    for r in conn.execute(
+            "SELECT * FROM tournament_speaks_awards ORDER BY tourn_id, event_id, rank"):
+        out[str(r["tourn_id"])].append([
+            r["event_id"], r["division"], r["rank"], r["person_id"], r["name"],
+            r["school"], r["adjusted_points"], r["raw_points"], r["ballots"]])
+    return dict(out)
+
+
+# Roadmap 2.6. One row per DISTINCT motion text - "normalise obvious
+# duplicates" - gov win rate pooled across every recorded occurrence,
+# alongside the rating-expected rate for the occurrences that could be
+# matched to a tournament and both entries. See npdl_elo/motions.py's
+# docstring for why this is not, and cannot be, sourced from Tabroom.
+def _motions(conn: sqlite3.Connection) -> dict:
+    groups: dict[str, list] = defaultdict(list)
+    for r in conn.execute(
+            "SELECT * FROM motions ORDER BY season, round_raw, motion_id"):
+        groups[r["text"]].append(r)
+
+    fields = ["motion_id", "text", "date", "tourn_id", "round", "n",
+              "gov_wins", "expected_gov", "categories"]
+    rows = []
+    for text, items in groups.items():
+        first = items[0]
+        gov_ballots = sum(r["gov_ballots"] for r in items if r["gov_ballots"] is not None)
+        opp_ballots = sum(r["opp_ballots"] for r in items if r["opp_ballots"] is not None)
+        n = gov_ballots + opp_ballots
+        # The expected rate is weighted by each occurrence's own ballot count,
+        # so a 5-ballot elim round does not count the same as a 1-ballot prelim.
+        exp = [(r["expected_gov"], (r["gov_ballots"] or 0.0) + (r["opp_ballots"] or 0.0))
+               for r in items if r["expected_gov"] is not None]
+        exp_n = sum(w for _, w in exp)
+        expected_gov = round(sum(v * w for v, w in exp) / exp_n, 4) if exp_n else None
+        rows.append([first["motion_id"], text, first["date"], first["tourn_id"],
+                     first["round_raw"], n, gov_ballots, expected_gov,
+                     json.loads(first["categories"]) if first["categories"] else []])
+    rows.sort(key=lambda r: r[1])
+    return {"fields": fields, "rows": rows}
+
+
+def _predictor_params() -> dict:
+    """`{"predictor": ...}` for the params block, or nothing if none is fitted.
+
+    The prediction model ships beside the Elo rather than instead of it: the
+    rating is still what the leaderboards rank on, and this is what the
+    head-to-head, scouting and simulator screens forecast with. It is absent
+    until `tools/fit_predictor.py --final` has been run, and the site is
+    expected to fall back to the plain Elo expectation when it is, so a missing
+    file is not an error here.
+
+    Also carries the conformal set and calibration band when they exist, so a
+    forecast and its uncertainty travel together and cannot be served from two
+    different fits.
+    """
+    out: dict = {}
+    model = config.DATA / "predictor.json"
+    if not model.exists():
+        return out
+    payload = json.loads(model.read_text())
+    bands = config.DATA / "predictor_conformal.json"
+    if bands.exists():
+        payload = {**payload, "conformal": json.loads(bands.read_text())}
+    out["predictor"] = payload
+    return out
+NPDL_POINTS_FIELDS = ["season", "person_a", "person_b", "school", "total", "rank", "breakdown"]
+
+
+def _npdl_points_bundle(conn: sqlite3.Connection) -> tuple[dict, dict[int, int]]:
+    """`npdl_season_points` (XXI.7 team season totals), shipped as its own
+    lazy file, plus the current season's individual rank per debater
+    (XXI.8.A) - cheap enough to fold into the main `debaters` table, since it
+    is one query keyed on person_id rather than a second dataset.
+
+    Returns ``(season_points_table, npdl_rank_by_person)``, both empty if
+    `python -m npdl_elo points` (roadmap 2.11) has not been run against this
+    database yet - the tables then simply do not exist.
+
+    `npdl_rank` is gated behind `npdl_points_db.VERIFIED_AGAINST_NPDL_SHEETS`:
+    as of the 2026-09-17 reconciliation pass this engine's team totals match
+    the NPDL's own team-season sheet on far fewer than 85% of teams (see that
+    constant's comment for the numbers), so no individual rank is shipped
+    into the debaters table until that bar is met - a wrong number quietly
+    sitting on a debater's profile is worse than an absent one. The season
+    totals table itself still ships (unverified, and shown as such - see
+    `"npdl_points_verified"` in the bundle) since it is useful for auditing
+    even before it is trustworthy enough to rank people by.
+    """
+    empty = {"fields": NPDL_POINTS_FIELDS, "rows": []}
+    if not conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='npdl_season_points'"
+    ).fetchone():
+        return empty, {}
+
+    rows = [
+        [r["season"], r["person_a"], r["person_b"], r["school"], r["total"],
+         r["rank"], json.loads(r["breakdown"] or "[]")]
+        for r in conn.execute(
+            "SELECT season, person_a, person_b, school, total, rank, breakdown"
+            " FROM npdl_season_points ORDER BY season DESC, rank")
+    ]
+    table = {"fields": NPDL_POINTS_FIELDS, "rows": rows}
+
+    if not npdl_points_db.VERIFIED_AGAINST_NPDL_SHEETS:
+        return table, {}
+    if not conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='npdl_points'"
+    ).fetchone():
+        return table, {}
+    current = conn.execute(
+        "SELECT MAX(season) FROM npdl_points WHERE eligible=1").fetchone()[0]
+    if current is None:
+        return table, {}
+
+    # XXI.8.A: a debater's individual rank is the hypothetical TEAM rank they
+    # would have gotten with the same partner all season. Approximated here
+    # from their actual per-tournament points with whatever partner they
+    # actually had that tournament - the same season_total/rank_by_score
+    # formula XXI.7 uses for teams, over a per-person total instead.
+    per_person: dict[int, list[float]] = defaultdict(list)
+    for r in conn.execute(
+        "SELECT person_a, person_b, points FROM npdl_points"
+        " WHERE season=? AND eligible=1", (current,)
+    ):
+        for pid in (r["person_a"], r["person_b"]):
+            if pid is not None:
+                per_person[pid].append(r["points"])
+    totals = {pid: npdl_pts.season_total(vals) for pid, vals in per_person.items()}
+    return table, npdl_pts.rank_by_score(totals)
+
+
 def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> dict:
+    # Resolved again here rather than trusted from publish() - the debaters
+    # SELECT below already excludes them (publish.publish stopped inserting
+    # their debater_ratings row), and this module needs the id set again for
+    # the two places that do NOT come from debater_ratings: `history`'s own
+    # keys and `_results`'s per-entry id lists. See npdl_elo/optout.py.
+    optout_ids = frozenset(optout.resolve(conn))
+
     debaters = _table(conn, f"""
         SELECT r.person_id, r.name, r.school, r.elo, r.peak_elo, r.glicko2,
                r.glicko2_rd, r.rounds, r.wins, r.win_pct, r.first_season,
@@ -243,7 +612,7 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
                s.z_adj_mean, s.avg, s.ballots,
                r.sos, r.elo_se, r.elo_rel, r.prelim_w, r.prelim_l,
                r.elim_w, r.elim_l, r.best_break, s.avg_n, s.z_n,
-               r.rank_stat, r.pair_locked
+               r.rank_stat, r.pair_locked, s.adjusted_mean AS speaks_adj
         -- `elo_lcb` is NOT shipped. It is elo - C/sqrt(rounds), and the C/sqrt(n)
         -- shape does not describe the measured error at all: R^2 against the
         -- split-half curve is -5.1 on the current engine (-27 on the previous
@@ -376,13 +745,60 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
     # the round, not what they finished their careers on. This module used to
     # recompute both to work around replay having its own arithmetic; it no
     # longer does, so there is one copy of each.
+    #
+    # gov/opp records, for scouting: "how do they do on Government" is a real
+    # question a coach asks before a round, and prelim_w/elim_w already split
+    # the same total the other way (by round type, not by side). Read straight
+    # off replay's own per-round history so there is no second copy of the
+    # side arithmetic - `history[pid]` row 5 is the side this debater sat on
+    # that round ("G"/"O") and row 6 is their side's ballot share.
+    # Development curves (roadmap 2.5) need each career's full rating
+    # trajectory, grouped by debut season, and debut season falls out of the
+    # same pass - a debater's first row in replay's (chronological) history is
+    # their debut. Built alongside side_record so replay's history is walked
+    # once for all three, rather than three times.
+    side_record: dict[int, list[float]] = {}
+    traj_by_season: dict[int, list[list[float]]] = defaultdict(list)
+    debut_season: dict[int, int] = {}
+    for pid, rows in replay["history"].items():
+        gw = gl = ow = ol = 0.0
+        traj = []
+        for r in rows:
+            if r[5] == "G":
+                gw += r[6]
+                gl += 1.0 - r[6]
+            else:
+                ow += r[6]
+                ol += 1.0 - r[6]
+            traj.append(round(r[REPLAY_BEFORE] + r[REPLAY_DELTA], 1))
+        side_record[pid] = [round(gw, 2), round(gl, 2), round(ow, 2), round(ol, 2)]
+        if rows:
+            s = rows[0][REPLAY_SEASON]
+            debut_season[pid] = s
+            traj_by_season[s].append(traj)
+    curves = curves_mod.build_curves(traj_by_season)
+
+    i_elo_now = debaters["fields"].index("elo")
     debaters["fields"] += ["title", "region", "school_c", "milestone", "perf",
-                           "form"]
+                           "form", "gov_w", "gov_l", "opp_w", "opp_l",
+                           "curve_pct"]
     for row in debaters["rows"]:
         pid = row[i_pid]
+        sr = side_record.get(pid, [0.0, 0.0, 0.0, 0.0])
         row += [titles.get(pid), region_of.get(pid, ""), school_of.get(pid, ""),
                 enrich.milestone(row[i_rounds0] or 0),
-                replay["perf"].get(pid), replay["form"].get(pid)]
+                replay["perf"].get(pid), replay["form"].get(pid), *sr,
+                curves_mod.debater_percentile(
+                    row[i_elo_now], row[i_rounds0] or 0, debut_season.get(pid), curves)]
+
+    # npdl_rank: current-season individual rank (XXI.8.A), see
+    # _npdl_points_bundle. None for anyone with no eligible NPDL points result
+    # this season - most debaters, since this is a parli-only, NPDL-specific
+    # number, not a rating.
+    npdl_points_table, npdl_rank = _npdl_points_bundle(conn)
+    debaters["fields"] += ["npdl_rank"]
+    for row in debaters["rows"]:
+        row.append(npdl_rank.get(row[i_pid]))
 
     # Tournaments, indexed so round history can reference them by position.
     tourns = _table(conn, """
@@ -430,6 +846,14 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
     judge_ids = {j["jid"] for j in stats["judges"]}
     history = {}
     for pid, rows in replay["history"].items():
+        if pid in optout_ids:
+            # Their own key is dropped - this is what "removed from history"
+            # means. The numeric id can still appear INSIDE an opponent's own
+            # rows (as one of the opponent ids in position 5) because that
+            # opponent's history is real and this module does not rewrite
+            # someone else's record to hide who they played. See
+            # npdl_elo/optout.py.
+            continue
         history[pid] = [[t_index.get(r[0], -1), r[3], r[4],
                          0 if r[5] == "G" else 1, r[6], r[8],
                          round(r[REPLAY_BEFORE]), r[REPLAY_DELTA], r[11],
@@ -438,7 +862,7 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
 
 
     # Partnerships rated in their own right, not as a mean of their members.
-    pr = enrich.partnership_ratings(conn, params)
+    pr = enrich.partnership_ratings(conn, params, record_history=True)
     team_meta = {}
     for r in conn.execute(
         "SELECT person_a, person_b, team, school, rounds, wins, win_pct, seasons"
@@ -519,17 +943,114 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
                            i_school=debaters["fields"].index("school"))
 
     # School trajectory: how many debaters and how strong, season by season.
-    sseries = defaultdict(lambda: defaultdict(lambda: [0, 0.0]))
+    # Extended for the school program view (roadmap 2.9): [season, count,
+    # meanElo] stays exactly as it was - index.dc.html's "Entries by season"
+    # chart reads those three positions and nothing here may move them - with
+    # five more fields APPENDED rather than a new table, per site/README.md's
+    # "school_series" documentation.
+    #
+    # Every figure below is attributed to a person's overall canonical school
+    # (`school_key`, the same map the three original fields already use), not
+    # to season_ratings' own `school` column, which is only a snapshot of
+    # where they were entered THAT season and can differ from their overall
+    # school on a mid-career transfer. One convention throughout, so a
+    # school's season-by-season numbers cannot disagree with each other over
+    # who counts as "theirs".
+    sseries = defaultdict(lambda: defaultdict(lambda: [0, 0.0, 0.0, 0, 0]))
+    #                                          count, eloSum, maxElo, rounds, elimApps
     for r in conn.execute(
-        "SELECT sr.season, sr.person_id, sr.elo FROM season_ratings sr"
+        "SELECT sr.season, sr.person_id, sr.elo, sr.rounds FROM season_ratings sr"
         " WHERE sr.rounds >= 3"):
         name = school_key.get(r["person_id"])
         if name:
             e = sseries[name][r["season"]]
             e[0] += 1
             e[1] += r["elo"]
-    school_series = {n: sorted([[s, v[0], round(v[1] / v[0])] for s, v in d.items()])
-                     for n, d in sseries.items()}
+            e[2] = max(e[2], r["elo"])
+            e[3] += r["rounds"] or 0
+
+    # Elimination-round appearances: not carried by season_ratings, so
+    # counted fresh from the raw rounds. One appearance per elim MATCH a
+    # person's entry was in, same unit "rounds" above already uses.
+    entry_people: dict[int, list[int]] = defaultdict(list)
+    for eid, pid in conn.execute("SELECT entry_id, person_id FROM entry_debaters"):
+        entry_people[eid].append(pid)
+    elim_counts: Counter = Counter()
+    for gov, opp, season in conn.execute(
+            "SELECT m.gov_entry, m.opp_entry, t.season FROM matches m"
+            " JOIN rounds r USING (round_id) JOIN tournaments t USING (tourn_id)"
+            " WHERE r.is_elim = 1"):
+        for eid in (gov, opp):
+            for pid in entry_people.get(eid, ()):
+                elim_counts[(pid, season)] += 1
+    for (pid, season), n in elim_counts.items():
+        name = school_key.get(pid)
+        if name and season in sseries.get(name, {}):
+            sseries[name][season][4] += n
+
+    # Novice retention and conversion: of a school's novices this season, how
+    # many are still rated (any division) for the SAME school next season
+    # ("retained"), and how many of those specifically reach the open
+    # division ("converted"). A novice who transfers schools and reaches
+    # varsity elsewhere counts toward neither - this is a measure of THIS
+    # programme's own pipeline, not of the debater's career.
+    sr_rows = list(conn.execute(
+        "SELECT season, person_id, divisions FROM season_ratings WHERE rounds >= 3"))
+    divs_by_person_season = {
+        (r["person_id"], r["season"]): set((r["divisions"] or "").split(","))
+        for r in sr_rows}
+    novice_ids: dict[tuple, list] = defaultdict(list)
+    for r in sr_rows:
+        name = school_key.get(r["person_id"])
+        if name and "novice" in divs_by_person_season[(r["person_id"], r["season"])]:
+            novice_ids[(name, r["season"])].append(r["person_id"])
+    retained_count: dict[tuple, int] = {}
+    converted_count: dict[tuple, int] = {}
+    for (name, season), pids in novice_ids.items():
+        retained = converted = 0
+        for pid in pids:
+            nxt = divs_by_person_season.get((pid, season + 1))
+            if nxt is not None and school_key.get(pid) == name:
+                retained += 1
+                if "open" in nxt:
+                    converted += 1
+        retained_count[(name, season)] = retained
+        converted_count[(name, season)] = converted
+
+    # Best team per school per season: the strongest partnership active that
+    # season whose two members share a canonical school. `team_elo` is the
+    # partnership's ALL-TIME rating - no per-season snapshot of a team's
+    # rating is materialised anywhere in the engine - so this answers "the
+    # best team this programme has fielded, among the teams active this
+    # season", not "how good that team was AT that point in the season".
+    # Reported as that, deliberately, rather than offered as more precise
+    # than it is.
+    best_team: dict[tuple, tuple] = {}
+    for row in conn.execute(
+            "SELECT person_a, person_b, team, team_elo, seasons FROM partnerships"):
+        name_a, name_b = school_key.get(row["person_a"]), school_key.get(row["person_b"])
+        if not name_a or name_a != name_b:
+            continue
+        for season in (int(s) for s in row["seasons"].replace(",", " ").split()
+                      if s.strip().isdigit()):
+            cur = best_team.get((name_a, season))
+            if cur is None or row["team_elo"] > cur[1]:
+                best_team[(name_a, season)] = (row["team"], row["team_elo"])
+
+    school_series = {}
+    for name, seasons in sseries.items():
+        rows = []
+        for season, (count, elo_sum, max_elo, rounds, elim_apps) in seasons.items():
+            bt_name, bt_elo = best_team.get((name, season), ("", None))
+            rows.append([
+                season, count, round(elo_sum / count) if count else 0,
+                rounds, round(max_elo) if max_elo else None, elim_apps,
+                len(novice_ids.get((name, season), ())),
+                retained_count.get((name, season), 0),
+                converted_count.get((name, season), 0),
+                bt_name, bt_elo,
+            ])
+        school_series[name] = sorted(rows)
 
     # Speaker points a judge awards, binned, for a histogram.
     jhist = defaultdict(lambda: [0] * 12)
@@ -539,6 +1060,20 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
         " WHERE b.judge_id IS NOT NULL AND sp.points BETWEEN 15 AND 30.5"):
         idx = min(11, max(0, int((r["points"] - 24) * 2) + 4))
         jhist[r["jid"]][idx] += 1
+
+    results_rows = _results(conn, optout_ids)
+
+    # Rising-team tracker (roadmap 2.14). Both trajectories already exist as a
+    # side effect of work this function does anyway - replay's per-round
+    # history for debaters, partnership_ratings' for teams - so this reads
+    # them rather than replaying anything a third time.
+    all_seasons = [r[0] for r in conn.execute(
+        "SELECT DISTINCT season FROM tournaments ORDER BY season DESC")]
+    mover_seasons = all_seasons[:2]     # current season and the previous one
+    deb_traj = {pid: [(r[REPLAY_DATE], r[REPLAY_SEASON], r[REPLAY_DELTA])
+                      for r in rows]
+               for pid, rows in replay["history"].items()}
+    movers = movers_mod.build_movers(deb_traj, pr.get("history", {}), mover_seasons)
 
     fmt = db_meta(conn, "format") or config.FORMAT
     meta = config.format_meta(fmt)
@@ -555,8 +1090,10 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
             "side_abbr": list(meta["side_abbr"]),
         },
         "school_series": school_series,
+        "ms": _ms_bundle(conn),
         "judge_hist": {str(k): v for k, v in jhist.items() if sum(v) >= 10},
-        "params": {k: getattr(params, k) for k in params.__dataclass_fields__},
+        "params": {**{k: getattr(params, k) for k in params.__dataclass_fields__},
+                   **_predictor_params()},
         "titles": [["ATGM", "All-Time Grandmaster"]] +
                   [[c, l] for c, l, _ in enrich.TITLES],
         "milestones": [[c, f"{n} rounds"] for n, c in enrich.MILESTONES],
@@ -581,16 +1118,42 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
                         .fetchone()[0] or "")[:10],
             "built": _dt.date.today().isoformat(),
         },
-        "results": _results(conn),
-        "seasons": [r[0] for r in conn.execute(
-            "SELECT DISTINCT season FROM tournaments ORDER BY season DESC")],
+        # `recap` sits inside the same lazy file as the per-tournament entry
+        # rows rather than shipping as a new one - see site/README.md. It is
+        # keyed under "recap" so it can never collide with a tourn_id key: ids
+        # are numeric strings, and "recap" is not one.
+        "results": {**results_rows, "recap": _recap(conn, replay, results_rows, optout_ids)},
+        "seasons": all_seasons,
+        "movers": movers,
+        # Keys stringified for JSON, matching judge_hist/results elsewhere in
+        # this bundle: a JSON object's keys are strings regardless, and
+        # writing that out explicitly beats letting json.dump do it silently.
+        "curves": {
+            "percentiles": list(curves_mod.PERCENTILES),
+            "max_rounds": curves_mod.MAX_ROUNDS,
+            "min_careers": curves_mod.MIN_CAREERS,
+            "pooled": {str(r): pts for r, pts in curves["pooled"].items()},
+            "by_season": {str(s): {str(r): pts for r, pts in c.items()}
+                         for s, c in curves["by_season"].items()},
+        },
+        # XXI.7 team season totals, per roadmap 2.11. Shipped as its own lazy
+        # file (bundle-points.js, window.NPDL_PTS) - see site/build_data.js.
+        "npdl_points": npdl_points_table,
+        # Whether the above has been checked against the NPDL's own rank
+        # sheets closely enough to trust (see npdl_points_db's constant of
+        # the same name). False means: show the numbers as unverified if
+        # shown at all, and debaters.npdl_rank is null for everyone.
+        "npdl_points_verified": npdl_points_db.VERIFIED_AGAINST_NPDL_SHEETS,
+        # Schedule planner, roadmap 2.12. Shipped as its own lazy file
+        # (bundle-planner.js, window.NPDL_PLANNER).
+        "planner": npdl_planner.build_planner(conn),
         # Precomputed search inputs. The page keeps its own matcher - a bigram
         # inverted index and a character mask, which answers in under 2.4 ms and
         # needs no help - but its INPUTS were the weak part: names were compared
         # with bare toLowerCase(), so a diacritic made a debater unfindable; 10,942
         # judges carried no context and a zero prominence; and prominence was a flat
         # constant per kind, so "chen" returned arbitrary Chens. See npdl_elo/search.py.
-        "search": search.compact(conn),
+        "search": search.compact(conn, optout_ids),
         "debaters": debaters,
         "history": history,
         "teams": team_rows,
@@ -604,9 +1167,15 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
         # the season to move it, so those ranks are approximate rather than
         # standings - but dropping them makes a profile page look broken, and
         # the flag lets the page say which it is.
+        # `wins` appended rather than inserted, per the bundle convention of
+        # never reordering an existing field. It is season_ratings' own column
+        # (fractional ballots, same accounting as debater_ratings.wins), added
+        # so a profile can show a this-season record (wins / rounds) without a
+        # second query - it used to carry win_pct alone, which cannot be turned
+        # back into a whole-number record because it is rounded to one decimal.
         "season_ranks": _table(conn, """
             SELECT season, person_id, rank, provisional, elo, change,
-                   rank_stat, rounds, win_pct
+                   rank_stat, rounds, win_pct, wins
             FROM season_ratings ORDER BY season DESC, rank"""),
         "judges": {"fields": ["judge_id", "name", "ballots", "tournaments", "events",
                               "gov_rate", "elim_share", "first_season", "last_season",
@@ -616,6 +1185,18 @@ def build(conn: sqlite3.Connection, params: EloParams, min_rounds: int = 1) -> d
                               "gov_rate", "elim_share", "first_season", "last_season",
                               "dissent", "panel_ballots", "generosity")]
                             for j in stats["judges"]]},
+        # All three lazily loaded - see site/build_data.js and
+        # site/build.py's LAZY_DATA_FILES. judge_profiles is roadmap 2.4,
+        # speaks_awards is 2.17's per-tournament half, motions is 2.6.
+        "judge_profiles": _judge_profiles(conn),
+        "speaks_awards": _speaks_awards(conn),
+        "motions": _motions(conn),
+        # LD, PF and policy topics change on a national schedule (NSDA-published
+        # resolutions); parli's motion is set per round by the tournament, so it
+        # has none - topics.bundle_topics is a cheap no-op there. Lazily loaded
+        # by the site as bundle-topics.js; see npdl_elo/topics.py and
+        # tools/topic_skew.py, which materialises the `topics` table this reads.
+        "topics": topics.bundle_topics(conn, config.FORMAT, params),
     }
 
 

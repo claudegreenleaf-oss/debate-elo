@@ -10,7 +10,7 @@ import sqlite3
 
 import pytest
 
-from npdl_elo import config, db, discover, identity
+from npdl_elo import config, db, discover, identity, report
 from npdl_elo.config import classify_event, classify_format, formats_named
 
 
@@ -942,3 +942,132 @@ def test_an_event_of_mostly_one_person_entries_is_not_parli():
         {"event": 5, "students": [{"id": i}, {"id": i + 100}]} for i in range(8)]
     ok, events = discover._tournament_events(dump, "parli")
     assert ok and [e["event_id"] for e in events] == [5]
+
+
+# --- `site` is format-aware: which dist directory, which bundle ------------
+
+def test_site_dist_keeps_parlis_original_path():
+    from npdl_elo import cli
+    assert cli._site_dist("parli") == config.ROOT / "site" / "dist"
+
+
+def test_site_dist_is_a_sibling_directory_for_every_other_format():
+    from npdl_elo import cli
+    for fmt in ("ld", "pf", "policy", "apda", "npda"):
+        d = cli._site_dist(fmt)
+        assert d == config.ROOT / "site" / f"dist-{fmt}"
+        assert d != cli._site_dist("parli")
+
+
+def test_an_unknown_format_is_refused_before_any_command_runs():
+    from npdl_elo import cli
+    with pytest.raises(SystemExit):
+        cli.main(["--format", "worlds", "site"])
+
+
+def _load_site_build():
+    """Import site/build.py as a module, without running its pipeline.
+
+    site/ ships no __init__.py - it is a script, not a package - and it is
+    always invoked as a subprocess, never imported, so this is only for the
+    test: it lets the argparser be checked without touching the network
+    (vendor_react) or requiring a real bundle.json (shell/data), neither of
+    which runs just from exec'ing the module body.
+    """
+    import importlib.util
+    path = config.ROOT / "site" / "build.py"
+    spec = importlib.util.spec_from_file_location("site_build_under_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_site_build_defaults_to_the_parli_bundle_and_dist():
+    site_build = _load_site_build()
+    args = site_build.build_argparser().parse_args([])
+    assert args.dist == site_build.DIST
+    assert args.bundle == site_build.BUNDLE
+    assert args.dist.name == "dist"
+
+
+def test_site_build_accepts_a_bundle_and_dist_override():
+    from pathlib import Path
+    site_build = _load_site_build()
+    args = site_build.build_argparser().parse_args(
+        ["--bundle", "data/ld/bundle.json", "--dist", "site/dist-ld"])
+    assert args.dist == Path("site/dist-ld")
+    assert args.bundle == Path("data/ld/bundle.json")
+
+
+# --- report.format_summary: the report block's shape ------------------------
+
+def test_format_summary_reads_published_tables_and_reuses_leaderboard_for_top(
+    tmp_path, monkeypatch,
+):
+    """format_summary must not reimplement `rank`'s ordering.
+
+    The headline counts come straight from the tables `publish` just wrote, so
+    they are checked against hand-inserted rows; the top list is checked by
+    substituting a fake `leaderboard` and asserting format_summary calls it
+    with the arguments `rank` itself would use (open division, the same
+    min_games), rather than replaying the Elo engine a second, possibly
+    different, way.
+    """
+    from npdl_elo import publish as publish_mod
+    from npdl_elo.ratings import EloParams
+
+    config.set_format("ld")
+    conn = db.init(tmp_path / "ld.sqlite", fmt="ld")
+    conn.executescript(publish_mod.CLEAN_SCHEMA)
+    conn.execute("INSERT INTO tournaments VALUES (1,'A','a','2019-03-01',2019,'C','OR','x')")
+    conn.execute("INSERT INTO tournaments VALUES (2,'B','b','2024-11-01',2024,'C','OR','x')")
+    conn.execute("INSERT INTO events VALUES (1,1,'Varsity LD','VLD','cat','open','ld')")
+    conn.execute("INSERT INTO rounds VALUES (1,1,1,'Round 1','prelim','2019-03-01',1,0)")
+    conn.execute(
+        "INSERT INTO matches (round_id,event_id,tourn_id,section_id,gov_entry,"
+        "opp_entry,gov_ballots,opp_ballots,n_ballots,gov_score,gov_points,"
+        "opp_points,sort_key) VALUES (1,1,1,1,1,2,1,0,1,1.0,NULL,NULL,'k')"
+    )
+    conn.execute("INSERT INTO debater_ratings (person_id, name, name_certain)"
+                 " VALUES (1,'Real Person',1)")
+    conn.execute("INSERT INTO debater_ratings (person_id, name, name_certain)"
+                 " VALUES (2,'Debater 2',0)")
+    conn.commit()
+
+    calls = []
+
+    def fake_leaderboard(conn_, matches_, params_, min_games=10, limit=100,
+                         division=None, **kw):
+        calls.append({"min_games": min_games, "limit": limit, "division": division})
+        return ["sentinel-top"]
+
+    monkeypatch.setattr(report, "leaderboard", fake_leaderboard)
+
+    summary = report.format_summary(conn, [], EloParams(), top=5)
+
+    assert summary["format"] == "ld"
+    assert summary["label"] == "Lincoln-Douglas"
+    assert summary["tournaments"] == 2
+    assert summary["matches"] == 1
+    assert summary["debaters"] == 2
+    assert summary["name_uncertain"] == 1
+    assert summary["season_min"] == 2019
+    assert summary["season_max"] == 2024
+    assert summary["team_size"] == 1
+    assert summary["sides"] == ["Affirmative", "Negative"]
+    assert summary["top"] == ["sentinel-top"]
+    assert calls == [{"min_games": 10, "limit": 5, "division": "open"}]
+
+
+def test_format_summary_raises_rather_than_guess_when_publish_never_ran(tmp_path):
+    """No debater_ratings table means no one has published this database yet.
+
+    A count of 0 there would look like an honest answer instead of a database
+    nobody has run `publish` against, so this fails loudly instead.
+    """
+    from npdl_elo.ratings import EloParams
+
+    config.set_format("pf")
+    conn = db.init(tmp_path / "pf.sqlite", fmt="pf")
+    with pytest.raises(sqlite3.OperationalError):
+        report.format_summary(conn, [], EloParams())

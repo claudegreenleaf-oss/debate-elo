@@ -26,6 +26,11 @@ __pycache__/
 .pytest_cache/
 run_build.py
 
+# The modelling harness's working set: cached match loads, per-model prediction
+# arrays and sweep logs. All of it is rebuilt by the commands in
+# docs/MODELING.md, and the prediction arrays alone are hundreds of megabytes.
+.cache/
+
 # stray scratch dumps from exploring Google Sheets exports
 sv.html
 *.tmp.html
