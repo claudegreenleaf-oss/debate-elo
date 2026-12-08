@@ -76,10 +76,18 @@ export default {
     } catch {
       return unauthorized();
     }
-    // Any username is accepted; the code is the secret. Split on the FIRST colon
+    // Any username is accepted with the access code. Split on the FIRST colon
     // only, since a password is allowed to contain them.
-    const pass = decoded.slice(decoded.indexOf(':') + 1);
-    if (!safeEqual(pass, expected)) return unauthorized();
+    const colon = decoded.indexOf(':');
+    const user = colon < 0 ? '' : decoded.slice(0, colon);
+    const pass = decoded.slice(colon + 1);
+    // Named logins come from the EXTRA_LOGINS secret, "user:pass" pairs separated
+    // by newlines, so they never sit in this public repo. Both halves must match.
+    const named = (env.EXTRA_LOGINS || '').split('\n').some((line) => {
+      const i = line.indexOf(':');
+      return i > 0 && safeEqual(user, line.slice(0, i)) && safeEqual(pass, line.slice(i + 1));
+    });
+    if (!named && !safeEqual(pass, expected)) return unauthorized();
 
     const res = await env.ASSETS.fetch(request);
 
