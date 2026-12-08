@@ -1,0 +1,9 @@
+[Unit]
+Description=Debate Elo weekly refresh, Monday 06:00 Pacific
+
+[Timer]
+OnCalendar=Mon *-*-* 06:00:00 America/Los_Angeles
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -20,7 +20,8 @@ HOST=${DEPLOY_HOST:-scotus-vps}
 REMOTE=${DEPLOY_PATH:-'~/debate-elo-site'}
 DRY=${1:-}
 
-python3 site/build.py
+# SKIP_BUILD=1 when dist was just built (tools/weekly_refresh.sh).
+[ -n "${SKIP_BUILD:-}" ] || python3 site/build.py
 
 # A partial dist deploys as a broken site rather than failing, so check first.
 # bundle-riv.js and bundle-circ.js are deliberately absent when they were built
@@ -43,4 +44,7 @@ if [ "$DRY" = "--dry-run" ]; then
   exit 0
 fi
 
-ssh "$HOST" "cd $REMOTE/worker && npx --yes wrangler@latest deploy"
+# Unattended runs use an API token from ~/.config/debate-elo/cloudflare.env on
+# the VPS (CLOUDFLARE_API_TOKEN=...), since the wrangler OAuth login expires.
+# Without the file, wrangler falls back to that login.
+ssh "$HOST" "cd $REMOTE/worker && if [ -f ~/.config/debate-elo/cloudflare.env ]; then set -a; . ~/.config/debate-elo/cloudflare.env; set +a; fi && npx --yes wrangler@latest deploy"

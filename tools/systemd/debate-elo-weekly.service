@@ -1,0 +1,10 @@
+[Unit]
+Description=Debate Elo weekly refresh: new Tabroom results, rebuild, verify, deploy
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/debate-elo
+ExecStart=%h/debate-elo/tools/weekly_refresh.sh
+Nice=10
+TimeoutStartSec=6h
